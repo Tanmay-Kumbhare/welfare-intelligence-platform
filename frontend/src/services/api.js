@@ -279,6 +279,15 @@ export const documentService = {
     invalidateClientCache(`/citizens/${citizenId}`);
     return res;
   },
+  download: async (citizenId, documentId, disposition = "inline") => {
+    if (!citizenId || !documentId) {
+      return Promise.reject(new Error("Citizen ID and Document ID are required to retrieve a document"));
+    }
+    return api.get(`/documents/${citizenId}/${documentId}`, {
+      params: { disposition },
+      responseType: "blob",
+    });
+  },
 };
 
 // Phase 2C: database-driven dynamic form

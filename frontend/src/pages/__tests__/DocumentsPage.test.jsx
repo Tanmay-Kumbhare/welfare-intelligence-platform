@@ -16,6 +16,7 @@ vi.mock("../../services/api", () => ({
     getRequirements: vi.fn(),
     upload: vi.fn(),
     delete: vi.fn(),
+    download: vi.fn(),
   },
   __esModule: true,
   default: {},
@@ -77,6 +78,8 @@ const mockRequirements = {
 describe("DocumentsPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    global.URL.createObjectURL = vi.fn().mockReturnValue("blob:http://localhost/test-blob");
+    global.URL.revokeObjectURL = vi.fn();
     authService.me.mockResolvedValue({
       data: { citizen_id: "cit-123" },
     });
@@ -239,6 +242,75 @@ describe("DocumentsPage", () => {
 
     await waitFor(() => {
       expect(screen.getByText("Document could not be deleted")).toBeInTheDocument();
+    });
+   });
+  it("views an uploaded document by calling documentService.download and opening a window", async () => {
+    const windowOpenSpy = vi.spyOn(window, "open").mockImplementation(() => {});
+    // createObjectURL already mocked
+    documentService.download.mockResolvedValue({
+      data: new Uint8Array([1, 2, 3]),
+      headers: { "content-type": "application/pdf" },
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText("Aadhaar Card")).toBeInTheDocument();
+    });
+
+    const viewButtons = screen.getAllByRole("button", { name: /view/i });
+    expect(viewButtons.length).toBeGreaterThan(0);
+
+    await userEvent.click(viewButtons[0]);
+
+    await waitFor(() => {
+      expect(documentService.download).toHaveBeenCalledWith("cit-123", "doc-1", "inline");
+      expect(global.URL.createObjectURL).toHaveBeenCalled();
+      expect(windowOpenSpy).toHaveBeenCalledWith("blob:http://localhost/test-blob", "_blank", "noopener,noreferrer");
+    });
+  });
+
+  it("downloads an uploaded document with safe filename", async () => {
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    // createObjectURL already mocked
+    // revokeObjectURL already mocked
+    documentService.download.mockResolvedValue({
+      data: new Uint8Array([1, 2, 3]),
+      headers: { "content-type": "application/pdf" },
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText("Aadhaar Card")).toBeInTheDocument();
+    });
+
+    const downloadButtons = screen.getAllByRole("button", { name: /download/i });
+    expect(downloadButtons.length).toBeGreaterThan(0);
+
+    await userEvent.click(downloadButtons[0]);
+
+    await waitFor(() => {
+      expect(documentService.download).toHaveBeenCalledWith("cit-123", "doc-1", "attachment");
+    });
+  });
+
+  it("displays an error message when document viewing or downloading fails", async () => {
+    documentService.download.mockRejectedValue({
+      response: { data: { detail: "Document file not found on disk" } },
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText("Aadhaar Card")).toBeInTheDocument();
+    });
+
+    const viewButtons = screen.getAllByRole("button", { name: /view/i });
+    await userEvent.click(viewButtons[0]);
+
+    await waitFor(() => {
+      expect(screen.getByText("Document file not found on disk")).toBeInTheDocument();
     });
   });
 });

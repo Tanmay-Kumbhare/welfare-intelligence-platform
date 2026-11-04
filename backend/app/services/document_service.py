@@ -133,6 +133,15 @@ def decode_and_validate_file(
     return file_bytes, ext, file_hash
 
 
+def sanitize_filename(filename: str | None) -> str:
+    """Sanitize original filename for Content-Disposition header."""
+    if not filename:
+        return "document"
+    base = os.path.basename(filename).strip()
+    cleaned = re.sub(r'[\r\n\t"\'\\/]+', "_", base)
+    return cleaned or "document"
+
+
 def resolve_safe_storage_path(base_dir: Path, relative_path: str) -> Path:
     """Ensure relative path does not escape storage directory via path traversal."""
     if not relative_path or not isinstance(relative_path, str):
@@ -561,3 +570,54 @@ class DocumentService:
             delete_physical_file(base_dir, old_storage_path)
 
         return True
+
+    async def get_document(
+        self,
+        document_id: uuid.UUID,
+        citizen_id: uuid.UUID | None = None,
+    ) -> CitizenDocument | None:
+        """Fetch a citizen document by its document_id, optionally filtered by citizen_id."""
+        stmt = select(CitizenDocument).where(CitizenDocument.document_id == document_id)
+        if citizen_id is not None:
+            stmt = stmt.where(CitizenDocument.citizen_id == citizen_id)
+        result = await self.db.execute(stmt)
+        return result.scalars().first()
+
+    def resolve_document_file(
+        self,
+        document: CitizenDocument,
+    ) -> tuple[Path, str, str]:
+        """
+        Resolves the physical file for a document.
+
+        Returns:
+            tuple of (absolute_file_path, content_type, safe_original_filename)
+        Raises:
+            ValueError: if storage path is missing or invalid / traversal detected.
+            FileNotFoundError: if the physical file does not exist on disk.
+        """
+        if not document.storage_path:
+            raise ValueError("Document has no physical storage path recorded.")
+
+        settings = get_settings()
+        base_dir = Path(settings.DOCUMENT_STORAGE_DIR).resolve()
+        file_path = resolve_safe_storage_path(base_dir, document.storage_path)
+
+        if not file_path.is_file():
+            raise FileNotFoundError("Physical document file does not exist on disk.")
+
+        # Determine safe MIME type
+        content_type = document.content_type
+        ext = file_path.suffix.lower()
+        mime_map = {
+            ".pdf": "application/pdf",
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+        }
+        if not content_type or content_type == "application/octet-stream":
+            content_type = mime_map.get(ext, "application/octet-stream")
+
+        safe_filename = sanitize_filename(document.original_filename)
+
+        return file_path, content_type, safe_filename

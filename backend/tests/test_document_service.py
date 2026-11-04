@@ -460,3 +460,245 @@ async def test_get_requirements_decorates_existing_documents():
     assert id_req["document"]["validation_status"] == "VALID"
     assert id_req["document"]["storage_path"] == f"{citizen_id}/sample.pdf"
     assert id_req["document"]["file_hash"] == "fakehash123"
+
+
+# ---------------------------------------------------------------------------
+# Phase 1B: Secure Document Retrieval & Viewing Tests
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_retrieve_document_owner_success(tmp_path):
+    """Phase 1B: Document owner successfully retrieves file with correct MIME type & filename."""
+    citizen_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+    file_content = SAMPLE_PDF_BYTES
+
+    rel_path = f"{citizen_id.hex}/{doc_id}.pdf"
+    abs_file = tmp_path / citizen_id.hex / f"{doc_id}.pdf"
+    abs_file.parent.mkdir(parents=True, exist_ok=True)
+    abs_file.write_bytes(file_content)
+
+    doc = CitizenDocument(
+        document_id=doc_id,
+        citizen_id=citizen_id,
+        requirement_type="IDENTITY_PROOF",
+        original_filename="aadhaar_proof.pdf",
+        content_type="application/pdf",
+        file_size=len(file_content),
+        storage_path=rel_path,
+    )
+
+    db_mock = AsyncMock()
+    service = DocumentService(db_mock)
+    service.get_document = AsyncMock(return_value=doc)
+
+    with patch("app.services.document_service.get_settings") as mock_settings:
+        mock_settings.return_value.DOCUMENT_STORAGE_DIR = str(tmp_path)
+        path, media_type, filename = service.resolve_document_file(doc)
+        assert path == abs_file
+        assert media_type == "application/pdf"
+        assert filename == "aadhaar_proof.pdf"
+
+
+@pytest.mark.asyncio
+async def test_retrieve_document_unauthenticated_rejection():
+    """Phase 1B: Unauthenticated request raises 401."""
+    from fastapi import HTTPException
+    from app.api.v1.deps import get_authenticated_user
+
+    db_mock = AsyncMock()
+    with pytest.raises(HTTPException) as exc:
+        await get_authenticated_user(authorization=None, db=db_mock)
+    assert exc.value.status_code == 401
+    assert "Not authenticated" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_retrieve_document_different_citizen_forbidden():
+    """Phase 1B: Different citizen requesting another citizen's document gets 403."""
+    from fastapi import HTTPException
+    from app.api.v1.deps import require_same_citizen
+    from app.models.auth import UserAccount
+
+    user = UserAccount(user_id=uuid.uuid4(), email="attacker@test.org")
+    target_citizen_id = uuid.uuid4()
+    db_mock = AsyncMock()
+
+    with patch("app.api.v1.deps.AuthService") as mock_auth_cls:
+        mock_auth = MagicMock()
+        mock_auth.get_roles_for_user = AsyncMock(return_value=["CITIZEN"])
+        other_citizen = MagicMock()
+        other_citizen.citizen_id = uuid.uuid4()
+        mock_auth.get_citizen_for_user = AsyncMock(return_value=other_citizen)
+        mock_auth_cls.return_value = mock_auth
+
+        with pytest.raises(HTTPException) as exc:
+            await require_same_citizen(user, target_citizen_id, db_mock)
+        assert exc.value.status_code == 403
+        assert "only access your own citizen profile" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_retrieve_document_admin_allowed():
+    """Phase 1B: Admin can access any citizen's document."""
+    from app.api.v1.deps import require_same_citizen
+    from app.models.auth import UserAccount
+
+    admin_user = UserAccount(user_id=uuid.uuid4(), email="admin@gov.in")
+    target_citizen_id = uuid.uuid4()
+    db_mock = AsyncMock()
+
+    with patch("app.api.v1.deps.AuthService") as mock_auth_cls:
+        mock_auth = MagicMock()
+        mock_auth.get_roles_for_user = AsyncMock(return_value=["ADMIN"])
+        mock_auth_cls.return_value = mock_auth
+
+        # Allowed without raising 403
+        await require_same_citizen(admin_user, target_citizen_id, db_mock)
+
+
+@pytest.mark.asyncio
+async def test_retrieve_document_record_not_found():
+    """Phase 1B: Non-existent document record raises 404 in endpoint."""
+    from fastapi import HTTPException
+    from app.api.v1.documents import get_document_file
+    from app.models.auth import UserAccount
+
+    user = UserAccount(user_id=uuid.uuid4(), email="citizen@test.org")
+    db_mock = AsyncMock()
+
+    with patch("app.api.v1.documents.DocumentService") as mock_svc_cls:
+        mock_svc = MagicMock()
+        mock_svc.get_document = AsyncMock(return_value=None)
+        mock_svc_cls.return_value = mock_svc
+
+        with pytest.raises(HTTPException) as exc:
+            await get_document_file(document_id=uuid.uuid4(), disposition="inline", db=db_mock, user=user)
+        assert exc.value.status_code == 404
+        assert "Document not found" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_retrieve_document_physical_file_missing(tmp_path):
+    """Phase 1B: DB record exists but physical file missing returns 404."""
+    citizen_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+
+    doc = CitizenDocument(
+        document_id=doc_id,
+        citizen_id=citizen_id,
+        requirement_type="IDENTITY_PROOF",
+        original_filename="aadhaar.pdf",
+        content_type="application/pdf",
+        file_size=100,
+        storage_path=f"{citizen_id.hex}/missing_file.pdf",
+    )
+
+    service = DocumentService(AsyncMock())
+    with patch("app.services.document_service.get_settings") as mock_settings:
+        mock_settings.return_value.DOCUMENT_STORAGE_DIR = str(tmp_path)
+        with pytest.raises(FileNotFoundError):
+            service.resolve_document_file(doc)
+
+
+@pytest.mark.asyncio
+async def test_retrieve_document_unsafe_storage_path(tmp_path):
+    """Phase 1B: Path traversal attempt raises ValueError (400 in API)."""
+    citizen_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+
+    doc = CitizenDocument(
+        document_id=doc_id,
+        citizen_id=citizen_id,
+        requirement_type="IDENTITY_PROOF",
+        original_filename="aadhaar.pdf",
+        content_type="application/pdf",
+        file_size=100,
+        storage_path="../../etc/passwd",
+    )
+
+    service = DocumentService(AsyncMock())
+    with patch("app.services.document_service.get_settings") as mock_settings:
+        mock_settings.return_value.DOCUMENT_STORAGE_DIR = str(tmp_path)
+        with pytest.raises(ValueError) as exc:
+            service.resolve_document_file(doc)
+        assert "path traversal" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_retrieve_document_correct_mime_and_filename_sanitization(tmp_path):
+    """Phase 1B: Fallback MIME resolution for PNG and JPEG + filename sanitization."""
+    from app.services.document_service import sanitize_filename
+
+    assert sanitize_filename('../../../unsafe"name\r\n.pdf') == "unsafe_name_.pdf"
+    assert sanitize_filename(None) == "document"
+    assert sanitize_filename("   ") == "document"
+
+    png_file = tmp_path / "img.png"
+    png_file.write_bytes(SAMPLE_PNG_BYTES)
+
+    doc_png = CitizenDocument(
+        document_id=uuid.uuid4(),
+        citizen_id=uuid.uuid4(),
+        requirement_type="IDENTITY_PROOF",
+        original_filename='my"photo.png',
+        content_type="application/octet-stream",
+        file_size=len(SAMPLE_PNG_BYTES),
+        storage_path="img.png",
+    )
+
+    service = DocumentService(AsyncMock())
+    with patch("app.services.document_service.get_settings") as mock_settings:
+        mock_settings.return_value.DOCUMENT_STORAGE_DIR = str(tmp_path)
+        path, media_type, filename = service.resolve_document_file(doc_png)
+        assert media_type == "image/png"
+        assert filename == "my_photo.png"
+
+
+@pytest.mark.asyncio
+async def test_api_endpoint_file_response_and_no_path_leak(tmp_path):
+    """Phase 1B: Endpoint returns FileResponse with correct headers and never exposes storage path."""
+    from app.api.v1.documents import get_document_file, get_citizen_document_file
+    from app.models.auth import UserAccount
+
+    citizen_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+    pdf_file = tmp_path / f"{doc_id}.pdf"
+    pdf_file.write_bytes(SAMPLE_PDF_BYTES)
+
+    doc = CitizenDocument(
+        document_id=doc_id,
+        citizen_id=citizen_id,
+        requirement_type="IDENTITY_PROOF",
+        original_filename="aadhaar.pdf",
+        content_type="application/pdf",
+        file_size=len(SAMPLE_PDF_BYTES),
+        storage_path=f"{doc_id}.pdf",
+    )
+
+    user = UserAccount(user_id=uuid.uuid4(), email="owner@test.org")
+    db_mock = AsyncMock()
+
+    with patch("app.api.v1.documents.DocumentService") as mock_svc_cls, \
+         patch("app.api.v1.documents.require_same_citizen", new_callable=AsyncMock) as mock_auth, \
+         patch("app.services.document_service.get_settings") as mock_settings:
+
+        mock_settings.return_value.DOCUMENT_STORAGE_DIR = str(tmp_path)
+        mock_svc = DocumentService(db_mock)
+        mock_svc.get_document = AsyncMock(return_value=doc)
+        mock_svc_cls.return_value = mock_svc
+
+        # 1. Test get_document_file (by document_id alone)
+        response = await get_document_file(document_id=doc_id, disposition="inline", db=db_mock, user=user)
+        assert response.media_type == "application/pdf"
+        assert 'filename="aadhaar.pdf"' in response.headers["content-disposition"]
+        assert 'inline;' in response.headers["content-disposition"]
+        # Verify no physical storage path leaked in headers
+        for h_name, h_val in response.headers.items():
+            assert str(tmp_path) not in h_val
+
+        # 2. Test get_citizen_document_file (scoped to citizen_id)
+        response_scoped = await get_citizen_document_file(citizen_id=citizen_id, document_id=doc_id, disposition="attachment", db=db_mock, user=user)
+        assert response_scoped.media_type == "application/pdf"
+        assert 'filename="aadhaar.pdf"' in response_scoped.headers["content-disposition"]
+        assert 'attachment;' in response_scoped.headers["content-disposition"]

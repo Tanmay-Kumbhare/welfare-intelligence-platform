@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { UploadCloud, CheckCircle, XCircle, Clock, Trash2 } from "lucide-react";
+import { UploadCloud, CheckCircle, XCircle, Clock, Trash2, Eye, Download } from "lucide-react";
 import Button from "../components/ui/Button";
 import Card from "../components/ui/Card";
 import Badge from "../components/ui/Badge";
@@ -18,9 +18,45 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
   const [file, setFile] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [viewing, setViewing] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState(null);
   const [uploadSuccess, setUploadSuccess] = useState(null);
   const doc = requirement.document;
+
+  const handleViewOrDownload = async (action = "view") => {
+    if (!doc?.document_id || uploading || deleting || viewing || downloading) return;
+    if (action === "view") setViewing(true);
+    else setDownloading(true);
+    setError(null);
+    setUploadSuccess(null);
+    try {
+      const response = await documentService.download(
+        citizenId,
+        doc.document_id,
+        action === "download" ? "attachment" : "inline"
+      );
+      const mimeType = response.headers?.["content-type"] || "application/pdf";
+      const blob = new Blob([response.data], { type: mimeType });
+      const blobUrl = URL.createObjectURL(blob);
+      if (action === "download") {
+        const link = document.createElement("a");
+        link.href = blobUrl;
+        link.download = doc.original_filename || "document";
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      } else {
+        window.open(blobUrl, "_blank", "noopener,noreferrer");
+      }
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+    } catch (err) {
+      setError(err?.response?.data?.detail || "Failed to retrieve document. Please try again.");
+    } finally {
+      setViewing(false);
+      setDownloading(false);
+    }
+  };
 
   const handleFileChange = (e) => {
     if (e.target.files && e.target.files.length > 0) {
@@ -136,15 +172,36 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
             </Button>
           )}
           {doc && (
-            <Button
-              variant="danger"
-              size="sm"
-              onClick={handleDelete}
-              disabled={uploading || deleting}
-              className="mt-1"
-            >
-              {deleting ? "Deleting..." : "Delete Document"}
-            </Button>
+            <div className="flex flex-col gap-1.5 mt-1">
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => handleViewOrDownload("view")}
+                  disabled={uploading || deleting || viewing || downloading}
+                  className="flex-1"
+                >
+                  <Eye className="h-4 w-4" /> {viewing ? "Opening..." : "View"}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => handleViewOrDownload("download")}
+                  disabled={uploading || deleting || viewing || downloading}
+                  className="flex-1"
+                >
+                  <Download className="h-4 w-4" /> {downloading ? "Downloading..." : "Download"}
+                </Button>
+              </div>
+              <Button
+                variant="danger"
+                size="sm"
+                onClick={handleDelete}
+                disabled={uploading || deleting || viewing || downloading}
+              >
+                {deleting ? "Deleting..." : "Delete Document"}
+              </Button>
+            </div>
           )}
           {uploadSuccess && <p className="text-xs text-ok-ink mt-1 font-medium">{uploadSuccess}</p>}
           {error && <p className="text-xs text-excl-ink mt-1">{error}</p>}

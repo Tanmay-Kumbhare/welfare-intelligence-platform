@@ -262,8 +262,8 @@ class AuthService:
         return user
 
     async def get_roles_for_user(self, user: UserAccount) -> list[str]:
-        if hasattr(user, "roles") and user.roles is not None:
-            return [r.role for r in user.roles]
+        if "roles" in user.__dict__ and user.__dict__["roles"] is not None:
+            return [r.role for r in user.__dict__["roles"]]
         return await self.users.get_roles(user.user_id)
 
     async def get_citizen_for_user(self, user: UserAccount) -> CitizenMaster | None:

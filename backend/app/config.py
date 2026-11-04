@@ -94,6 +94,12 @@ class Settings(BaseSettings):
     DIGILOCKER_BASE_URL: str = "https://digilocker.meripehchaan.gov.in"
 
     # ------------------------------------------------------------------
+    # Document File Storage (Phase 1A: Person 2)
+    # ------------------------------------------------------------------
+    DOCUMENT_STORAGE_DIR: str = str(_BACKEND_DIR / "storage" / "documents")
+    MAX_DOCUMENT_FILE_SIZE_BYTES: int = 10 * 1024 * 1024  # 10 MB default
+
+    # ------------------------------------------------------------------
     # Derived helpers
     # ------------------------------------------------------------------
     @property
@@ -105,6 +111,13 @@ class Settings(BaseSettings):
     def is_development(self) -> bool:
         return self.APP_ENV.lower() == "development"
 
+    @property
+    def document_storage_path(self) -> Path:
+        """Return resolved Path for DOCUMENT_STORAGE_DIR and ensure it exists."""
+        p = Path(self.DOCUMENT_STORAGE_DIR).resolve()
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
@@ -114,4 +127,3 @@ def get_settings() -> Settings:
     behaviour for a long-running FastAPI application.
     """
     return Settings()
-

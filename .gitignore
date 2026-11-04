@@ -41,3 +41,9 @@ Thumbs.db
 
 # Agent tooling (local only)
 .freebuff/
+
+# Uploaded files / Document storage
+storage/
+uploads/
+backend/storage/
+backend/uploads/

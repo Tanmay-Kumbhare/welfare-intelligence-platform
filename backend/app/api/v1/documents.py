@@ -1,5 +1,5 @@
 import uuid
-from typing import Any, List, Dict
+from typing import Any
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,11 +12,13 @@ from app.services.document_service import DocumentService
 
 router = APIRouter()
 
+
 class DocumentUploadRequest(BaseModel):
     requirement_type: str
     filename: str
     content_type: str
     content_base64: str
+
 
 @router.get("/requirements/{citizen_id}")
 async def get_document_requirements(
@@ -26,12 +28,12 @@ async def get_document_requirements(
 ) -> Any:
     """Returns domain-level document requirements and current upload status."""
     await require_same_citizen(user, citizen_id, db)
-    
+
     citizen_repo = CitizenRepository(db)
     citizen = await citizen_repo.get_full_profile(citizen_id)
     if not citizen:
         raise HTTPException(status_code=404, detail="Citizen not found")
-        
+
     doc_service = DocumentService(db)
     return await doc_service.get_requirements_for_citizen(citizen)
 
@@ -43,14 +45,14 @@ async def upload_document(
     db: AsyncSession = Depends(get_db),
     user: UserAccount = Depends(get_authenticated_user),
 ) -> Any:
-    """Uploads a document (base64 encoded), classifies it, and returns status."""
+    """Uploads a document (base64 encoded), validates signature, saves to secure storage, and returns status."""
     await require_same_citizen(user, citizen_id, db)
-    
+
     citizen_repo = CitizenRepository(db)
     citizen = await citizen_repo.get_by_id(citizen_id)
     if not citizen:
         raise HTTPException(status_code=404, detail="Citizen not found")
-        
+
     doc_service = DocumentService(db)
     try:
         doc = await doc_service.upload_document(
@@ -58,7 +60,7 @@ async def upload_document(
             requirement_type=payload.requirement_type,
             filename=payload.filename,
             content_type=payload.content_type,
-            content_base64=payload.content_base64
+            content_base64=payload.content_base64,
         )
         return {
             "document_id": str(doc.document_id),
@@ -66,6 +68,9 @@ async def upload_document(
             "detected_type": doc.detected_type,
             "validation_status": doc.validation_status,
             "validation_message": doc.validation_message,
+            "file_size": doc.file_size,
+            "file_hash": doc.file_hash,
+            "storage_path": doc.storage_path,
         }
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -78,9 +83,9 @@ async def delete_document(
     db: AsyncSession = Depends(get_db),
     user: UserAccount = Depends(get_authenticated_user),
 ) -> Any:
-    """Deletes an uploaded document."""
+    """Deletes an uploaded document and removes its physical storage file."""
     await require_same_citizen(user, citizen_id, db)
-    
+
     doc_service = DocumentService(db)
     success = await doc_service.delete_document(citizen_id, document_id)
     if not success:

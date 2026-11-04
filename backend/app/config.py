@@ -100,6 +100,14 @@ class Settings(BaseSettings):
     MAX_DOCUMENT_FILE_SIZE_BYTES: int = 10 * 1024 * 1024  # 10 MB default
 
     # ------------------------------------------------------------------
+    # Document OCR Settings (Phase 2: Person 2)
+    # ------------------------------------------------------------------
+    TESSERACT_CMD: str | None = None
+    OCR_MAX_PAGES: int = 10
+    OCR_TIMEOUT_SECONDS: int = 30
+    OCR_MIN_DIGITAL_TEXT_CHARS: int = 50
+
+    # ------------------------------------------------------------------
     # Derived helpers
     # ------------------------------------------------------------------
     @property

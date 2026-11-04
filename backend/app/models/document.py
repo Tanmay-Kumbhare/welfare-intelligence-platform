@@ -37,6 +37,17 @@ class CitizenDocument(Base):
     storage_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     file_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
+    # OCR extraction fields (Phase 2)
+    # NOT_PROCESSED | PROCESSING | COMPLETED | FAILED
+    extracted_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ocr_status: Mapped[str] = mapped_column(
+        String(50), default="NOT_PROCESSED", server_default="NOT_PROCESSED"
+    )
+    ocr_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ocr_processed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
     uploaded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )

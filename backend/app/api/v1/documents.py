@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import uuid
 from typing import Any
 from pydantic import BaseModel
@@ -10,6 +11,7 @@ from app.database import get_db
 from app.models.auth import UserAccount
 from app.repositories.citizen_repository import CitizenRepository
 from app.services.document_service import DocumentService
+from app.services.ocr_service import OCRService
 
 router = APIRouter()
 
@@ -72,9 +74,117 @@ async def upload_document(
             "file_size": doc.file_size,
             "file_hash": doc.file_hash,
             "storage_path": doc.storage_path,
+            "ocr_status": doc.ocr_status,
         }
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/{document_id}/ocr")
+async def trigger_document_ocr(
+    document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: UserAccount = Depends(get_authenticated_user),
+) -> Any:
+    """
+    Trigger OCR and text extraction for an uploaded citizen document.
+    Enforces citizen profile ownership or authorized admin permissions.
+    """
+    doc_service = DocumentService(db)
+    doc = await doc_service.get_document(document_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    await require_same_citizen(user, doc.citizen_id, db)
+
+    try:
+        file_path, content_type, _ = doc_service.resolve_document_file(doc)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid storage path")
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Physical document file not found")
+
+    doc.ocr_status = "PROCESSING"
+    await db.commit()
+
+    ocr_service = OCRService()
+    result = ocr_service.process_document_file(file_path, content_type=content_type)
+
+    doc.ocr_status = result.status
+    doc.extracted_text = result.extracted_text if result.is_success else None
+    doc.ocr_error = result.error_message if not result.is_success else None
+    doc.ocr_processed_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(doc)
+
+    return {
+        "document_id": str(doc.document_id),
+        "ocr_status": doc.ocr_status,
+        "ocr_error": doc.ocr_error,
+        "ocr_processed_at": (
+            doc.ocr_processed_at.isoformat() if doc.ocr_processed_at else None
+        ),
+        "engine_used": result.engine_used,
+        "char_count": result.char_count,
+        "page_count": result.page_count,
+    }
+
+
+@router.get("/{document_id}/ocr")
+async def get_document_ocr(
+    document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: UserAccount = Depends(get_authenticated_user),
+) -> Any:
+    """
+    Retrieve OCR text extraction status and extracted text for a document.
+    Enforces citizen profile ownership or authorized admin permissions.
+    """
+    doc_service = DocumentService(db)
+    doc = await doc_service.get_document(document_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    await require_same_citizen(user, doc.citizen_id, db)
+
+    return {
+        "document_id": str(doc.document_id),
+        "ocr_status": doc.ocr_status,
+        "ocr_error": doc.ocr_error,
+        "ocr_processed_at": (
+            doc.ocr_processed_at.isoformat() if doc.ocr_processed_at else None
+        ),
+        "extracted_text": doc.extracted_text,
+        "has_text": bool(doc.extracted_text and doc.extracted_text.strip()),
+    }
+
+
+@router.post("/{citizen_id}/{document_id}/ocr")
+async def trigger_citizen_document_ocr(
+    citizen_id: uuid.UUID,
+    document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: UserAccount = Depends(get_authenticated_user),
+) -> Any:
+    """
+    Trigger OCR scoped to a citizen profile and document.
+    """
+    await require_same_citizen(user, citizen_id, db)
+    return await trigger_document_ocr(document_id=document_id, db=db, user=user)
+
+
+@router.get("/{citizen_id}/{document_id}/ocr")
+async def get_citizen_document_ocr(
+    citizen_id: uuid.UUID,
+    document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: UserAccount = Depends(get_authenticated_user),
+) -> Any:
+    """
+    Retrieve OCR results scoped to a citizen profile and document.
+    """
+    await require_same_citizen(user, citizen_id, db)
+    return await get_document_ocr(document_id=document_id, db=db, user=user)
 
 
 @router.delete("/{citizen_id}/{document_id}")

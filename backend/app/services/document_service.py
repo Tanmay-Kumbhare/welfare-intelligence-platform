@@ -454,6 +454,13 @@ class DocumentService:
                         "detected_type": doc.detected_type,
                         "storage_path": doc.storage_path,
                         "file_hash": doc.file_hash,
+                        "ocr_status": getattr(doc, "ocr_status", "NOT_PROCESSED"),
+                        "ocr_error": getattr(doc, "ocr_error", None),
+                        "ocr_processed_at": (
+                            doc.ocr_processed_at.isoformat()
+                            if getattr(doc, "ocr_processed_at", None)
+                            else None
+                        ),
                         "profile_consistency": DocumentClassifier.check_profile_consistency(citizen, doc),
                     }
                 decorated_reqs.append(req_copy)

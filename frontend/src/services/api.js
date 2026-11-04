@@ -288,6 +288,24 @@ export const documentService = {
       responseType: "blob",
     });
   },
+  triggerOCR: async (citizenId, documentId) => {
+    if (!documentId) {
+      return Promise.reject(new Error("Document ID is required to process OCR"));
+    }
+    const path = citizenId
+      ? `/documents/${citizenId}/${documentId}/ocr`
+      : `/documents/${documentId}/ocr`;
+    return api.post(path);
+  },
+  getOCR: async (citizenId, documentId) => {
+    if (!documentId) {
+      return Promise.reject(new Error("Document ID is required to retrieve OCR result"));
+    }
+    const path = citizenId
+      ? `/documents/${citizenId}/${documentId}/ocr`
+      : `/documents/${documentId}/ocr`;
+    return api.get(path);
+  },
 };
 
 // Phase 2C: database-driven dynamic form

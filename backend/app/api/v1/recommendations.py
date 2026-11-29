@@ -160,6 +160,8 @@ async def get_citizen_recommendations(
             scheme=a.scheme,
             eligibility_result=a.eligibility_result,
             eligibility_status=status,
+            rule_version_id=getattr(a, "rule_version_id", None),
+            scheme_version_number=getattr(a, "scheme_version_number", None),
             missing_critical_facts=missing_critical_facts,
             is_stale=is_stale,
             rule_match_score=rule_match_score,

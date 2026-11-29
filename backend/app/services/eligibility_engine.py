@@ -60,7 +60,24 @@ def get_rule_weight(rule: SchemeEligibilityRule) -> int:
 
 
 class EligibilityEngine:
-    """Core rule evaluation engine."""
+    """Core rule evaluation engine supporting both legacy rules and AST rule trees."""
+
+    def evaluate_ast(
+        self,
+        citizen: CitizenMaster,
+        rule_tree: Any,
+        scheme_name: str = "Welfare Scheme",
+        facts_dict: dict[str, Any] | None = None,
+    ) -> Tuple[bool, dict[str, Any], str]:
+        """Direct AST evaluation entry point."""
+        from app.services.ast_evaluator import AstEvaluator
+        evaluator = AstEvaluator(parameter_resolver=self._resolve_parameter)
+        return evaluator.evaluate_tree(
+            tree=rule_tree,
+            citizen=citizen,
+            facts_dict=facts_dict,
+            scheme_name=scheme_name,
+        )
 
     def evaluate_scheme(
         self,
@@ -70,9 +87,73 @@ class EligibilityEngine:
     ) -> Tuple[bool, dict[str, Any], str]:
         """
         Evaluate a single scheme for a citizen.
+        Dispatches to active AST rule version when configured, otherwise uses legacy rules.
         Accepts optional preloaded facts_dict for O(1) bulk fact resolution.
         Returns: (overall_result, evaluation_details_jsonb, reason)
         """
+        # 1. Check for active published AST rule version or direct rule_tree
+        active_version_id = getattr(scheme, "active_rule_version_id", None)
+        active_version = getattr(scheme, "active_rule_version", None)
+
+        if active_version_id is not None or active_version is not None:
+            from app.services.ast_evaluator import AstEvaluator
+            evaluator = AstEvaluator(parameter_resolver=self._resolve_parameter)
+
+            # Hardening 1: active_rule_version_id configured but relationship unloaded / missing
+            if active_version is None:
+                overall, details, reason = evaluator._build_malformed_response(
+                    scheme.scheme_name,
+                    [f"Active rule version ID '{active_version_id}' is configured on scheme '{scheme.scheme_name}' but the version record could not be loaded."],
+                )
+                details["rule_version_id"] = str(active_version_id) if active_version_id else None
+                details["scheme_version"] = getattr(scheme, "scheme_version", 1)
+                return overall, details, reason
+
+            # Hardening 2: only PUBLISHED active rule versions are evaluated
+            status = getattr(active_version, "status", None)
+            if status and str(status).upper() != "PUBLISHED":
+                overall, details, reason = evaluator._build_malformed_response(
+                    scheme.scheme_name,
+                    [f"Active rule version '{getattr(active_version, 'version_id', active_version_id)}' has status '{status}', which is not PUBLISHED."],
+                )
+                details["rule_version_id"] = str(getattr(active_version, "version_id", active_version_id))
+                details["scheme_version"] = getattr(active_version, "version_number", None) or getattr(scheme, "scheme_version", 1)
+                return overall, details, reason
+
+            rule_tree = getattr(active_version, "rule_tree", None)
+            rule_version_id = getattr(active_version, "version_id", active_version_id)
+            scheme_version = getattr(active_version, "version_number", None) or getattr(scheme, "scheme_version", 1)
+
+            if rule_tree is None:
+                overall, details, reason = evaluator._build_malformed_response(
+                    scheme.scheme_name,
+                    ["Active rule version is configured but contains no rule_tree."],
+                )
+            else:
+                overall, details, reason = evaluator.evaluate_tree(
+                    tree=rule_tree,
+                    citizen=citizen,
+                    facts_dict=facts_dict,
+                    scheme_name=scheme.scheme_name,
+                )
+            details["rule_version_id"] = str(rule_version_id) if rule_version_id else None
+            details["scheme_version"] = scheme_version
+            return overall, details, reason
+
+        elif hasattr(scheme, "rule_tree") and scheme.rule_tree is not None:
+            from app.services.ast_evaluator import AstEvaluator
+            evaluator = AstEvaluator(parameter_resolver=self._resolve_parameter)
+            overall, details, reason = evaluator.evaluate_tree(
+                tree=scheme.rule_tree,
+                citizen=citizen,
+                facts_dict=facts_dict,
+                scheme_name=scheme.scheme_name,
+            )
+            details["rule_version_id"] = None
+            details["scheme_version"] = getattr(scheme, "scheme_version", 1)
+            return overall, details, reason
+
+        # 2. Legacy SchemeRuleGroup + SchemeEligibilityRule evaluation
         group_results = []
         total_rules = 0
         passed_rules_count = 0
@@ -177,7 +258,7 @@ class EligibilityEngine:
                 "rules": rule_results,
             })
 
-        combining_op = scheme.group_combining_operator.upper()
+        combining_op = (scheme.group_combining_operator or "AND").upper()
         if not group_results or total_rules == 0:
             scheme_status = "NOT_ELIGIBLE"
             overall_result = False
@@ -258,6 +339,9 @@ class EligibilityEngine:
             "failed_rules_count": failed_rules_count,
             "missing_rules_count": missing_rules_count,
             "groups": group_results,
+            "evaluation_type": "LEGACY",
+            "rule_version_id": None,
+            "scheme_version": getattr(scheme, "scheme_version", 1),
         }
 
         if scheme_status == "ELIGIBLE":
@@ -320,6 +404,12 @@ class EligibilityEngine:
                 return None
             return calculate_age(dob)
         
+        elif parameter_name in ("date_of_birth", "dob"):
+            dob_val = self._fact_value(citizen, "DATE_OF_BIRTH", facts_dict=facts_dict)
+            if dob_val is not None:
+                return dob_val
+            return citizen.date_of_birth
+
         elif parameter_name == "gender":
             gen_val = self._fact_value(citizen, "GENDER", facts_dict=facts_dict)
             return gen_val if gen_val is not None else citizen.gender

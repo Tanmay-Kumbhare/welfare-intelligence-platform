@@ -238,7 +238,8 @@ export const authService = {
 };
 
 export const schemeService = {
-  getAll: () => cachedGet(api, "/schemes/"),
+  getAll: (params) => cachedGet(api, "/schemes/", { params }),
+  explore: (params) => cachedGet(api, "/schemes/explore", { params }),
   get: (id) => cachedGet(api, `/schemes/${id}`),
 };
 

@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
+from typing import Optional
 
 from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, Text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.sql import func
 
 from app.database import Base
 
@@ -72,8 +74,26 @@ class SchemeMaster(Base):
     last_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Overrides/extends the V1 last_verified_at date with a timestamp.
     last_verified_at_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Active published AST rule version reference
+    active_rule_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("tbl_scheme_rule_version.version_id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
     # Relationships
+    active_rule_version: Mapped[Optional["SchemeRuleVersion"]] = relationship(
+        "SchemeRuleVersion",
+        foreign_keys=[active_rule_version_id],
+        lazy="selectin",
+    )
+    rule_versions: Mapped[list["SchemeRuleVersion"]] = relationship(
+        "SchemeRuleVersion",
+        foreign_keys="[SchemeRuleVersion.scheme_id]",
+        back_populates="scheme",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+    )
     rule_groups: Mapped[list["SchemeRuleGroup"]] = relationship(
         back_populates="scheme",
         cascade="all, delete-orphan",
@@ -183,6 +203,41 @@ class SchemeDocumentMaster(Base):
     description: Mapped[str | None] = mapped_column(Text)
 
     scheme: Mapped["SchemeMaster"] = relationship(back_populates="documents")
+
+
+class SchemeRuleVersion(Base):
+    __tablename__ = "tbl_scheme_rule_version"
+
+    version_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    scheme_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("tbl_scheme_master.scheme_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # DRAFT | PUBLISHED | ARCHIVED
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="DRAFT")
+    rule_tree: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    tree_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    change_summary: Mapped[str | None] = mapped_column(Text)
+    candidate_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    published_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    approved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    scheme: Mapped["SchemeMaster"] = relationship(
+        "SchemeMaster",
+        foreign_keys=[scheme_id],
+        back_populates="rule_versions",
+    )
+
+    def __repr__(self) -> str:
+        return f"<SchemeRuleVersion {self.version_id} v{self.version_number} ({self.status})>"
 
 
 # Deferred import to avoid circular reference

@@ -77,6 +77,22 @@ async def evaluate_citizen_eligibility(
         )
         missing_critical_facts = evaluation_details.get("missing_critical_facts", [])
 
+        rule_version_id = None
+        raw_rv = evaluation_details.get("rule_version_id")
+        if raw_rv:
+            try:
+                rule_version_id = uuid.UUID(str(raw_rv))
+            except (ValueError, TypeError):
+                rule_version_id = None
+
+        raw_sv = evaluation_details.get("scheme_version") or getattr(scheme, "scheme_version", 1)
+        scheme_version_number = None
+        if raw_sv is not None:
+            try:
+                scheme_version_number = int(raw_sv)
+            except (ValueError, TypeError):
+                scheme_version_number = 1
+
         assessment_rows.append(
             {
                 "citizen_id": citizen.citizen_id,
@@ -88,6 +104,8 @@ async def evaluate_citizen_eligibility(
                 "confidence_score": round(match_score / 100.0, 3),
                 "reason": reason,
                 "evaluation_details": evaluation_details,
+                "rule_version_id": rule_version_id,
+                "scheme_version_number": scheme_version_number,
             }
         )
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
-import { AlertTriangle, CheckCircle, HelpCircle, XCircle } from "lucide-react";
+import { useParams, Link } from "react-router-dom";
+import { AlertTriangle, CheckCircle, HelpCircle, RefreshCw, XCircle, FileText, ArrowRight } from "lucide-react";
 import Badge from "../components/ui/Badge";
 import Button from "../components/ui/Button";
 import Card from "../components/ui/Card";
@@ -10,7 +10,7 @@ import EligibilitySimulation from "../components/eligibility/EligibilitySimulati
 import GapAnalysisCard from "../components/eligibility/GapAnalysisCard";
 import RuleEvaluationDetails from "../components/eligibility/RuleEvaluationDetails";
 import { citizenService, eligibilityService, recommendationService } from "../services/api";
-import { categoryLabel } from "../utils/ruleFormat";
+import { categoryLabel, parameterLabel } from "../utils/ruleFormat";
 
 function validRecommendations(value) {
   return value && Array.isArray(value.eligible_schemes) && Array.isArray(value.ineligible_schemes);
@@ -25,8 +25,39 @@ function countFailedRules(details) {
   }, 0);
 }
 
-function SchemeMeta({ scheme }) {
-  return <div className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">{scheme.department_name && <span>{scheme.department_name}</span>}{scheme.scheme_category && <Badge variant="neutral">{categoryLabel(scheme.scheme_category)}</Badge>}<Badge variant={scheme.status === "ACTIVE" ? "ok" : "excl"}>{scheme.status}</Badge></div>;
+function isTechnicalEvaluationError(item) {
+  if (!item) return false;
+  const details = item.evaluation_details;
+  if (details && Array.isArray(details.ast_diagnostics) && details.ast_diagnostics.length > 0) {
+    return true;
+  }
+  if (details?.rule_tree_outcome?.status === "MALFORMED") {
+    return true;
+  }
+  const reason = (item.reason || "").toLowerCase();
+  return (
+    reason.includes("malformed") ||
+    reason.includes("could not be loaded") ||
+    reason.includes("not published") ||
+    reason.includes("system evaluation error")
+  );
+}
+
+function SchemeMeta({ scheme, item }) {
+  const versionNum = item?.scheme_version_number || scheme?.scheme_version;
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">
+      {scheme.department_name && <span>{scheme.department_name}</span>}
+      {scheme.scheme_category && <Badge variant="neutral">{categoryLabel(scheme.scheme_category)}</Badge>}
+      <Badge variant={scheme.status === "ACTIVE" ? "ok" : "excl"}>{scheme.status}</Badge>
+      {versionNum && (
+        <span className="font-mono text-[11px] text-ink-soft bg-canvas-subtle px-1.5 py-0.5 rounded border border-line" title={`Rule version ${versionNum}`}>
+          v{versionNum}
+        </span>
+      )}
+    </div>
+  );
 }
 
 function SchemeDocuments({ item }) {
@@ -37,7 +68,8 @@ function SchemeDocuments({ item }) {
   return (
     <div className="mt-4 pt-4 border-t border-line">
       <h4 className="text-sm font-semibold mb-2 flex items-center gap-2">
-        Documents
+        <FileText className="h-4 w-4 text-accent-ink" aria-hidden="true" />
+        Document Readiness
         {item.document_status === "COMPLETE" ? (
           <Badge variant="ok">COMPLETE</Badge>
         ) : (
@@ -68,7 +100,10 @@ function RuleMatchScoreIndicator({ score }) {
   if (score === null || score === undefined || Number.isNaN(Number(score))) return null;
   const numericScore = Math.max(0, Math.min(100, Math.round(Number(score))));
   return (
-    <div className="inline-flex items-center gap-1.5 font-mono text-xs text-ink bg-paper px-2 py-0.5 rounded border border-line" title="Rule match score indicates criteria alignment based on stored profile information.">
+    <div
+      className="inline-flex items-center gap-1.5 font-mono text-xs text-ink bg-paper px-2 py-0.5 rounded border border-line"
+      title="Criteria match indicates alignment with scheme requirements based on your stored profile. It is NOT an approval guarantee."
+    >
       <span className="text-ink-soft">Match Score:</span>
       <span className="font-semibold text-ink">{numericScore}%</span>
     </div>
@@ -119,26 +154,47 @@ export default function ResultsPage() {
   const [status, setStatus] = useState("loading");
   const [incompleteProfile, setIncompleteProfile] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [isReevaluating, setIsReevaluating] = useState(false);
+  const [activeTab, setActiveTab] = useState("ALL"); // ALL | ELIGIBLE | NEEDED | NOT_ELIGIBLE
+
+  const handleReevaluate = async () => {
+    if (!citizenId || isReevaluating) return;
+    setIsReevaluating(true);
+    try {
+      await eligibilityService.evaluate(citizenId);
+      setReloadKey(k => k + 1);
+    } catch (err) {
+      if (err?.response?.status === 422) {
+        setIncompleteProfile(err.response.data?.detail || {});
+        setStatus("incomplete-profile");
+      } else {
+        console.error("Re-evaluation failed:", err);
+      }
+    } finally {
+      setIsReevaluating(false);
+    }
+  };
 
   useEffect(() => {
     if (!citizenId) return;
 
-    // ALWAYS re-evaluate before showing stored results: the scheme catalogue
-    // grows (admins add schemes) and stored assessments go stale. Re-running
-    // the engine here guarantees the evaluated count equals the current
-    // active scheme count and the eligible/not-eligible split reflects the
-    // latest rules — consistent with Home, Schemes, and the Admin console.
     let cancelled = false;
 
-    citizenService.get(citizenId)
-      .then((response) => setCitizen(response.data))
-      .catch(() => setCitizen(null));
+    if (citizenService.get) {
+      const getPromise = citizenService.get(citizenId);
+      if (getPromise && typeof getPromise.then === "function") {
+        getPromise
+          .then((response) => {
+            if (!cancelled) setCitizen(response?.data || null);
+          })
+          .catch(() => {
+            if (!cancelled) setCitizen(null);
+          });
+      }
+    }
 
-    eligibilityService.evaluate(citizenId)
+    Promise.resolve(eligibilityService?.evaluate ? eligibilityService.evaluate(citizenId) : null)
       .catch((error) => {
-        // A failed evaluation must not block showing previously stored
-        // results — but a 404 means the citizen itself is gone, and a 422
-        // means the profile is incomplete and cannot be evaluated.
         if (error?.response?.status === 404) {
           setStatus("not-found");
           throw { handled: true };
@@ -149,7 +205,7 @@ export default function ResultsPage() {
           setStatus("incomplete-profile");
           throw { handled: true };
         }
-        return null; // tolerate other errors: fall through to stored recommendations
+        return null; // tolerate other errors and show stored recommendations
       })
       .then(() => (cancelled ? null : recommendationService.getForCitizen(citizenId)))
       .then((response) => {
@@ -251,104 +307,402 @@ export default function ResultsPage() {
   if (status === "error") return <ErrorState title="Unable to load your eligibility results." message="The backend recommendation service could not be loaded. Please try again." onRetry={() => setReloadKey((value) => value + 1)} />;
   if (!data) return <EmptyState title="No evaluated schemes currently match..." message="The backend returned no eligibility results for this citizen." />;
 
-  const eligible = data.eligible_schemes || [];
-  const ineligible = data.ineligible_schemes || [];
-  const informationNeeded = data.information_needed_schemes || [];
-  const total = data.total_schemes_evaluated ?? (eligible.length + ineligible.length + informationNeeded.length);
+  // ---------------------------------------------------------------------------
+  // Authoritative Tri-State Categorization:
+  // Always use item.eligibility_status first.
+  // Legacy boolean overall_result must NEVER override INSUFFICIENT_INFORMATION.
+  // ---------------------------------------------------------------------------
+  const rawEligible = data.eligible_schemes || [];
+  const rawIneligible = data.ineligible_schemes || [];
+  const rawInfoNeeded = data.information_needed_schemes || [];
 
-  return <div>
-    <header className="border-b border-line pb-7 mb-8"><h1 className="text-[32px] leading-tight mb-3">Your eligibility results</h1><p className="max-w-[68ch] mb-3">These results are based on the eligibility rules currently stored for each evaluated scheme.</p>{citizen && <p className="text-sm mb-0">Results for <strong className="text-ink">{citizen.full_name}</strong> · {citizen.citizen_type}</p>}</header>
-    <Card className="mb-9">
-      <div className="flex flex-wrap items-center gap-x-8 gap-y-3">
-        <div><p className="font-mono text-xs text-ink-soft mb-1">EVALUATED</p><p className="text-2xl text-ink mb-0">{total} schemes</p></div>
-        <div><p className="font-mono text-xs text-ink-soft mb-1">ELIGIBLE</p><p className="text-2xl text-ok-ink mb-0">{eligible.length}</p></div>
-        <div><p className="font-mono text-xs text-ink-soft mb-1">INFORMATION NEEDED</p><p className="text-2xl text-amber-600 mb-0">{informationNeeded.length}</p></div>
-        <div><p className="font-mono text-xs text-ink-soft mb-1">NOT ELIGIBLE</p><p className="text-2xl text-excl-ink mb-0">{ineligible.length}</p></div>
+  // Deduplicate all evaluated items by scheme_id
+  const seenIds = new Set();
+  const allEvaluatedItems = [];
+  for (const item of [...rawEligible, ...rawInfoNeeded, ...rawIneligible]) {
+    const id = item?.scheme?.scheme_id;
+    if (id && !seenIds.has(id)) {
+      seenIds.add(id);
+      allEvaluatedItems.push(item);
+    }
+  }
+
+  const eligible = [];
+  const informationNeeded = [];
+  const ineligible = [];
+
+  for (const item of allEvaluatedItems) {
+    const itemStatus = (item.eligibility_status || (item.eligibility_result ? "ELIGIBLE" : "NOT_ELIGIBLE")).toUpperCase();
+    if (itemStatus === "ELIGIBLE") {
+      eligible.push(item);
+    } else if (itemStatus === "INSUFFICIENT_INFORMATION") {
+      informationNeeded.push(item);
+    } else {
+      ineligible.push(item);
+    }
+  }
+
+  const total = allEvaluatedItems.length > 0
+    ? allEvaluatedItems.length
+    : (data.total_schemes_evaluated ?? 0);
+
+  return (
+    <div>
+      {/* Header */}
+      <header className="border-b border-line pb-7 mb-8">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h1 className="text-[32px] leading-tight mb-2">Your Eligibility Results</h1>
+            <p className="max-w-[68ch] mb-2 text-ink-soft">
+              Deterministic evaluation results based on the published eligibility rules for each scheme.
+            </p>
+            {citizen && (
+              <p className="text-sm mb-0">
+                Results for <strong className="text-ink">{citizen.full_name}</strong> · {citizen.citizen_type}
+              </p>
+            )}
+          </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={handleReevaluate}
+            disabled={isReevaluating}
+            className="gap-1.5"
+          >
+            <RefreshCw className={`h-4 w-4 ${isReevaluating ? "animate-spin" : ""}`} aria-hidden="true" />
+            {isReevaluating ? "Re-evaluating..." : "Re-evaluate All"}
+          </Button>
+        </div>
+      </header>
+
+      {/* Summary Scorecard with Interactive Filter Tabs */}
+      <Card className="mb-8">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+          <button
+            type="button"
+            onClick={() => setActiveTab("ALL")}
+            className={`text-left p-3 rounded-md transition-colors ${
+              activeTab === "ALL" ? "bg-accent-tint/50 border border-accent/40" : "hover:bg-canvas-subtle"
+            }`}
+          >
+            <p className="font-mono text-xs text-ink-soft mb-1 uppercase tracking-wider">Total Evaluated</p>
+            <p className="text-2xl font-bold text-ink mb-0">{total}</p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("ELIGIBLE")}
+            className={`text-left p-3 rounded-md transition-colors ${
+              activeTab === "ELIGIBLE" ? "bg-ok-tint/50 border border-ok/40" : "hover:bg-canvas-subtle"
+            }`}
+          >
+            <p className="font-mono text-xs text-ink-soft mb-1 uppercase tracking-wider flex items-center gap-1">
+              <CheckCircle className="h-3 w-3 text-ok" aria-hidden="true" />
+              Eligible
+            </p>
+            <p className="text-2xl font-bold text-ok-ink mb-0">{eligible.length}</p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("NEEDED")}
+            className={`text-left p-3 rounded-md transition-colors ${
+              activeTab === "NEEDED" ? "bg-amber-500/15 border border-amber-500/40" : "hover:bg-canvas-subtle"
+            }`}
+          >
+            <p className="font-mono text-xs text-ink-soft mb-1 uppercase tracking-wider flex items-center gap-1">
+              <HelpCircle className="h-3 w-3 text-amber-500" aria-hidden="true" />
+              Info Needed
+            </p>
+            <p className="text-2xl font-bold text-amber-600 mb-0">{informationNeeded.length}</p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("NOT_ELIGIBLE")}
+            className={`text-left p-3 rounded-md transition-colors ${
+              activeTab === "NOT_ELIGIBLE" ? "bg-excl-tint/50 border border-excl/40" : "hover:bg-canvas-subtle"
+            }`}
+          >
+            <p className="font-mono text-xs text-ink-soft mb-1 uppercase tracking-wider flex items-center gap-1">
+              <XCircle className="h-3 w-3 text-excl" aria-hidden="true" />
+              Not Eligible
+            </p>
+            <p className="text-2xl font-bold text-excl-ink mb-0">{ineligible.length}</p>
+          </button>
+        </div>
+      </Card>
+
+      {/* Advisory Disclaimer */}
+      <div className="mb-6 p-3.5 bg-paper rounded border border-line text-xs text-ink-soft">
+        <p className="mb-0 leading-relaxed font-sans">{SCORE_DISCLAIMER_TEXT}</p>
       </div>
-    </Card>
 
-    <div className="mb-6 p-3.5 bg-paper rounded border border-line text-xs text-ink-soft">
-      <p className="mb-0 leading-relaxed font-sans">{SCORE_DISCLAIMER_TEXT}</p>
+      {/* Simulation Component */}
+      {citizenId && (
+        <div className="mb-10">
+          <EligibilitySimulation citizenId={citizenId} />
+        </div>
+      )}
+
+      {/* 1. ELIGIBLE SCHEMES SECTION */}
+      {(activeTab === "ALL" || activeTab === "ELIGIBLE") && (
+        <section className="mb-10" aria-labelledby="eligible-heading">
+          <div className="flex items-center gap-2 border-b border-line pb-2.5 mb-4.5">
+            <CheckCircle className="h-5 w-5 text-ok" aria-hidden="true" />
+            <h2 id="eligible-heading" className="text-2xl mb-0">
+              Eligible schemes <span className="font-sans text-sm font-normal text-ink-soft">({eligible.length})</span>
+            </h2>
+          </div>
+          {eligible.length === 0 ? (
+            <EmptyState
+              title="No evaluated schemes currently match..."
+              message="No evaluated schemes currently match your information."
+            />
+          ) : (
+            <div className="space-y-4">
+              {eligible.map((item) => (
+                <Card
+                  key={item.scheme.scheme_id}
+                  eligible={!item.is_stale}
+                  className={item.is_stale ? "border-l-4 border-l-accent" : ""}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2 mb-2">
+                        <h3 className="text-xl mb-0">{item.scheme.scheme_name}</h3>
+                        <RuleMatchScoreIndicator score={item.rule_match_score} />
+                        <Badge variant="ok">ELIGIBLE</Badge>
+                        {item.is_stale && <Badge variant="neutral" className="font-semibold">STALE</Badge>}
+                      </div>
+                      <SchemeMeta scheme={item.scheme} item={item} />
+                    </div>
+                    <Button to={`/schemes/${item.scheme.scheme_id}`} variant="secondary" size="sm">
+                      View scheme
+                    </Button>
+                  </div>
+                  {item.is_stale ? (
+                    <StaleEligibilityWarning />
+                  ) : (
+                    <p className="text-sm mt-4 mb-0">Your information meets the stored eligibility requirements.</p>
+                  )}
+                  {(item.scheme.benefit_description || item.scheme.description) && (
+                    <p className="text-sm mt-2 mb-0">{item.scheme.benefit_description || item.scheme.description}</p>
+                  )}
+                  <RecommendationExplanation explanation={item.recommendation_explanation} />
+                  {item.gap_analysis && <GapAnalysisCard gapAnalysis={item.gap_analysis} className="mt-4" />}
+                  <SchemeDocuments item={item} />
+                </Card>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 2. INFORMATION NEEDED SECTION */}
+      {(activeTab === "ALL" || activeTab === "NEEDED") && (
+        <section className="mb-10" aria-labelledby="info-needed-heading">
+          <div className="flex items-center gap-2 border-b border-line pb-2.5 mb-4.5">
+            <HelpCircle className="h-5 w-5 text-amber-500" aria-hidden="true" />
+            <h2 id="info-needed-heading" className="text-2xl mb-0">
+              Information needed <span className="font-sans text-sm font-normal text-ink-soft">({informationNeeded.length})</span>
+            </h2>
+          </div>
+          {informationNeeded.length === 0 ? (
+            <EmptyState
+              title="No information needed for other schemes"
+              message="Your profile has sufficient information to evaluate all available schemes."
+            />
+          ) : (
+            <div className="space-y-4">
+              {informationNeeded.map((item) => (
+                <Card key={item.scheme.scheme_id} className="border-l-4 border-l-amber-500">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2 mb-2">
+                        <h3 className="text-xl mb-0">{item.scheme.scheme_name}</h3>
+                        <RuleMatchScoreIndicator score={item.rule_match_score} />
+                        <Badge variant="neutral" className="bg-amber-100 text-amber-800 border-amber-300 font-medium">
+                          INFORMATION NEEDED
+                        </Badge>
+                        {item.is_stale && <Badge variant="neutral" className="font-semibold">STALE</Badge>}
+                      </div>
+                      <SchemeMeta scheme={item.scheme} item={item} />
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button to="/check-eligibility" variant="primary" size="sm">
+                        Provide missing info
+                      </Button>
+                      <Button to={`/schemes/${item.scheme.scheme_id}`} variant="secondary" size="sm">
+                        View scheme
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="mt-4 p-3.5 bg-amber-50/80 dark:bg-amber-950/20 rounded border border-amber-200 dark:border-amber-800 text-xs">
+                    <p className="font-semibold text-amber-900 dark:text-amber-200 mb-1 flex items-center gap-1.5">
+                      <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+                      Additional Profile Information Required:
+                    </p>
+                    <p className="text-ink-soft mb-2.5 leading-relaxed">
+                      {item.reason || "Eligibility cannot be determined because required profile facts are missing."}
+                    </p>
+                    {item.missing_critical_facts && item.missing_critical_facts.length > 0 && (
+                      <div>
+                        <span className="font-semibold text-xs text-ink-soft block mb-1">
+                          Missing Fields:
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {item.missing_critical_facts.map((fact, idx) => (
+                            <Badge key={idx} variant="neutral" className="bg-white text-ink border border-line text-xs font-sans inline-flex items-center gap-1">
+                              <span>{parameterLabel(fact)}</span>
+                              {parameterLabel(fact).toLowerCase() !== fact.replace(/_/g, " ").toLowerCase() && (
+                                <span className="text-ink-soft text-[11px] font-mono inline-flex items-center">
+                                  <span>(</span><span>{fact.replace(/_/g, " ")}</span><span>)</span>
+                                </span>
+                              )}
+                            </Badge>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  {(item.scheme.benefit_description || item.scheme.description) && (
+                    <p className="text-sm mt-3 mb-0">{item.scheme.benefit_description || item.scheme.description}</p>
+                  )}
+                  <RecommendationExplanation explanation={item.recommendation_explanation} />
+                  {item.gap_analysis && <GapAnalysisCard gapAnalysis={item.gap_analysis} className="mt-4" />}
+                  <SchemeDocuments item={item} />
+                </Card>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 3. NOT CURRENTLY ELIGIBLE SECTION */}
+      {(activeTab === "ALL" || activeTab === "NOT_ELIGIBLE") && (
+        <section className="mb-10" aria-labelledby="excluded-heading">
+          <div className="flex items-center gap-2 border-b border-line pb-2.5 mb-4.5">
+            <XCircle className="h-5 w-5 text-excl" aria-hidden="true" />
+            <h2 id="excluded-heading" className="text-2xl mb-0">
+              Not currently eligible <span className="font-sans text-sm font-normal text-ink-soft">({ineligible.length})</span>
+            </h2>
+          </div>
+          {ineligible.length === 0 ? (
+            <EmptyState title="All evaluated schemes match your current information." />
+          ) : (
+            <div className="space-y-4">
+              {ineligible.map((item) => {
+                const isTechError = isTechnicalEvaluationError(item);
+
+                return (
+                  <Card key={item.scheme.scheme_id} className={item.is_stale ? "border-l-4 border-l-accent" : ""}>
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2 mb-2">
+                          <h3 className="text-xl mb-0">{item.scheme.scheme_name}</h3>
+                          <RuleMatchScoreIndicator score={item.rule_match_score} />
+                          {isTechError ? (
+                            <Badge variant="neutral" className="bg-amber-100 text-amber-800 border-amber-300 font-medium">
+                              Evaluation Error
+                            </Badge>
+                          ) : (
+                            <Badge variant="excl">NOT ELIGIBLE</Badge>
+                          )}
+                          {item.is_stale && <Badge variant="neutral" className="font-semibold">STALE</Badge>}
+                        </div>
+                        <SchemeMeta scheme={item.scheme} item={item} />
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {!isTechError && (
+                          <Button to={`/why-excluded/${citizenId}/${item.scheme.scheme_id}`} variant="secondary" size="sm">
+                            Why excluded?
+                          </Button>
+                        )}
+                        <Button to={`/schemes/${item.scheme.scheme_id}`} variant="ghost" size="sm">
+                          View scheme
+                        </Button>
+                      </div>
+                    </div>
+
+                    {/* Technical Diagnostic vs Disqualification Presentation */}
+                    {isTechError ? (
+                      <div className="mt-4 p-3.5 bg-amber-50/80 dark:bg-amber-950/20 rounded border border-amber-200 dark:border-amber-800 text-xs">
+                        <div className="flex items-center gap-1.5 mb-1 text-amber-800 font-semibold">
+                          <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+                          System Evaluation Notice:
+                        </div>
+                        <p className="text-ink-soft mb-2 leading-relaxed">
+                          Evaluation could not be completed due to a rule configuration or diagnostic issue. This is a technical system notice and does not indicate you are disqualified.
+                        </p>
+                        {item.reason && (
+                          <p className="text-xs text-ink font-mono bg-paper p-2 rounded border border-line mb-2">
+                            {item.reason}
+                          </p>
+                        )}
+                        <Button variant="secondary" size="sm" onClick={handleReevaluate} className="text-xs">
+                          Retry evaluation
+                        </Button>
+                      </div>
+                    ) : item.is_stale ? (
+                      <>
+                        <StaleEligibilityWarning />
+                        <p className="text-sm text-ink-soft mt-4 mb-2">
+                          Your previous evaluation found that you did not meet the stored eligibility requirements. Because the scheme rules have changed, this result may no longer be accurate.
+                        </p>
+                      </>
+                    ) : (
+                      <p className="text-sm text-excl-ink mt-4 mb-2">
+                        You are not currently eligible because this eligibility condition was not satisfied.
+                      </p>
+                    )}
+
+                    {!isTechError && item.reason && <p className="text-sm mb-3">{item.reason}</p>}
+                    <RecommendationExplanation explanation={item.recommendation_explanation} />
+                    {item.gap_analysis && <GapAnalysisCard gapAnalysis={item.gap_analysis} className="mt-4 mb-2" />}
+                    {item.alternative_schemes && item.alternative_schemes.length > 0 && (
+                      <AlternativeSchemesCard
+                        alternatives={item.alternative_schemes}
+                        targetSchemeId={item.scheme.scheme_id}
+                        className="mt-4 mb-2"
+                      />
+                    )}
+
+                    {!isTechError && (
+                      <>
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-ink-soft border-t border-line pt-3 mt-3">
+                          <span>Failed rule count: {countFailedRules(item.evaluation_details)}</span>
+                        </div>
+                        <details className="border-t border-line pt-3">
+                          <summary className="cursor-pointer text-sm font-medium text-ink">
+                            Show failed eligibility rules
+                          </summary>
+                          <div className="mt-3">
+                            <RuleEvaluationDetails details={item.evaluation_details} failedOnly />
+                          </div>
+                        </details>
+                      </>
+                    )}
+                  </Card>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Footer Navigation */}
+      <div className="flex flex-wrap gap-3 border-t border-line pt-6">
+        <Button to="/check-eligibility" variant="primary">
+          Check eligibility again
+        </Button>
+        <Button to="/profile" variant="secondary">
+          My profile
+        </Button>
+        {citizen?.location?.state && (
+          <span className="text-xs text-ink-soft self-center">Location: {citizen.location.state}</span>
+        )}
+      </div>
     </div>
-
-    {citizenId && (
-      <div className="mb-10">
-        <EligibilitySimulation citizenId={citizenId} />
-      </div>
-    )}
-
-    <section className="mb-10" aria-labelledby="eligible-heading">
-      <div className="flex items-center gap-2 border-b border-line pb-2.5 mb-4.5"><CheckCircle className="h-5 w-5 text-ok" aria-hidden="true" /><h2 id="eligible-heading" className="text-2xl mb-0">Eligible schemes <span className="font-sans text-sm font-normal text-ink-soft">({eligible.length})</span></h2></div>
-      {eligible.length === 0 ? <EmptyState title="No evaluated schemes currently match..." message="No evaluated schemes currently match your information." /> : <div className="space-y-4">{eligible.map((item) => <Card key={item.scheme.scheme_id} eligible={!item.is_stale} className={item.is_stale ? "border-l-4 border-l-accent" : ""}><div className="flex flex-wrap items-start justify-between gap-4"><div><div className="flex flex-wrap items-center gap-2 mb-2"><h3 className="text-xl mb-0">{item.scheme.scheme_name}</h3><RuleMatchScoreIndicator score={item.rule_match_score} />{item.is_stale && <Badge variant="neutral" className="font-semibold">STALE</Badge>}</div><SchemeMeta scheme={item.scheme} /></div><Button to={`/schemes/${item.scheme.scheme_id}`} variant="secondary" size="sm">View scheme</Button></div>{item.is_stale ? <StaleEligibilityWarning /> : <p className="text-sm mt-4 mb-0">Your information meets the stored eligibility requirements.</p>}{(item.scheme.benefit_description || item.scheme.description) && <p className="text-sm mt-2 mb-0">{item.scheme.benefit_description || item.scheme.description}</p>}<RecommendationExplanation explanation={item.recommendation_explanation} />{item.gap_analysis && <GapAnalysisCard gapAnalysis={item.gap_analysis} className="mt-4" />}<SchemeDocuments item={item} /></Card>)}</div>}
-    </section>
-
-    {informationNeeded.length > 0 && (
-      <section className="mb-10" aria-labelledby="info-needed-heading">
-        <div className="flex items-center gap-2 border-b border-line pb-2.5 mb-4.5">
-          <HelpCircle className="h-5 w-5 text-amber-500" aria-hidden="true" />
-          <h2 id="info-needed-heading" className="text-2xl mb-0">
-            Information needed <span className="font-sans text-sm font-normal text-ink-soft">({informationNeeded.length})</span>
-          </h2>
-        </div>
-        <div className="space-y-4">
-          {informationNeeded.map((item) => (
-            <Card key={item.scheme.scheme_id} className="border-l-4 border-l-amber-500">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2 mb-2">
-                    <h3 className="text-xl mb-0">{item.scheme.scheme_name}</h3>
-                    <RuleMatchScoreIndicator score={item.rule_match_score} />
-                    <Badge variant="neutral" className="bg-amber-100 text-amber-800 border-amber-300 font-medium">
-                      Information Needed
-                    </Badge>
-                    {item.is_stale && <Badge variant="neutral" className="font-semibold">STALE</Badge>}
-                  </div>
-                  <SchemeMeta scheme={item.scheme} />
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Button to="/check-eligibility" variant="primary" size="sm">
-                    Provide missing info
-                  </Button>
-                  <Button to={`/schemes/${item.scheme.scheme_id}`} variant="secondary" size="sm">
-                    View scheme
-                  </Button>
-                </div>
-              </div>
-              <div className="mt-4 p-3 bg-amber-50/70 dark:bg-amber-950/20 rounded border border-amber-200 dark:border-amber-800 text-xs">
-                <p className="font-medium text-amber-900 dark:text-amber-200 mb-1 flex items-center gap-1.5">
-                  <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
-                  Additional information required:
-                </p>
-                <p className="text-ink-soft mb-2">
-                  {item.reason || "We need additional details to confirm whether you qualify for this scheme."}
-                </p>
-                {item.missing_critical_facts && item.missing_critical_facts.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 mt-2">
-                    {item.missing_critical_facts.map((fact, idx) => (
-                      <Badge key={idx} variant="neutral" className="bg-paper border border-line text-xs font-mono">
-                        {fact.replace(/_/g, " ")}
-                      </Badge>
-                    ))}
-                  </div>
-                )}
-              </div>
-              {(item.scheme.benefit_description || item.scheme.description) && (
-                <p className="text-sm mt-3 mb-0">{item.scheme.benefit_description || item.scheme.description}</p>
-              )}
-              <RecommendationExplanation explanation={item.recommendation_explanation} />
-              {item.gap_analysis && <GapAnalysisCard gapAnalysis={item.gap_analysis} className="mt-4" />}
-              <SchemeDocuments item={item} />
-            </Card>
-          ))}
-        </div>
-      </section>
-    )}
-
-    <section className="mb-10" aria-labelledby="excluded-heading">
-      <div className="flex items-center gap-2 border-b border-line pb-2.5 mb-4.5"><XCircle className="h-5 w-5 text-excl" aria-hidden="true" /><h2 id="excluded-heading" className="text-2xl mb-0">Not currently eligible <span className="font-sans text-sm font-normal text-ink-soft">({ineligible.length})</span></h2></div>
-      {ineligible.length === 0 ? <EmptyState title="All evaluated schemes match your current information." /> : <div className="space-y-4">{ineligible.map((item) => <Card key={item.scheme.scheme_id} className={item.is_stale ? "border-l-4 border-l-accent" : ""}><div className="flex flex-wrap items-start justify-between gap-4"><div><div className="flex flex-wrap items-center gap-2 mb-2"><h3 className="text-xl mb-0">{item.scheme.scheme_name}</h3><RuleMatchScoreIndicator score={item.rule_match_score} />{item.is_stale && <Badge variant="neutral" className="font-semibold">STALE</Badge>}</div><SchemeMeta scheme={item.scheme} /></div><div className="flex flex-wrap gap-2"><Button to={`/why-excluded/${citizenId}/${item.scheme.scheme_id}`} variant="secondary" size="sm">Why excluded?</Button><Button to={`/schemes/${item.scheme.scheme_id}`} variant="ghost" size="sm">View scheme</Button></div></div>{item.is_stale ? (<><StaleEligibilityWarning /><p className="text-sm text-ink-soft mt-4 mb-2">Your previous evaluation found that you did not meet the stored eligibility requirements. Because the scheme rules have changed, this result may no longer be accurate.</p></>) : (<p className="text-sm text-excl-ink mt-4 mb-2">You are not currently eligible because this eligibility condition was not satisfied.</p>)}{item.reason && <p className="text-sm mb-3">{item.reason}</p>}<RecommendationExplanation explanation={item.recommendation_explanation} />{item.gap_analysis && <GapAnalysisCard gapAnalysis={item.gap_analysis} className="mt-4 mb-2" />}{item.alternative_schemes && item.alternative_schemes.length > 0 && <AlternativeSchemesCard alternatives={item.alternative_schemes} targetSchemeId={item.scheme.scheme_id} className="mt-4 mb-2" />}<div className="flex flex-wrap items-center gap-2 text-xs text-ink-soft border-t border-line pt-3 mt-3"><span>Failed rule count: {countFailedRules(item.evaluation_details)}</span></div><details className="border-t border-line pt-3"><summary className="cursor-pointer text-sm font-medium text-ink">Show failed eligibility rules</summary><div className="mt-3"><RuleEvaluationDetails details={item.evaluation_details} failedOnly /></div></details></Card>)}</div>}
-    </section>
-
-    <div className="flex flex-wrap gap-3 border-t border-line pt-6"><Button to="/check-eligibility" variant="primary">Check eligibility again</Button><Button to="/profile" variant="secondary">My profile</Button>{citizen?.location?.state && <span className="text-xs text-ink-soft self-center">Location: {citizen.location.state}</span>}</div>
-  </div>;
+  );
 }

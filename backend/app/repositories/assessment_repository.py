@@ -32,6 +32,8 @@ class AssessmentRepository:
         missing_facts: list[str] | None = None,
         missing_documents: list[str] | None = None,
         confidence_score: float | None = None,
+        rule_version_id: uuid.UUID | None = None,
+        scheme_version_number: int | None = None,
     ) -> EligibilityAssessment:
         """
         Create or update an assessment for a citizen-scheme pair.
@@ -44,6 +46,22 @@ class AssessmentRepository:
         if missing_facts is None:
             missing_facts = evaluation_details.get("missing_critical_facts", [])
 
+        if rule_version_id is None:
+            raw_rv = evaluation_details.get("rule_version_id")
+            if raw_rv:
+                try:
+                    rule_version_id = uuid.UUID(str(raw_rv))
+                except (ValueError, TypeError):
+                    rule_version_id = None
+
+        if scheme_version_number is None:
+            raw_sv = evaluation_details.get("scheme_version") or evaluation_details.get("scheme_version_number")
+            if raw_sv is not None:
+                try:
+                    scheme_version_number = int(raw_sv)
+                except (ValueError, TypeError):
+                    scheme_version_number = None
+
         stmt = insert(EligibilityAssessment).values(
             citizen_id=citizen_id,
             scheme_id=scheme_id,
@@ -54,6 +72,8 @@ class AssessmentRepository:
             confidence_score=confidence_score,
             reason=reason,
             evaluation_details=evaluation_details,
+            rule_version_id=rule_version_id,
+            scheme_version_number=scheme_version_number,
         )
 
         # On conflict (citizen_id, scheme_id), update the result and details
@@ -68,6 +88,8 @@ class AssessmentRepository:
                 "reason": stmt.excluded.reason,
                 "evaluation_details": stmt.excluded.evaluation_details,
                 "assessment_date": stmt.excluded.assessment_date,
+                "rule_version_id": stmt.excluded.rule_version_id,
+                "scheme_version_number": stmt.excluded.scheme_version_number,
                 "updated_at": func.clock_timestamp(),
             },
         ).returning(EligibilityAssessment)
@@ -93,7 +115,35 @@ class AssessmentRepository:
         if not assessments:
             return []
 
-        stmt = insert(EligibilityAssessment).values(assessments)
+        # Ensure all assessment dicts have consistent keys for multi-row INSERT
+        normalized_assessments = []
+        for a in assessments:
+            row = dict(a)
+            if "rule_version_id" not in row:
+                raw_rv = row.get("evaluation_details", {}).get("rule_version_id") if isinstance(row.get("evaluation_details"), dict) else None
+                if raw_rv:
+                    try:
+                        row["rule_version_id"] = uuid.UUID(str(raw_rv))
+                    except (ValueError, TypeError):
+                        row["rule_version_id"] = None
+                else:
+                    row["rule_version_id"] = None
+
+            if "scheme_version_number" not in row:
+                raw_sv = None
+                if isinstance(row.get("evaluation_details"), dict):
+                    raw_sv = row["evaluation_details"].get("scheme_version") or row["evaluation_details"].get("scheme_version_number")
+                if raw_sv is not None:
+                    try:
+                        row["scheme_version_number"] = int(raw_sv)
+                    except (ValueError, TypeError):
+                        row["scheme_version_number"] = None
+                else:
+                    row["scheme_version_number"] = None
+
+            normalized_assessments.append(row)
+
+        stmt = insert(EligibilityAssessment).values(normalized_assessments)
         stmt = stmt.on_conflict_do_update(
             constraint="uq_citizen_scheme_assessment",
             set_={
@@ -105,6 +155,8 @@ class AssessmentRepository:
                 "reason": stmt.excluded.reason,
                 "evaluation_details": stmt.excluded.evaluation_details,
                 "assessment_date": stmt.excluded.assessment_date,
+                "rule_version_id": stmt.excluded.rule_version_id,
+                "scheme_version_number": stmt.excluded.scheme_version_number,
                 "updated_at": func.clock_timestamp(),
             },
         ).returning(EligibilityAssessment)

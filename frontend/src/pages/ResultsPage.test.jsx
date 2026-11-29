@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import ResultsPage from "./ResultsPage";
 import * as api from "../services/api";
@@ -579,6 +579,157 @@ describe("ResultsPage Task 2 integration", () => {
     expect(screen.getByText("INFORMATION NEEDED")).toBeInTheDocument();
     expect(screen.getByText("Information needed")).toBeInTheDocument();
     expect(screen.getByText("annual income")).toBeInTheDocument();
+    expect(screen.getByText("Annual family income")).toBeInTheDocument();
     expect(screen.getByText("Provide missing info")).toBeInTheDocument();
+  });
+
+  it("Member 2: correctly partitions INSUFFICIENT_INFORMATION schemes even if placed in ineligible_schemes by legacy response", async () => {
+    const citizenId = "cit-tri-1";
+    api.citizenService.get.mockResolvedValue({
+      data: { citizen_id: citizenId, full_name: "Tri Citizen", citizen_type: "Farmer" },
+    });
+    api.eligibilityService.evaluate.mockResolvedValue({ data: [] });
+    api.recommendationService.getForCitizen.mockResolvedValue({
+      data: {
+        citizen_id: citizenId,
+        total_schemes_evaluated: 2,
+        eligible_count: 1,
+        ineligible_count: 1,
+        eligible_schemes: [
+          {
+            scheme: { scheme_id: "sch-1", scheme_name: "PM-KISAN", status: "ACTIVE" },
+            eligibility_result: true,
+            eligibility_status: "ELIGIBLE",
+            rule_match_score: 100.0,
+            scheme_version_number: 2,
+          },
+        ],
+        ineligible_schemes: [
+          {
+            scheme: { scheme_id: "sch-2", scheme_name: "Land Subsidy", status: "ACTIVE" },
+            eligibility_result: false,
+            eligibility_status: "INSUFFICIENT_INFORMATION",
+            rule_match_score: 50.0,
+            missing_critical_facts: ["land_holding_size"],
+            reason: "Missing land_holding_size",
+          },
+        ],
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={[`/results/${citizenId}`]}>
+        <Routes>
+          <Route path="/results/:citizenId" element={<ResultsPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("PM-KISAN")).toBeInTheDocument();
+      expect(screen.getByText("Land Subsidy")).toBeInTheDocument();
+    });
+
+    // Land Subsidy must be under Information Needed despite being in ineligible_schemes array
+    expect(screen.getByText("Land holding size")).toBeInTheDocument();
+    expect(screen.getByText("v2")).toBeInTheDocument();
+  });
+
+  it("Member 2: displays System Evaluation Notice and retry button for technical errors rather than citizen disqualification", async () => {
+    const citizenId = "cit-tech-err";
+    api.citizenService.get.mockResolvedValue({
+      data: { citizen_id: citizenId, full_name: "Tech Error Citizen", citizen_type: "General" },
+    });
+    api.eligibilityService.evaluate.mockResolvedValue({ data: [] });
+    api.recommendationService.getForCitizen.mockResolvedValue({
+      data: {
+        citizen_id: citizenId,
+        total_schemes_evaluated: 1,
+        eligible_count: 0,
+        ineligible_count: 1,
+        eligible_schemes: [],
+        ineligible_schemes: [
+          {
+            scheme: { scheme_id: "sch-err", scheme_name: "Malformed Scheme", status: "ACTIVE" },
+            eligibility_result: false,
+            eligibility_status: "NOT_ELIGIBLE",
+            evaluation_details: {
+              ast_diagnostics: ["Syntax error in AST expression"],
+              rule_tree_outcome: { status: "MALFORMED" },
+            },
+            reason: "System evaluation error: Malformed AST rule tree",
+          },
+        ],
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={[`/results/${citizenId}`]}>
+        <Routes>
+          <Route path="/results/:citizenId" element={<ResultsPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Malformed Scheme")).toBeInTheDocument();
+    });
+
+    // Must show System Evaluation Notice
+    expect(screen.getByText(/System Evaluation Notice:/i)).toBeInTheDocument();
+    expect(screen.getByText(/does not indicate you are disqualified/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /retry evaluation/i })).toBeInTheDocument();
+
+    // Must NOT show normal citizen disqualification message
+    expect(
+      screen.queryByText(/You are not currently eligible because this eligibility condition was not satisfied/i)
+    ).not.toBeInTheDocument();
+  });
+
+  it("Member 2: Re-evaluate All button triggers eligibilityService.evaluate", async () => {
+    const citizenId = "cit-reeval";
+    api.citizenService.get.mockImplementation(() =>
+      Promise.resolve({
+        data: { citizen_id: citizenId, full_name: "Reeval Citizen", citizen_type: "General" },
+      })
+    );
+    api.eligibilityService.evaluate.mockImplementation(() => Promise.resolve({ data: [] }));
+    api.recommendationService.getForCitizen.mockImplementation(() =>
+      Promise.resolve({
+        data: {
+          citizen_id: citizenId,
+          total_schemes_evaluated: 1,
+          eligible_count: 1,
+          ineligible_count: 0,
+          eligible_schemes: [
+            {
+              scheme: { scheme_id: "sch-1", scheme_name: "Test Scheme", status: "ACTIVE" },
+              eligibility_result: true,
+              eligibility_status: "ELIGIBLE",
+            },
+          ],
+          ineligible_schemes: [],
+        },
+      })
+    );
+
+    render(
+      <MemoryRouter initialEntries={[`/results/${citizenId}`]}>
+        <Routes>
+          <Route path="/results/:citizenId" element={<ResultsPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Test Scheme")).toBeInTheDocument();
+    });
+
+    const reevalBtn = screen.getByRole("button", { name: /re-evaluate all/i });
+    fireEvent.click(reevalBtn);
+
+    await waitFor(() => {
+      expect(api.eligibilityService.evaluate).toHaveBeenCalledWith(citizenId);
+    });
   });
 });

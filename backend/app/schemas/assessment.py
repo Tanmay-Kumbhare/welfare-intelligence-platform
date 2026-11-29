@@ -57,6 +57,8 @@ class AssessmentResponse(BaseModel):
     scheme_id: uuid.UUID
     eligibility_result: bool
     eligibility_status: Optional[str] = None
+    rule_version_id: Optional[uuid.UUID] = None
+    scheme_version_number: Optional[int] = None
     missing_facts: list[str] = []
     missing_critical_facts: list[str] = []
     match_score: Optional[float] = None
@@ -74,6 +76,8 @@ class RecommendationItem(BaseModel):
     scheme: SchemeResponse
     eligibility_result: bool
     eligibility_status: Optional[str] = None
+    rule_version_id: Optional[uuid.UUID] = None
+    scheme_version_number: Optional[int] = None
     missing_critical_facts: list[str] = []
     is_stale: bool = False
     rule_match_score: Optional[float] = None

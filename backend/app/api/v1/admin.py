@@ -4326,7 +4326,7 @@ async def admin_list_snapshot_candidates(
             )
 
     order_col = _resolve_order(
-        sort_by, sort_order, _RULE_CANDIDATE_SORT_FIELDS, default_key="created_at", default_dir="desc"
+        sort_by, sort_order, _RULE_CANDIDATE_SORT_FIELDS, default_key="created_at", default_order="desc"
     )
 
     total_query = select(func.count()).select_from(SchemeRuleCandidate).where(*clauses)
@@ -4402,7 +4402,7 @@ async def admin_list_rule_candidates(
             )
 
     order_col = _resolve_order(
-        sort_by, sort_order, _RULE_CANDIDATE_SORT_FIELDS, default_key="created_at", default_dir="desc"
+        sort_by, sort_order, _RULE_CANDIDATE_SORT_FIELDS, default_key="created_at", default_order="desc"
     )
 
     total_query = select(func.count()).select_from(SchemeRuleCandidate).where(*clauses)

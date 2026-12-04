@@ -531,3 +531,156 @@ def test_candidate_api_non_admin_rejection():
         assert client.post(f"/api/v1/admin/rule-candidates/{random_id}/review", json={"decision": "APPROVED"}).status_code == 403
     finally:
         app.dependency_overrides.pop(require_admin, None)
+
+
+def test_rule_candidates_listing_and_sorting_regression():
+    """
+    Regression test for HTTP 500 TypeError on _resolve_order(..., default_dir='desc')
+    in GET /api/v1/admin/rule-candidates and GET /api/v1/admin/snapshots/{id}/candidates.
+    Verifies default desc ordering, explicit asc/desc sorting, and invalid sort rejection.
+    """
+    import asyncio
+    from datetime import timedelta
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy import delete
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from app.api.v1.deps import require_admin
+    from app.config import get_settings
+    from app.main import app
+    from app.models.scheme_source import SchemeSource
+
+    engine = create_async_engine(get_settings().DATABASE_URL, poolclass=NullPool)
+    Session = async_sessionmaker(engine, expire_on_commit=False)
+
+    scheme_id = uuid.uuid4()
+    source_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+    cand_low_id = uuid.uuid4()
+    cand_high_id = uuid.uuid4()
+    base_time = datetime(2026, 11, 1, 10, 0, tzinfo=timezone.utc)
+
+    async def _seed():
+        async with Session() as s:
+            s.add(SchemeMaster(scheme_id=scheme_id, scheme_name=f"Sort Regression Scheme {scheme_id.hex[:6]}"))
+            s.add(
+                SchemeSource(
+                    source_id=source_id,
+                    source_name=f"Sort Regression Source {source_id.hex[:6]}",
+                    source_type="GOVERNMENT_WEBSITE",
+                    base_url="https://example.gov.in",
+                )
+            )
+            await s.flush()
+            s.add(
+                SchemeSourceDocument(
+                    source_document_id=doc_id,
+                    source_id=source_id,
+                    scheme_id=scheme_id,
+                    document_name="rules.pdf",
+                    document_url="https://example.gov.in/rules.pdf",
+                    content_hash=uuid.uuid4().hex + uuid.uuid4().hex,
+                )
+            )
+            await s.flush()
+            s.add_all([
+                SchemeRuleCandidate(
+                    candidate_id=cand_low_id,
+                    scheme_id=scheme_id,
+                    source_document_id=doc_id,
+                    parameter_name="age",
+                    operator=">=",
+                    required_value="18",
+                    source_text="Applicant must be at least 18 years old.",
+                    confidence=0.65,
+                    extraction_method="NLP_RULE_BASED",
+                    status="EXTRACTED",
+                    created_at=base_time,
+                ),
+                SchemeRuleCandidate(
+                    candidate_id=cand_high_id,
+                    scheme_id=scheme_id,
+                    source_document_id=doc_id,
+                    parameter_name="annual_income",
+                    operator="<=",
+                    required_value="200000",
+                    source_text="Annual family income must not exceed 200000.",
+                    confidence=0.95,
+                    extraction_method="NLP_RULE_BASED",
+                    status="EXTRACTED",
+                    created_at=base_time + timedelta(minutes=5),
+                ),
+            ])
+            await s.commit()
+
+    async def _cleanup():
+        async with Session() as s:
+            await s.execute(delete(SchemeRuleCandidate).where(SchemeRuleCandidate.candidate_id.in_([cand_low_id, cand_high_id])))
+            await s.execute(delete(SchemeSourceDocument).where(SchemeSourceDocument.source_document_id == doc_id))
+            await s.execute(delete(SchemeSource).where(SchemeSource.source_id == source_id))
+            await s.execute(delete(SchemeMaster).where(SchemeMaster.scheme_id == scheme_id))
+            await s.commit()
+        await engine.dispose()
+
+    loop = asyncio.new_event_loop()
+    loop.run_until_complete(_seed())
+    app.dependency_overrides[require_admin] = lambda: UserAccount(
+        user_id=uuid.uuid4(), email="admin.cand.sort@example.com"
+    )
+    try:
+        with TestClient(app) as client:
+            # 1. Default sort (created_at desc) — previously raised HTTP 500
+            r_default = client.get(
+                f"/api/v1/admin/rule-candidates?scheme_id={scheme_id}"
+            )
+            assert r_default.status_code == 200, r_default.text
+            items = r_default.json()["items"]
+            assert [it["candidate_id"] for it in items] == [str(cand_high_id), str(cand_low_id)]
+
+            # 2. Ascending sort by confidence
+            r_asc = client.get(
+                f"/api/v1/admin/rule-candidates?scheme_id={scheme_id}&sort_by=confidence&sort_order=asc"
+            )
+            assert r_asc.status_code == 200, r_asc.text
+            assert [it["candidate_id"] for it in r_asc.json()["items"]] == [
+                str(cand_low_id),
+                str(cand_high_id),
+            ]
+
+            # 3. Descending sort by confidence
+            r_desc = client.get(
+                f"/api/v1/admin/rule-candidates?scheme_id={scheme_id}&sort_by=confidence&sort_order=desc"
+            )
+            assert r_desc.status_code == 200, r_desc.text
+            assert [it["candidate_id"] for it in r_desc.json()["items"]] == [
+                str(cand_high_id),
+                str(cand_low_id),
+            ]
+
+            # 4. Snapshot-scoped candidates endpoint (also had default_dir='desc')
+            r_snap_asc = client.get(
+                f"/api/v1/admin/snapshots/{doc_id}/candidates?sort_by=parameter_name&sort_order=asc"
+            )
+            assert r_snap_asc.status_code == 200, r_snap_asc.text
+            assert [it["parameter_name"] for it in r_snap_asc.json()["items"]] == [
+                "age",
+                "annual_income",
+            ]
+            r_snap_desc = client.get(
+                f"/api/v1/admin/snapshots/{doc_id}/candidates?sort_by=parameter_name&sort_order=desc"
+            )
+            assert r_snap_desc.status_code == 200, r_snap_desc.text
+            assert [it["parameter_name"] for it in r_snap_desc.json()["items"]] == [
+                "annual_income",
+                "age",
+            ]
+
+            # 5. Invalid sort params rejected cleanly with 400
+            assert client.get("/api/v1/admin/rule-candidates?sort_by=bogus").status_code == 400
+            assert client.get("/api/v1/admin/rule-candidates?sort_order=sideways").status_code == 400
+    finally:
+        app.dependency_overrides.pop(require_admin, None)
+        loop.run_until_complete(_cleanup())
+        loop.close()

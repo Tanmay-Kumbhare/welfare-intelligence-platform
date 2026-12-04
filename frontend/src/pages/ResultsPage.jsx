@@ -16,6 +16,29 @@ function validRecommendations(value) {
   return value && Array.isArray(value.eligible_schemes) && Array.isArray(value.ineligible_schemes);
 }
 
+function countRecommendationItems(rec) {
+  if (!rec) return 0;
+  return (
+    (rec.eligible_schemes?.length || 0) +
+    (rec.ineligible_schemes?.length || 0) +
+    (rec.information_needed_schemes?.length || 0)
+  );
+}
+
+function needsBackendEvaluation(rec) {
+  if (!rec) return true;
+  const itemsCount = countRecommendationItems(rec);
+  const evaluatedCount = rec.total_schemes_evaluated ?? itemsCount;
+  if (evaluatedCount === 0 && itemsCount === 0) return true;
+  if (rec.requires_reevaluation === true || rec.is_stale === true) return true;
+  const allItems = [
+    ...(rec.eligible_schemes || []),
+    ...(rec.ineligible_schemes || []),
+    ...(rec.information_needed_schemes || []),
+  ];
+  return allItems.some((item) => item?.is_stale === true);
+}
+
 function countFailedRules(details) {
   if (!details || !Array.isArray(details.groups)) return 0;
 
@@ -156,11 +179,13 @@ export default function ResultsPage() {
   const [incompleteProfile, setIncompleteProfile] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [isReevaluating, setIsReevaluating] = useState(false);
+  const [reevalError, setReevalError] = useState("");
   const [activeTab, setActiveTab] = useState("ALL"); // ALL | ELIGIBLE | NEEDED | NOT_ELIGIBLE
 
   const handleReevaluate = async () => {
     if (!citizenId || isReevaluating) return;
     setIsReevaluating(true);
+    setReevalError("");
     try {
       await eligibilityService.evaluate(citizenId);
       setReloadKey(k => k + 1);
@@ -169,7 +194,7 @@ export default function ResultsPage() {
         setIncompleteProfile(err.response.data?.detail || {});
         setStatus("incomplete-profile");
       } else {
-        console.error("Re-evaluation failed:", err);
+        setReevalError("Re-evaluation failed. Please try again.");
       }
     } finally {
       setIsReevaluating(false);
@@ -180,6 +205,8 @@ export default function ResultsPage() {
     if (!citizenId) return;
 
     let cancelled = false;
+    setStatus("loading");
+    setReevalError("");
 
     if (citizenService.get) {
       const getPromise = citizenService.get(citizenId);
@@ -194,38 +221,69 @@ export default function ResultsPage() {
       }
     }
 
-    Promise.resolve(eligibilityService?.evaluate ? eligibilityService.evaluate(citizenId) : null)
-      .catch((error) => {
-        if (error?.response?.status === 404) {
-          setStatus("not-found");
-          throw { handled: true };
-        }
-        if (error?.response?.status === 422) {
-          const detail = error.response.data?.detail || error.response.data || {};
-          setIncompleteProfile(detail);
-          setStatus("incomplete-profile");
-          throw { handled: true };
-        }
-        return null; // tolerate other errors and show stored recommendations
-      })
-      .then(() => (cancelled ? null : recommendationService.getForCitizen(citizenId)))
-      .then((response) => {
+    const loadResults = async () => {
+      try {
+        const recResponse = await recommendationService.getForCitizen(citizenId);
         if (cancelled) return;
-        if (!validRecommendations(response?.data)) {
+        const recData = recResponse?.data;
+
+        if (!needsBackendEvaluation(recData)) {
+          if (!validRecommendations(recData)) {
+            throw new Error("Malformed recommendations response");
+          }
+          setData(recData);
+          setStatus("ready");
+          return;
+        }
+
+        if (!eligibilityService?.evaluate) {
+          if (!validRecommendations(recData)) {
+            throw new Error("Malformed recommendations response");
+          }
+          setData(recData);
+          setStatus("ready");
+          return;
+        }
+
+        try {
+          await eligibilityService.evaluate(citizenId);
+        } catch (evalError) {
+          if (cancelled) return;
+          const evalStatus = evalError?.response?.status;
+          if (evalStatus === 404) {
+            setStatus("not-found");
+            return;
+          }
+          if (evalStatus === 422) {
+            const detail = evalError.response.data?.detail || evalError.response.data || {};
+            setIncompleteProfile(detail);
+            setStatus("incomplete-profile");
+            return;
+          }
+          setStatus("error");
+          return;
+        }
+
+        if (cancelled) return;
+        const freshResponse = await recommendationService.getForCitizen(citizenId);
+        if (cancelled) return;
+        if (!validRecommendations(freshResponse?.data)) {
           throw new Error("Malformed recommendations response");
         }
-        setData(response.data);
+        setData(freshResponse.data);
         setStatus("ready");
-      })
-      .catch((error) => {
-        if (cancelled || error?.handled) return;
+      } catch (error) {
+        if (cancelled) return;
         const apiStatus = error?.response?.status;
         if (apiStatus === 404) {
           setStatus("not-found");
         } else {
           setStatus("error");
         }
-      });
+      }
+    };
+
+    loadResults();
 
     return () => {
       cancelled = true;
@@ -374,6 +432,11 @@ export default function ResultsPage() {
             {isReevaluating ? "Re-evaluating..." : "Re-evaluate All"}
           </Button>
         </div>
+        {reevalError && (
+          <div role="alert" className="mt-4 p-3 rounded border border-excl/40 bg-excl-tint/30 text-sm text-excl-ink">
+            {reevalError}
+          </div>
+        )}
       </header>
 
       {/* Summary Scorecard with Interactive Filter Tabs */}

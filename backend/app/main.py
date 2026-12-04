@@ -7,6 +7,7 @@ import logging
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 
 from app.api.v1.router import api_router
 from app.config import get_settings
@@ -23,7 +24,12 @@ async def lifespan(app: FastAPI):
     try:
         health = await cache_service.health()
         if health.get("status") == "connected":
-            logger.info("Redis cache connected at %s", cache_service.redis_url)
+            logger.info(
+                "Redis cache connected at %s:%s/%s",
+                health.get("host"),
+                health.get("port"),
+                health.get("db"),
+            )
         else:
             logger.warning(
                 "Redis unavailable on startup (%s). App will bypass cache and query PostgreSQL directly.",
@@ -58,6 +64,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# GZip compression for larger JSON responses (kept inside CORS middleware)
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+
 # CORS middleware for frontend communication
 app.add_middleware(
     CORSMiddleware,
@@ -80,7 +89,9 @@ async def health_check():
         "cache": {
             "type": "redis",
             "redis_status": redis_health.get("status"),
-            "redis_url": redis_health.get("url"),
+            "redis_host": redis_health.get("host"),
+            "redis_port": redis_health.get("port"),
+            "redis_db": redis_health.get("db"),
             "hits": redis_health.get("hits", 0),
             "misses": redis_health.get("misses", 0),
         },

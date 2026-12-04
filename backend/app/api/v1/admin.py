@@ -49,12 +49,12 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, EmailStr
-from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy import String, cast, func, inspect as sa_inspect, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import require_admin
-from app.cache import cache, invalidate_schemes, invalidate_form
+from app.cache import cache, invalidate_citizen, invalidate_schemes, invalidate_form
 from app.database import get_db
 from app.models.admin_audit import AdminAuditLog
 from app.models.auth import UserAccount, UserRole
@@ -1960,6 +1960,9 @@ async def admin_update_verification(
         before=before,
         after=citizen_verification_state(citizen),
     )
+    # Commit before invalidating cache so a rolled-back transaction never evicts Redis.
+    await db.commit()
+    await invalidate_citizen(citizen_id)
     return {
         "citizen_id": citizen_id,
         "verification_status": status,
@@ -4180,30 +4183,48 @@ _RULE_CANDIDATE_SORT_FIELDS = {
 
 
 async def _serialize_rule_candidate(
-    candidate: SchemeRuleCandidate, db: AsyncSession
+    candidate: SchemeRuleCandidate,
+    db: AsyncSession,
+    *,
+    docs_by_id: dict[uuid.UUID, SchemeSourceDocument] | None = None,
+    schemes_by_id: dict[uuid.UUID, SchemeMaster] | None = None,
+    resources_by_id: dict[uuid.UUID, SchemeSourceResource] | None = None,
+    extraction_service: RuleExtractionService | None = None,
 ) -> RuleCandidateOut:
     """Enrich candidate with associated document, scheme, and resource names."""
     doc_name = None
     doc_url = None
     if candidate.source_document_id:
-        doc = await db.get(SchemeSourceDocument, candidate.source_document_id)
+        doc = (
+            docs_by_id.get(candidate.source_document_id)
+            if docs_by_id is not None
+            else await db.get(SchemeSourceDocument, candidate.source_document_id)
+        )
         if doc:
             doc_name = doc.document_name
             doc_url = doc.document_url
 
     scheme_name = None
     if candidate.scheme_id:
-        scheme = await db.get(SchemeMaster, candidate.scheme_id)
+        scheme = (
+            schemes_by_id.get(candidate.scheme_id)
+            if schemes_by_id is not None
+            else await db.get(SchemeMaster, candidate.scheme_id)
+        )
         if scheme:
             scheme_name = scheme.scheme_name
 
     resource_name = None
     if candidate.resource_id:
-        resource = await db.get(SchemeSourceResource, candidate.resource_id)
+        resource = (
+            resources_by_id.get(candidate.resource_id)
+            if resources_by_id is not None
+            else await db.get(SchemeSourceResource, candidate.resource_id)
+        )
         if resource:
             resource_name = resource.resource_name
 
-    service = RuleExtractionService(db)
+    service = extraction_service or RuleExtractionService(db)
     rule_tree = service.build_candidate_tree(candidate)
     human_explanation = service.generate_tree_explanation(rule_tree)
 
@@ -4248,6 +4269,52 @@ async def _serialize_rule_candidate(
     )
 
 
+async def _serialize_rule_candidates_batch(
+    candidates: list[SchemeRuleCandidate], db: AsyncSession
+) -> list[RuleCandidateOut]:
+    """Batch-load related document, scheme, and resource entities to avoid N+1 round-trips."""
+    if not candidates:
+        return []
+
+    doc_ids = {c.source_document_id for c in candidates if c.source_document_id}
+    scheme_ids = {c.scheme_id for c in candidates if c.scheme_id}
+    resource_ids = {c.resource_id for c in candidates if c.resource_id}
+
+    docs_by_id: dict[uuid.UUID, SchemeSourceDocument] = {}
+    if doc_ids:
+        res = await db.execute(
+            select(SchemeSourceDocument).where(SchemeSourceDocument.source_document_id.in_(doc_ids))
+        )
+        docs_by_id = {d.source_document_id: d for d in res.scalars().all()}
+
+    schemes_by_id: dict[uuid.UUID, SchemeMaster] = {}
+    if scheme_ids:
+        res = await db.execute(
+            select(SchemeMaster).where(SchemeMaster.scheme_id.in_(scheme_ids))
+        )
+        schemes_by_id = {s.scheme_id: s for s in res.scalars().all()}
+
+    resources_by_id: dict[uuid.UUID, SchemeSourceResource] = {}
+    if resource_ids:
+        res = await db.execute(
+            select(SchemeSourceResource).where(SchemeSourceResource.resource_id.in_(resource_ids))
+        )
+        resources_by_id = {r.resource_id: r for r in res.scalars().all()}
+
+    service = RuleExtractionService(db)
+    return [
+        await _serialize_rule_candidate(
+            c,
+            db,
+            docs_by_id=docs_by_id,
+            schemes_by_id=schemes_by_id,
+            resources_by_id=resources_by_id,
+            extraction_service=service,
+        )
+        for c in candidates
+    ]
+
+
 @router.post(
     "/snapshots/{source_document_id}/extract-rules",
     response_model=RuleExtractionSummary,
@@ -4275,7 +4342,7 @@ async def admin_extract_rules_from_snapshot(
     provider = candidates[0].model_provider if candidates else None
     version = candidates[0].model_version if candidates else None
 
-    out_candidates = [await _serialize_rule_candidate(c, db) for c in candidates]
+    out_candidates = await _serialize_rule_candidates_batch(list(candidates), db)
     return RuleExtractionSummary(
         source_document_id=source_document_id,
         scheme_id=doc.scheme_id if doc else body.scheme_id,
@@ -4340,7 +4407,7 @@ async def admin_list_snapshot_candidates(
         .limit(size)
     )
     items = list((await db.execute(query)).scalars().all())
-    enriched_items = [await _serialize_rule_candidate(item, db) for item in items]
+    enriched_items = await _serialize_rule_candidates_batch(items, db)
 
     return Paged(
         items=enriched_items,
@@ -4416,7 +4483,7 @@ async def admin_list_rule_candidates(
         .limit(size)
     )
     items = list((await db.execute(query)).scalars().all())
-    enriched_items = [await _serialize_rule_candidate(item, db) for item in items]
+    enriched_items = await _serialize_rule_candidates_batch(items, db)
 
     return Paged(
         items=enriched_items,
@@ -4487,23 +4554,34 @@ async def admin_review_rule_candidate(
 async def _serialize_rule_version(
     version: SchemeRuleVersion, db: AsyncSession
 ) -> RuleVersionOut:
+    unloaded = sa_inspect(version).unloaded
+
     publisher_email = None
     if version.published_by_user_id:
-        user = await db.get(UserAccount, version.published_by_user_id)
-        if user:
-            publisher_email = user.email
+        if "published_by" not in unloaded:
+            publisher_email = getattr(version.published_by, "email", None)
+        else:
+            user = await db.get(UserAccount, version.published_by_user_id)
+            if user:
+                publisher_email = user.email
 
     approver_email = None
     if version.approved_by_user_id:
-        approver = await db.get(UserAccount, version.approved_by_user_id)
-        if approver:
-            approver_email = approver.email
+        if "approved_by" not in unloaded:
+            approver_email = getattr(version.approved_by, "email", None)
+        else:
+            approver = await db.get(UserAccount, version.approved_by_user_id)
+            if approver:
+                approver_email = approver.email
 
     scheme_name = None
     if version.scheme_id:
-        scheme = await db.get(SchemeMaster, version.scheme_id)
-        if scheme:
-            scheme_name = scheme.scheme_name
+        if "scheme" not in unloaded:
+            scheme_name = getattr(version.scheme, "scheme_name", None)
+        else:
+            scheme = await db.get(SchemeMaster, version.scheme_id)
+            if scheme:
+                scheme_name = scheme.scheme_name
 
     explanation = RuleExtractionService(db).generate_tree_explanation(version.rule_tree)
 
@@ -4528,19 +4606,34 @@ async def _serialize_rule_version(
 
 
 async def _serialize_rule_version_list_item(
-    version: SchemeRuleVersion, db: AsyncSession
+    version: SchemeRuleVersion,
+    db: AsyncSession,
+    *,
+    users_by_id: dict[uuid.UUID, UserAccount] | None = None,
 ) -> RuleVersionListItem:
-    pub_email = getattr(version.published_by, "email", None)
-    if not pub_email and version.published_by_user_id:
-        u = await db.get(UserAccount, version.published_by_user_id)
-        if u:
-            pub_email = u.email
+    unloaded = sa_inspect(version).unloaded
 
-    app_email = getattr(version.approved_by, "email", None)
-    if not app_email and version.approved_by_user_id:
-        u = await db.get(UserAccount, version.approved_by_user_id)
-        if u:
-            app_email = u.email
+    pub_email = None
+    if version.published_by_user_id:
+        if "published_by" not in unloaded:
+            pub_email = getattr(version.published_by, "email", None)
+        elif users_by_id is not None:
+            u = users_by_id.get(version.published_by_user_id)
+            pub_email = u.email if u else None
+        else:
+            u = await db.get(UserAccount, version.published_by_user_id)
+            pub_email = u.email if u else None
+
+    app_email = None
+    if version.approved_by_user_id:
+        if "approved_by" not in unloaded:
+            app_email = getattr(version.approved_by, "email", None)
+        elif users_by_id is not None:
+            u = users_by_id.get(version.approved_by_user_id)
+            app_email = u.email if u else None
+        else:
+            u = await db.get(UserAccount, version.approved_by_user_id)
+            app_email = u.email if u else None
 
     leaves = _collect_leaf_conditions(version.rule_tree)
 
@@ -4559,6 +4652,34 @@ async def _serialize_rule_version_list_item(
         approver_email=app_email,
         criteria_count=len(leaves),
     )
+
+
+async def _serialize_rule_version_list_items_batch(
+    versions: list[SchemeRuleVersion], db: AsyncSession
+) -> list[RuleVersionListItem]:
+    """Batch-load any unloaded publisher/approver UserAccounts across paged versions."""
+    if not versions:
+        return []
+
+    missing_user_ids: set[uuid.UUID] = set()
+    for v in versions:
+        unloaded = sa_inspect(v).unloaded
+        if v.published_by_user_id and "published_by" in unloaded:
+            missing_user_ids.add(v.published_by_user_id)
+        if v.approved_by_user_id and "approved_by" in unloaded:
+            missing_user_ids.add(v.approved_by_user_id)
+
+    users_by_id: dict[uuid.UUID, UserAccount] = {}
+    if missing_user_ids:
+        res = await db.execute(
+            select(UserAccount).where(UserAccount.user_id.in_(missing_user_ids))
+        )
+        users_by_id = {u.user_id: u for u in res.scalars().all()}
+
+    return [
+        await _serialize_rule_version_list_item(v, db, users_by_id=users_by_id)
+        for v in versions
+    ]
 
 
 @router.get(
@@ -4622,7 +4743,7 @@ async def admin_list_scheme_rule_versions(
     page, size = _resolve_paging(page, page_size)
     service = RulePublishingService(db)
     items, total = await service.list_scheme_versions(scheme_id, page=page, page_size=size)
-    serialized_items = [await _serialize_rule_version_list_item(item, db) for item in items]
+    serialized_items = await _serialize_rule_version_list_items_batch(list(items), db)
 
     return Paged(
         items=serialized_items,

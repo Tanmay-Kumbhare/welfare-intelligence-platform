@@ -41,7 +41,7 @@ async def evaluate_citizen_eligibility(
     assessment_repo = AssessmentRepository(db)
     engine = EligibilityEngine()
 
-    citizen = await citizen_repo.get_full_profile(citizen_id)
+    citizen = await citizen_repo.get_by_id(citizen_id)
     if not citizen:
         raise HTTPException(status_code=404, detail="Citizen not found")
 

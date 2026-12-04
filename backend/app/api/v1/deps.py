@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.models.auth import UserAccount
+from app.models.citizen import CitizenMaster
 from app.services.auth_service import (
     AuthService,
     SessionExpiredError,
@@ -67,13 +68,14 @@ async def require_same_citizen(
     user: UserAccount | None,
     citizen_id: uuid.UUID,
     db: AsyncSession,
-) -> None:
+) -> CitizenMaster | None:
     """Ownership guard for citizen-scoped endpoints.
 
     When the request is unauthenticated (user is None), raise 401 Unauthorized.
     When the request is authenticated, the citizen_id must belong to the
     authenticated user — otherwise 403 Forbidden. ADMINs bypass (they have
-    the dedicated admin API).
+    the dedicated admin API). Returns the validated CitizenMaster identity
+    row for citizen owners (or None for ADMINs) so callers need not re-query it.
     """
     if user is None:
         raise HTTPException(
@@ -84,13 +86,14 @@ async def require_same_citizen(
     service = AuthService(db)
     roles = await service.get_roles_for_user(user)
     if "ADMIN" in roles:
-        return
+        return None
     citizen = await service.get_citizen_for_user(user)
     if citizen is None or citizen.citizen_id != citizen_id:
         raise HTTPException(
             status_code=403,
             detail="You can only access your own citizen profile",
         )
+    return citizen
 
 
 async def require_admin(

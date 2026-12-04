@@ -17,6 +17,7 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from enum import Enum
 from typing import Any, Awaitable, Callable, Optional, Sequence
+from urllib.parse import urlparse
 
 import redis.asyncio as aioredis
 from pydantic import BaseModel
@@ -34,6 +35,20 @@ PREFIX_FORMS = f"{PREFIX}:forms:"
 PREFIX_CITIZENS = f"{PREFIX}:citizens:"
 PREFIX_CITIZEN_FACTS = f"{PREFIX}:citizen_facts:"
 PREFIX_ELIGIBILITY = f"{PREFIX}:eligibility:"
+
+
+def _sanitize_redis_target(redis_url: str) -> dict[str, Any]:
+    """Extract safe connection metadata without exposing credentials or full URLs."""
+    try:
+        parsed = urlparse(redis_url)
+        db_raw = (parsed.path or "").lstrip("/")
+        return {
+            "host": parsed.hostname,
+            "port": parsed.port or 6379,
+            "db": db_raw or "0",
+        }
+    except Exception:
+        return {"host": None, "port": None, "db": None}
 
 
 class JSONEncoder(json.JSONEncoder):
@@ -221,16 +236,25 @@ class RedisCacheService:
         return await self.delete_prefix(f"{PREFIX}:")
 
     async def health(self) -> dict[str, Any]:
-        """Diagnostic health check for Redis connectivity."""
+        """Diagnostic health check for Redis connectivity without exposing credentials."""
+        target = _sanitize_redis_target(self.redis_url)
         try:
             client = await self.get_client()
             if client is None:
-                return {"status": "unavailable", "reason": "Client initialization failed"}
+                return {
+                    "status": "unavailable",
+                    "reason": "Client initialization failed",
+                    "host": target["host"],
+                    "port": target["port"],
+                    "db": target["db"],
+                }
             pong = await client.ping()
             return {
                 "status": "connected" if pong else "unreachable",
                 "ping": "PONG" if pong else str(pong),
-                "url": self.redis_url,
+                "host": target["host"],
+                "port": target["port"],
+                "db": target["db"],
                 "hits": self._hits,
                 "misses": self._misses,
                 "errors": self._errors,
@@ -238,8 +262,10 @@ class RedisCacheService:
         except Exception as exc:
             return {
                 "status": "unavailable",
-                "reason": str(exc),
-                "url": self.redis_url,
+                "reason": "Redis connection error",
+                "host": target["host"],
+                "port": target["port"],
+                "db": target["db"],
                 "hits": self._hits,
                 "misses": self._misses,
                 "errors": self._errors,

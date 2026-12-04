@@ -27,7 +27,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel, EmailStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import _extract_bearer_token, get_current_user
+from app.api.deps import _extract_bearer_token, get_current_user_light
 from app.auth.oauth import (
     OAuthConfigurationError,
     OAuthVerificationError,
@@ -307,7 +307,7 @@ async def digilocker_callback(
 
 @router.get("/me", response_model=MeResponse)
 async def me(
-    current_user: UserAccount = Depends(get_current_user),
+    current_user: UserAccount = Depends(get_current_user_light),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Return identity and linked citizen profile of the authenticated user."""

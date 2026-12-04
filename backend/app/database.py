@@ -38,7 +38,7 @@ else:
         pool_size=settings.DB_POOL_SIZE,
         max_overflow=settings.DB_MAX_OVERFLOW,
         pool_pre_ping=True,
-        echo=settings.is_development,  # Log SQL only in development
+        echo=settings.SQL_ECHO,
     )
 
 # ------------------------------------------------------------------

@@ -7,9 +7,10 @@ from __future__ import annotations
 import uuid
 from typing import Optional, Sequence
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.citizen import CitizenMaster
 from app.models.education_record import EducationRecord
 from app.schemas.education import EducationRecordCreate, EducationRecordUpdate
 
@@ -52,6 +53,11 @@ class EducationRepository:
         )
         self.db.add(record)
         await self.db.flush()
+        await self.db.execute(
+            update(CitizenMaster)
+            .where(CitizenMaster.citizen_id == citizen_id)
+            .values(updated_at=func.clock_timestamp())
+        )
         await self.db.refresh(record)
         return record
 
@@ -72,6 +78,11 @@ class EducationRepository:
         if data.percentage is not None:
             record.percentage = data.percentage
         await self.db.flush()
+        await self.db.execute(
+            update(CitizenMaster)
+            .where(CitizenMaster.citizen_id == citizen_id)
+            .values(updated_at=func.clock_timestamp())
+        )
         await self.db.refresh(record)
         return record
 
@@ -81,4 +92,9 @@ class EducationRepository:
             return False
         await self.db.delete(record)
         await self.db.flush()
+        await self.db.execute(
+            update(CitizenMaster)
+            .where(CitizenMaster.citizen_id == citizen_id)
+            .values(updated_at=func.clock_timestamp())
+        )
         return True

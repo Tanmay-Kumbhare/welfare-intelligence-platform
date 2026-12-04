@@ -104,6 +104,9 @@ class RecommendationsResponse(BaseModel):
     eligible_count: int
     ineligible_count: int
     information_needed_count: int = 0
+    is_stale: bool = False
+    requires_reevaluation: bool = False
+    reevaluation_reason: Optional[str] = None
     eligible_schemes: list[RecommendationItem]
     ineligible_schemes: list[RecommendationItem]
     information_needed_schemes: list[RecommendationItem] = []

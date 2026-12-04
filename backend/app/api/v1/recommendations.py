@@ -3,16 +3,28 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_authenticated_user, require_same_citizen
 from app.database import get_db
 from app.models.auth import UserAccount
+from app.models.citizen import CitizenMaster
+from app.models.education_record import EducationRecord
+from app.models.profile_fact import ProfileFact
+from app.models.scheme import SchemeMaster
 from app.repositories.assessment_repository import AssessmentRepository
 from app.repositories.citizen_repository import CitizenRepository
+from app.repositories.scheme_repository import SchemeRepository
 from app.schemas.assessment import RecommendationsResponse, RecommendationItem
 
 router = APIRouter()
+
+
+def _to_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 @router.get("/{citizen_id}", response_model=RecommendationsResponse)
@@ -26,14 +38,53 @@ async def get_citizen_recommendations(
     Call POST /eligibility/evaluate/{citizen_id} first to generate these.
     """
     # Authenticated callers may only read their own recommendations.
-    await require_same_citizen(user, citizen_id, db)
+    verified_citizen = await require_same_citizen(user, citizen_id, db)
     citizen_repo = CitizenRepository(db)
-    citizen = await citizen_repo.get_by_id(citizen_id)
+    citizen = (
+        verified_citizen
+        if isinstance(verified_citizen, CitizenMaster) and verified_citizen.citizen_id == citizen_id
+        else await citizen_repo.get_identity_by_id(citizen_id)
+    )
     if not citizen:
         raise HTTPException(status_code=404, detail="Citizen not found")
 
     assessment_repo = AssessmentRepository(db)
     assessments = await assessment_repo.get_citizen_assessments(citizen_id, active_only=True)
+
+    ref_date = datetime.now(timezone.utc).date()
+    ts_row = (
+        await db.execute(
+            select(
+                select(func.max(ProfileFact.created_at))
+                .where(
+                    ProfileFact.citizen_id == citizen_id,
+                    ProfileFact.effective_until.is_(None),
+                )
+                .scalar_subquery(),
+                select(func.max(EducationRecord.updated_at))
+                .where(EducationRecord.citizen_id == citizen_id)
+                .scalar_subquery(),
+            )
+        )
+    ).one()
+    profile_timestamps = [
+        t
+        for t in (_to_utc(citizen.updated_at), _to_utc(ts_row[0]), _to_utc(ts_row[1]))
+        if t is not None
+    ]
+    latest_profile_ts = max(profile_timestamps) if profile_timestamps else None
+
+    active_scheme_ids = set(
+        (
+            await db.execute(
+                select(SchemeMaster.scheme_id).where(
+                    *SchemeRepository.active_and_valid_criterion(ref_date)
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
 
     from app.services.document_service import DocumentService, find_matching_citizen_document
     doc_service = DocumentService(db)
@@ -42,8 +93,9 @@ async def get_citizen_recommendations(
     eligible = []
     ineligible = []
     information_needed = []
-
-    ref_date = datetime.now(timezone.utc).date()
+    any_scheme_stale = False
+    any_profile_stale = False
+    evaluated_scheme_ids: set[uuid.UUID] = set()
 
     for a in assessments:
         scheme = a.scheme
@@ -58,25 +110,33 @@ async def get_citizen_recommendations(
         if scheme.end_date and scheme.end_date < ref_date:
             continue
 
-        eval_time = getattr(a, "updated_at", None) or getattr(a, "created_at", None)
-        is_stale = False
-        if scheme.last_updated_at and eval_time:
-            s_time = (
-                scheme.last_updated_at
-                if scheme.last_updated_at.tzinfo
-                else scheme.last_updated_at.replace(tzinfo=timezone.utc)
-            )
-            e_time = (
-                eval_time
-                if eval_time.tzinfo
-                else eval_time.replace(tzinfo=timezone.utc)
-            )
-            if s_time > e_time:
-                is_stale = True
+        evaluated_scheme_ids.add(scheme.scheme_id)
+
+        eval_time = _to_utc(getattr(a, "updated_at", None) or getattr(a, "created_at", None))
+        scheme_is_stale = False
+        s_time = _to_utc(scheme.last_updated_at)
+        if s_time and eval_time and s_time > eval_time:
+            scheme_is_stale = True
+        if (
+            getattr(scheme, "active_rule_version_id", None) is not None
+            and getattr(a, "rule_version_id", None) != scheme.active_rule_version_id
+        ):
+            scheme_is_stale = True
+
+        profile_is_stale = bool(
+            latest_profile_ts and eval_time and latest_profile_ts > eval_time
+        )
+        is_stale = scheme_is_stale or profile_is_stale
+        if scheme_is_stale:
+            any_scheme_stale = True
+        if profile_is_stale:
+            any_profile_stale = True
 
         reason = a.reason
-        if is_stale:
+        if scheme_is_stale:
             reason = "Scheme rules changed since your last evaluation. Re-evaluation recommended."
+        elif profile_is_stale:
+            reason = "Your profile changed since your last evaluation. Re-evaluation recommended."
         scheme_documents = []
         is_complete = True
         
@@ -198,12 +258,33 @@ async def get_citizen_recommendations(
         ineligible_items=ineligible_ranked,
     )
 
+    any_stale = any_scheme_stale or any_profile_stale
+    unassessed_active = bool(active_scheme_ids - evaluated_scheme_ids)
+    if not evaluated_scheme_ids:
+        requires_reevaluation = True
+        reevaluation_reason = "no_assessments"
+    elif any_scheme_stale:
+        requires_reevaluation = True
+        reevaluation_reason = "scheme_rules_updated"
+    elif any_profile_stale:
+        requires_reevaluation = True
+        reevaluation_reason = "profile_updated"
+    elif unassessed_active:
+        requires_reevaluation = True
+        reevaluation_reason = "new_schemes_available"
+    else:
+        requires_reevaluation = False
+        reevaluation_reason = None
+
     return RecommendationsResponse(
         citizen_id=citizen_id,
-        total_schemes_evaluated=len(assessments),
+        total_schemes_evaluated=len(evaluated_scheme_ids),
         eligible_count=len(eligible_ranked),
         ineligible_count=len(ineligible_ranked),
         information_needed_count=len(information_needed_ranked),
+        is_stale=any_stale,
+        requires_reevaluation=requires_reevaluation,
+        reevaluation_reason=reevaluation_reason,
         eligible_schemes=eligible_ranked,
         ineligible_schemes=ineligible_ranked,
         information_needed_schemes=information_needed_ranked,

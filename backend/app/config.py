@@ -72,6 +72,7 @@ class Settings(BaseSettings):
     APP_PORT: int = 8000
     LOG_LEVEL: str = "INFO"
     TESTING: bool = False
+    SQL_ECHO: bool = False
 
     # ------------------------------------------------------------------
     # CORS

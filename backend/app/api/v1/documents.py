@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.deps import get_authenticated_user, require_same_citizen
 from app.database import get_db
 from app.models.auth import UserAccount
+from app.models.citizen import CitizenMaster
 from app.repositories.citizen_repository import CitizenRepository
 from app.services.document_service import DocumentService
 from app.services.ocr_service import OCRService
@@ -30,10 +31,13 @@ async def get_document_requirements(
     user: UserAccount = Depends(get_authenticated_user),
 ) -> Any:
     """Returns domain-level document requirements and current upload status."""
-    await require_same_citizen(user, citizen_id, db)
+    verified_citizen = await require_same_citizen(user, citizen_id, db)
 
-    citizen_repo = CitizenRepository(db)
-    citizen = await citizen_repo.get_full_profile(citizen_id)
+    if isinstance(verified_citizen, CitizenMaster) and verified_citizen.citizen_id == citizen_id:
+        citizen = verified_citizen
+    else:
+        citizen_repo = CitizenRepository(db)
+        citizen = await citizen_repo.get_identity_by_id(citizen_id)
     if not citizen:
         raise HTTPException(status_code=404, detail="Citizen not found")
 
@@ -49,12 +53,12 @@ async def upload_document(
     user: UserAccount = Depends(get_authenticated_user),
 ) -> Any:
     """Uploads a document (base64 encoded), validates signature, saves to secure storage, and returns status."""
-    await require_same_citizen(user, citizen_id, db)
+    verified_citizen = await require_same_citizen(user, citizen_id, db)
 
-    citizen_repo = CitizenRepository(db)
-    citizen = await citizen_repo.get_by_id(citizen_id)
-    if not citizen:
-        raise HTTPException(status_code=404, detail="Citizen not found")
+    if not (isinstance(verified_citizen, CitizenMaster) and verified_citizen.citizen_id == citizen_id):
+        citizen_repo = CitizenRepository(db)
+        if not await citizen_repo.exists(citizen_id):
+            raise HTTPException(status_code=404, detail="Citizen not found")
 
     doc_service = DocumentService(db)
     try:

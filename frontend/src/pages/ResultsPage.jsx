@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { useParams, useOutletContext, Link } from "react-router-dom";
 import { AlertTriangle, CheckCircle, HelpCircle, RefreshCw, XCircle, FileText, ArrowRight } from "lucide-react";
 import Badge from "../components/ui/Badge";
 import Button from "../components/ui/Button";
@@ -173,17 +173,23 @@ function StaleEligibilityWarning() {
 
 export default function ResultsPage() {
   const { citizenId } = useParams();
+  const outletContext = useOutletContext() || null;
+  const gateCitizen = outletContext?.citizen || null;
   const [data, setData] = useState(null);
-  const [citizen, setCitizen] = useState(null);
+  const [citizen, setCitizen] = useState(() =>
+    gateCitizen && gateCitizen.citizen_id === citizenId ? gateCitizen : null
+  );
   const [status, setStatus] = useState("loading");
   const [incompleteProfile, setIncompleteProfile] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [isReevaluating, setIsReevaluating] = useState(false);
   const [reevalError, setReevalError] = useState("");
   const [activeTab, setActiveTab] = useState("ALL"); // ALL | ELIGIBLE | NEEDED | NOT_ELIGIBLE
+  const reevalInFlightRef = useRef(false);
 
   const handleReevaluate = async () => {
-    if (!citizenId || isReevaluating) return;
+    if (!citizenId || isReevaluating || reevalInFlightRef.current) return;
+    reevalInFlightRef.current = true;
     const currentlyStale = needsBackendEvaluation(data);
     setIsReevaluating(true);
     setReevalError("");
@@ -202,6 +208,7 @@ export default function ResultsPage() {
         setReevalError("Re-evaluation failed. Please try again.");
       }
     } finally {
+      reevalInFlightRef.current = false;
       setIsReevaluating(false);
     }
   };
@@ -213,7 +220,9 @@ export default function ResultsPage() {
     setStatus("loading");
     setReevalError("");
 
-    if (citizenService.get) {
+    if (gateCitizen && gateCitizen.citizen_id === citizenId) {
+      setCitizen(gateCitizen);
+    } else if (citizenService.get) {
       const getPromise = citizenService.get(citizenId);
       if (getPromise && typeof getPromise.then === "function") {
         getPromise

@@ -19,6 +19,7 @@ import Badge from "../components/ui/Badge";
 import Button from "../components/ui/Button";
 import Card from "../components/ui/Card";
 import { ErrorState, LoadingState } from "../components/ui/StatusStates";
+import { useAuth } from "../context/AuthContext";
 import {
   authService,
   citizenService,
@@ -178,6 +179,8 @@ function MatchScoreBadge({ score, label = "Rule Match Score" }) {
 export default function CheckEligibilityPage() {
   const [searchParams] = useSearchParams();
   const modeParam = searchParams.get("mode"); // 'form' to view questionnaire mode
+  const auth = useAuth();
+  const resolveCurrentUser = auth?.resolveCurrentUser;
 
   // ---------------------------------------------------------------------------
   // ALL HOOKS DEFINED UNCONDITIONALLY AT THE TOP OF THE COMPONENT
@@ -203,20 +206,27 @@ export default function CheckEligibilityPage() {
 
   const answersRef = useRef(answers);
   const submissionInFlight = useRef(false);
+  const evaluatingRef = useRef(false);
+  const submittingFormRef = useRef(false);
 
   useEffect(() => {
     answersRef.current = answers;
   }, [answers]);
 
-  // 1. Initial Load: Authenticated User, Citizen & Form Definition
+  // 1. Initial Load: Authenticated User, Citizen & (when needed) Form Definition
   useEffect(() => {
     let cancelled = false;
 
     const loadData = async () => {
-      let me;
+      let meData;
 
       try {
-        me = await authService.me();
+        if (resolveCurrentUser) {
+          meData = await resolveCurrentUser();
+        } else {
+          const me = await authService.me();
+          meData = me?.data || null;
+        }
       } catch (err) {
         if (cancelled) return;
         if (err.response?.status === 401) {
@@ -231,13 +241,13 @@ export default function CheckEligibilityPage() {
 
       if (cancelled) return;
 
-      if (!me?.data) {
+      if (!meData) {
         clearStoredCitizenId();
         setPhase("unauthenticated");
         return;
       }
 
-      const citizenId = me.data.citizen_id;
+      const citizenId = meData.citizen_id;
       if (!citizenId || citizenId === "null" || citizenId === "undefined") {
         clearStoredCitizenId();
         setPhase("incomplete-profile");
@@ -247,30 +257,39 @@ export default function CheckEligibilityPage() {
       setStoredCitizenId(citizenId);
 
       let resolvedCitizen;
-      try {
-        const res = await citizenService.get(citizenId);
-        resolvedCitizen = res.data;
-      } catch (err) {
-        if (!cancelled) {
-          console.error("Unable to load the citizen profile:", err);
-          setPhase("form-error");
-        }
-        return;
-      }
-
       let formDef;
-      try {
-        const formRes = await formService.getActive(FORM_CODE);
-        formDef = formRes.data;
-      } catch (err) {
-        if (modeParam === "form") {
+
+      if (modeParam === "form") {
+        const [citRes, formRes] = await Promise.allSettled([
+          citizenService.get(citizenId),
+          formService.getActive(FORM_CODE),
+        ]);
+        if (cancelled) return;
+
+        if (citRes.status === "rejected") {
+          console.error("Unable to load the citizen profile:", citRes.reason);
+          setPhase("form-error");
+          return;
+        }
+        resolvedCitizen = citRes.value.data;
+
+        if (formRes.status === "rejected") {
+          console.error("Unable to load the form definition:", formRes.reason);
+          setPhase("form-error");
+          return;
+        }
+        formDef = formRes.value.data;
+      } else {
+        try {
+          const res = await citizenService.get(citizenId);
+          resolvedCitizen = res.data;
+        } catch (err) {
           if (!cancelled) {
-            console.error("Unable to load the form definition:", err);
+            console.error("Unable to load the citizen profile:", err);
             setPhase("form-error");
           }
           return;
         }
-        console.warn("Form definition load notice:", err);
       }
 
       if (cancelled) return;
@@ -294,10 +313,20 @@ export default function CheckEligibilityPage() {
     return () => {
       cancelled = true;
     };
-  }, [loadKey, modeParam]);
+  }, [resolveCurrentUser, loadKey, modeParam]);
+
+  // Reflect reactive logout/expiry cleanly without re-fetching
+  useEffect(() => {
+    if (auth?.status === "guest") {
+      setCitizen(null);
+      setResultsData(null);
+      setPhase("unauthenticated");
+    }
+  }, [auth?.status]);
 
   // 2. Perform Scheme Eligibility Evaluation on user action or after questionnaire normalization
   const runEligibilityCheck = useCallback(async (activeCitizen = null) => {
+    if (evaluatingRef.current) return;
     let targetCitizen =
       activeCitizen && typeof activeCitizen === "object" && activeCitizen.citizen_id && !activeCitizen.nativeEvent
         ? activeCitizen
@@ -305,14 +334,19 @@ export default function CheckEligibilityPage() {
     const cid = targetCitizen?.citizen_id || citizen?.citizen_id;
     if (!cid || cid === "null" || cid === "undefined") return;
 
+    evaluatingRef.current = true;
     setEvaluating(true);
     setMessage("");
 
     try {
       if (!targetCitizen) {
-        const res = await citizenService.get(cid);
-        targetCitizen = res.data;
-        setCitizen(targetCitizen);
+        if (citizen && citizen.citizen_id === cid && citizen.profile_status === "COMPLETE") {
+          targetCitizen = citizen;
+        } else {
+          const res = await citizenService.get(cid);
+          targetCitizen = res.data;
+          setCitizen(targetCitizen);
+        }
       }
 
       if (targetCitizen.profile_status !== "COMPLETE") {
@@ -332,6 +366,7 @@ export default function CheckEligibilityPage() {
       const errMsg = err.response?.data?.detail?.message || "Unable to complete eligibility check. Please try again.";
       setMessage(errMsg);
     } finally {
+      evaluatingRef.current = false;
       setEvaluating(false);
     }
   }, [citizen]);
@@ -477,6 +512,7 @@ export default function CheckEligibilityPage() {
   );
 
   const submitFormAndEvaluate = useCallback(async () => {
+    if (submittingFormRef.current || evaluatingRef.current) return;
     const citizenId = citizen?.citizen_id;
     if (
       !citizenId ||
@@ -484,6 +520,7 @@ export default function CheckEligibilityPage() {
       citizenId === "undefined" ||
       !submission?.submission_id
     ) return;
+    submittingFormRef.current = true;
     setEvaluating(true);
     try {
       await saveAnswers();
@@ -521,6 +558,7 @@ export default function CheckEligibilityPage() {
         setMessage("Failed to submit form answers.");
       }
     } finally {
+      submittingFormRef.current = false;
       setEvaluating(false);
     }
   }, [citizen, submission, form, saveAnswers, runEligibilityCheck]);

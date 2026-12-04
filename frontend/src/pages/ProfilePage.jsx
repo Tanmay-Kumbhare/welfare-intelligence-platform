@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import Badge from "../components/ui/Badge";
 import Button from "../components/ui/Button";
@@ -6,6 +6,7 @@ import Card from "../components/ui/Card";
 import Input from "../components/ui/Input";
 import Select from "../components/ui/Select";
 import { EmptyState, ErrorState, LoadingState } from "../components/ui/StatusStates";
+import { useAuth } from "../context/AuthContext";
 import { authService, citizenService, formService } from "../services/api";
 import { clearAuth } from "../services/auth";
 import { extractApiErrorMessage } from "../utils/apiError";
@@ -768,6 +769,10 @@ function EducationRecordEditor({ initialRecord, onSave, onCancel, saving }) {
 // ---------------------------------------------------------------------------
 export default function ProfilePage() {
   const navigate = useNavigate();
+  const auth = useAuth();
+  const resolveCurrentUser = auth?.resolveCurrentUser;
+  const loadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
   const [citizen, setCitizen] = useState(null);
   const [citizenId, setCitizenId] = useState(null);
   const [authenticatedEmail, setAuthenticatedEmail] = useState("");
@@ -797,18 +802,34 @@ export default function ProfilePage() {
   const [savedAnswers, setSavedAnswers] = useState(null);
   const [formSections, setFormSections] = useState(null);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+    };
+  }, []);
+
   const reloadProfile = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
-      const me = await authService.me();
-      const email = me.data.email || me.data.email_id || "";
+      const meData = resolveCurrentUser
+        ? await resolveCurrentUser()
+        : (await authService.me())?.data;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      if (!meData) {
+        setStatus("empty");
+        return;
+      }
+
+      const email = meData.email || meData.email_id || "";
       setAuthenticatedEmail(email);
 
-      const id = me.data.citizen_id;
+      const id = meData.citizen_id;
       setCitizenId(id);
 
-      // Load form definition questions for dynamic placeholders
-      try {
-        const formResp = await formService.getActive(FORM_CODE);
+      const applyFormMeta = (formResp) => {
+        if (!formResp) return;
         const pMap = {};
         const hMap = {};
         if (formResp.data?.sections) {
@@ -828,15 +849,21 @@ export default function ProfilePage() {
         setPlaceholders(pMap);
         setHelpTexts(hMap);
         setFormSections(formResp.data?.sections || null);
-      } catch {
-        // Fallback to empty placeholders
-      }
+      };
 
       if (!id) {
+        try {
+          const formResp = await formService.getActive(FORM_CODE);
+          if (!mountedRef.current || seq !== loadSeqRef.current) return;
+          applyFormMeta(formResp);
+        } catch {
+          // Fallback to empty placeholders
+        }
+        if (!mountedRef.current || seq !== loadSeqRef.current) return;
         setDraft(
           initProfileState(
             {
-              full_name: me.data.full_name || me.data.citizen_name || "",
+              full_name: meData.full_name || meData.citizen_name || "",
               email_id: email,
             },
             email
@@ -847,23 +874,24 @@ export default function ProfilePage() {
         return;
       }
 
-      const [citizenResp, eduResp] = await Promise.all([
+      // Parallelize independent profile, form schema, education, and saved answers requests
+      const [citizenResp, eduResp, formResp, savedResp] = await Promise.all([
         citizenService.get(id),
         citizenService.getEducation(id).catch(() => ({ data: [] })),
+        formService.getActive(FORM_CODE).catch(() => null),
+        formService.getSavedAnswers(FORM_CODE).catch(() => null),
       ]);
 
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+
+      applyFormMeta(formResp);
       setCitizen(citizenResp.data);
       setDraft(initProfileState(citizenResp.data, email));
       setEducationRecords(eduResp.data || citizenResp.data.education_records || []);
+      setSavedAnswers(savedResp?.data?.values || null);
       setStatus("ready");
-
-      try {
-        const savedResp = await formService.getSavedAnswers(FORM_CODE);
-        setSavedAnswers(savedResp.data?.values || null);
-      } catch {
-        setSavedAnswers(null);
-      }
     } catch (requestError) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       const code = requestError?.response?.status;
       if (code === 401) {
         clearAuth();
@@ -872,7 +900,7 @@ export default function ProfilePage() {
       }
       setStatus("error");
     }
-  }, []);
+  }, [resolveCurrentUser]);
 
   useEffect(() => {
     reloadProfile();
@@ -1041,6 +1069,10 @@ export default function ProfilePage() {
         });
         setCitizen(res.data);
         setCitizenId(res.data.citizen_id);
+        auth?.patchUser?.({
+          citizen_id: res.data.citizen_id,
+          citizen_name: res.data.full_name,
+        });
       } else if (currentStep !== 2 && Object.keys(stepPayload).length > 0) {
         const res = await citizenService.update(citizenId, stepPayload, SKIP_SYNC_CONFIG);
         setCitizen(res.data);
@@ -1133,6 +1165,10 @@ export default function ProfilePage() {
         const response = await citizenService.register(payload);
         setCitizen(response.data);
         setCitizenId(response.data.citizen_id);
+        auth?.patchUser?.({
+          citizen_id: response.data.citizen_id,
+          citizen_name: response.data.full_name,
+        });
       }
       setSaveSuccessMsg("Draft saved successfully.");
       setTimeout(() => setSaveSuccessMsg(""), 4000);
@@ -1180,6 +1216,10 @@ export default function ProfilePage() {
         setCitizen(response.data);
         activeId = response.data.citizen_id;
         setCitizenId(activeId);
+        auth?.patchUser?.({
+          citizen_id: activeId,
+          citizen_name: response.data.full_name,
+        });
 
         // Sync staged education records (pre-registration ones) if any
         if (educationRecords.length > 0 && activeId) {

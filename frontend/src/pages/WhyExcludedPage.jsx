@@ -16,9 +16,11 @@ export default function WhyExcludedPage() {
 
   useEffect(() => {
     if (!citizenId || !schemeId) return;
+    let cancelled = false;
 
     recommendationService.getForCitizen(citizenId)
       .then((response) => {
+        if (cancelled) return;
         const recommendations = response.data;
         if (!recommendations || !Array.isArray(recommendations.ineligible_schemes)) {
           throw new Error("Malformed recommendations response");
@@ -34,12 +36,17 @@ export default function WhyExcludedPage() {
         setStatus("ready");
       })
       .catch((error) => {
+        if (cancelled) return;
         if (error?.response?.status === 404) {
           setStatus("not-found");
           return;
         }
         setStatus("error");
       });
+
+    return () => {
+      cancelled = true;
+    };
   }, [citizenId, schemeId]);
 
   if (!citizenId || !schemeId) return <ErrorState title="Missing result information" message="A citizen ID and scheme ID are required to explain an exclusion." />;

@@ -15,6 +15,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import AdminGate from "../../components/auth/AdminGate";
+import { useAuth } from "../../context/AuthContext";
 import { getUser, clearAuth } from "../../services/auth";
 import { authService } from "../../services/api";
 
@@ -46,7 +47,8 @@ function adminNavClasses({ isActive }) {
  */
 export default function AdminLayout() {
   const navigate = useNavigate();
-  const user = getUser();
+  const auth = useAuth();
+  const user = auth ? auth.user : getUser();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef(null);
 
@@ -71,9 +73,13 @@ export default function AdminLayout() {
   const handleLogout = async () => {
     setMenuOpen(false);
     try {
-      await authService.logout().catch(() => {});
+      if (auth) {
+        await auth.logout();
+      } else {
+        await authService.logout().catch(() => {});
+        clearAuth();
+      }
     } finally {
-      clearAuth();
       navigate("/login");
     }
   };

@@ -1,43 +1,65 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useOutletContext } from "react-router-dom";
 import { User, FileText, CheckCircle, Clock, AlertCircle, Search, Settings, XCircle } from "lucide-react";
 import Card from "../components/ui/Card";
 import Button from "../components/ui/Button";
 import Badge from "../components/ui/Badge";
 import ProfileAuditAlert from "../components/dashboard/ProfileAuditAlert";
 import { LoadingState, ErrorState } from "../components/ui/StatusStates";
+import { useAuth } from "../context/AuthContext";
 import { authService, citizenService, documentService, recommendationService } from "../services/api";
 
 export default function DashboardPage() {
+  const auth = useAuth();
+  const resolveCurrentUser = auth?.resolveCurrentUser;
+  const outletContext = useOutletContext() || null;
+  const gateCitizen = outletContext?.citizen || null;
+
   const [data, setData] = useState({
     citizen: null,
     recommendations: null,
     requirements: null
   });
-  const [status, setStatus] = useState("loading"); // loading | ready | error
+  const [status, setStatus] = useState("loading"); // loading | ready | error | no-citizen
 
   useEffect(() => {
     let cancelled = false;
 
     const loadDashboard = async () => {
       try {
-        const me = await authService.me();
-        const citizenId = me.data?.citizen_id;
-        
+        const meData = resolveCurrentUser
+          ? await resolveCurrentUser()
+          : (await authService.me())?.data;
+        if (cancelled) return;
+
+        const citizenId = meData?.citizen_id;
         if (!citizenId) {
-          if (!cancelled) setStatus("no-citizen");
+          setStatus("no-citizen");
           return;
         }
 
+        const hasGateCitizen = gateCitizen && gateCitizen.citizen_id === citizenId;
         const [citRes, recRes, reqRes] = await Promise.allSettled([
-          citizenService.get(citizenId),
+          hasGateCitizen
+            ? Promise.resolve({ data: gateCitizen })
+            : citizenService.get(citizenId),
           recommendationService.getForCitizen(citizenId),
           documentService.getRequirements(citizenId)
         ]);
 
         if (cancelled) return;
 
-        const citizen = citRes.status === "fulfilled" ? citRes.value.data : null;
+        if (citRes.status === "rejected") {
+          const citErrStatus = citRes.reason?.response?.status;
+          if (citErrStatus === 404) {
+            setStatus("no-citizen");
+          } else {
+            setStatus("error");
+          }
+          return;
+        }
+
+        const citizen = citRes.value.data;
         // 404 is fine for recommendations if they haven't evaluated yet
         const recommendations = recRes.status === "fulfilled" ? recRes.value.data : null;
         const requirements = reqRes.status === "fulfilled" ? reqRes.value.data : null;
@@ -59,7 +81,7 @@ export default function DashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [resolveCurrentUser, gateCitizen]);
 
   if (status === "loading") return <LoadingState label="Loading your dashboard..." />;
   if (status === "error") return <ErrorState title="Unable to load dashboard" message="Please try again later." />;

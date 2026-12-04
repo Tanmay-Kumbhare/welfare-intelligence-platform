@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ArrowUpRight, SlidersHorizontal } from "lucide-react";
 import Button from "../components/ui/Button";
@@ -34,13 +34,17 @@ export default function SchemesPage() {
     if (urlSearch !== null) setQuery(urlSearch);
   }, [searchParams]);
 
+  const mountedRef = useRef(true);
+
   const loadSchemes = () => {
     Promise.resolve(schemeService.getAll())
       .then(async (response) => {
+        if (!mountedRef.current) return;
         const list = Array.isArray(response.data) ? response.data : [];
         const detailResponses = await Promise.all(
           list.map((scheme) => schemeService.get(scheme.scheme_id))
         );
+        if (!mountedRef.current) return;
         const detailMap = new Map(
           detailResponses.map((responseItem) => [responseItem.data.scheme_id, responseItem.data])
         );
@@ -48,11 +52,17 @@ export default function SchemesPage() {
         setDetails(detailMap);
         setStatus("ready");
       })
-      .catch(() => setStatus("error"));
+      .catch(() => {
+        if (mountedRef.current) setStatus("error");
+      });
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     loadSchemes();
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   const categories = useMemo(

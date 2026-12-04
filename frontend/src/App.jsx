@@ -1,5 +1,6 @@
 import { lazy, Suspense } from "react";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { AuthProvider } from "./context/AuthContext";
 import Layout from "./components/layout/Layout";
 import AuthLayout from "./components/auth/AuthLayout";
 import HomePage from "./pages/HomePage";
@@ -49,8 +50,9 @@ function RouteLoader() {
 
 function App() {
   return (
-    <BrowserRouter>
-      <Suspense fallback={<RouteLoader />}>
+    <AuthProvider>
+      <BrowserRouter>
+        <Suspense fallback={<RouteLoader />}>
         <Routes>
           {/* Citizen area: shared Layout with the citizen Header/Footer. */}
           <Route element={<Layout />}>
@@ -99,6 +101,7 @@ function App() {
         </Routes>
       </Suspense>
     </BrowserRouter>
+    </AuthProvider>
   );
 }
 

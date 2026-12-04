@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, ClipboardList, Lightbulb, Scale, ShieldCheck } from "lucide-react";
 import Button from "../components/ui/Button";
 import Card from "../components/ui/Card";
@@ -41,10 +41,13 @@ export default function HomePage() {
   const [schemeDetails, setSchemeDetails] = useState(null);
   const [status, setStatus] = useState("loading"); // loading | ready | error
 
+  const mountedRef = useRef(true);
+
   const loadSchemes = () => {
     schemeService
       .getAll()
       .then(async (res) => {
+        if (!mountedRef.current) return;
         const list = res.data || [];
         setSchemes(list);
         setStatus("ready");
@@ -53,16 +56,24 @@ export default function HomePage() {
         // fails, the page still works, just without per-card counts.
         try {
           const details = await Promise.all(list.map((s) => schemeService.get(s.scheme_id)));
-          setSchemeDetails(details.map((r) => r.data));
+          if (mountedRef.current) {
+            setSchemeDetails(details.map((r) => r.data));
+          }
         } catch {
-          setSchemeDetails(null);
+          if (mountedRef.current) setSchemeDetails(null);
         }
       })
-      .catch(() => setStatus("error"));
+      .catch(() => {
+        if (mountedRef.current) setStatus("error");
+      });
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     loadSchemes();
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   const categoryCounts = schemes ? deriveCategoryCounts(schemes) : [];

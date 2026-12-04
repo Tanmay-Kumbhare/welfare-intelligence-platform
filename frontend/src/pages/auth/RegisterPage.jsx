@@ -8,6 +8,7 @@ import Select from "../../components/ui/Select";
 import Card from "../../components/ui/Card";
 import { GoogleIcon, DigiLockerIcon } from "../../components/auth/AuthIcons";
 import { authService } from "../../services/api";
+import { useAuth } from "../../context/AuthContext";
 import { saveToken, saveUser } from "../../services/auth";
 import {
   buildFullName,
@@ -24,6 +25,7 @@ import {
 
 export default function RegisterPage() {
   const navigate = useNavigate();
+  const auth = useAuth();
   const [form, setForm] = useState({
     // Name parts — composed into full_name before sending to the API.
     firstName: "",
@@ -195,8 +197,16 @@ export default function RegisterPage() {
       });
 
       const { token, user_id, email: loggedInEmail, roles } = response.data;
-      saveToken(token);
-      saveUser({ user_id, email: loggedInEmail, roles: roles || [] });
+      if (auth) {
+        auth.setAuthenticatedSession(token, {
+          user_id,
+          email: loggedInEmail,
+          roles: roles || [],
+        });
+      } else {
+        saveToken(token);
+        saveUser({ user_id, email: loggedInEmail, roles: roles || [] });
+      }
       navigate("/profile");
       return;
     } catch (requestError) {

@@ -1,18 +1,29 @@
+import hashlib
+import json
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, func, select
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_authenticated_user, require_same_citizen
-from app.database import get_db
+from app.cache import (
+    RECOMMENDATIONS_CACHE_TTL_SECONDS,
+    RECOMMENDATIONS_CACHE_VERSION,
+    cache,
+    recommendations_key,
+)
+from app.database import get_db, session_has_uncommitted_writes
+from app.models.assessment import EligibilityAssessment
 from app.models.auth import UserAccount
 from app.models.citizen import CitizenMaster
+from app.models.document import CitizenDocument
 from app.models.education_record import EducationRecord
 from app.models.profile_fact import ProfileFact
-from app.models.scheme import SchemeMaster
+from app.models.scheme import SchemeDocumentMaster, SchemeMaster
 from app.repositories.assessment_repository import AssessmentRepository
 from app.repositories.citizen_repository import CitizenRepository
 from app.repositories.scheme_repository import SchemeRepository
@@ -25,6 +36,177 @@ def _to_utc(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None
     return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _iso_utc(dt: datetime | None) -> str | None:
+    normalized = _to_utc(dt)
+    return normalized.isoformat() if normalized is not None else None
+
+
+async def _compute_recommendations_freshness_fingerprint(
+    db: AsyncSession,
+    citizen: CitizenMaster,
+    ref_date: date,
+) -> str:
+    """Compute a lightweight, authoritative freshness digest for cached recommendations.
+
+    Uses one aggregate SQL round-trip covering all database dependencies plus
+    the already-loaded citizen identity row so stale or mutated data is never
+    served from Redis.
+    """
+    cid = citizen.citizen_id
+    stmt = select(
+        select(func.count())
+        .select_from(ProfileFact)
+        .where(ProfileFact.citizen_id == cid, ProfileFact.effective_until.is_(None))
+        .scalar_subquery(),
+        select(func.max(func.greatest(ProfileFact.created_at, ProfileFact.updated_at)))
+        .where(ProfileFact.citizen_id == cid, ProfileFact.effective_until.is_(None))
+        .scalar_subquery(),
+        select(func.count())
+        .select_from(EducationRecord)
+        .where(EducationRecord.citizen_id == cid)
+        .scalar_subquery(),
+        select(func.max(EducationRecord.updated_at))
+        .where(EducationRecord.citizen_id == cid)
+        .scalar_subquery(),
+        select(func.count())
+        .select_from(EligibilityAssessment)
+        .where(EligibilityAssessment.citizen_id == cid)
+        .scalar_subquery(),
+        select(func.max(func.greatest(EligibilityAssessment.created_at, EligibilityAssessment.updated_at)))
+        .where(EligibilityAssessment.citizen_id == cid)
+        .scalar_subquery(),
+        select(
+            func.md5(
+                func.coalesce(
+                    func.string_agg(
+                        func.concat(
+                            cast(EligibilityAssessment.scheme_id, String),
+                            ":",
+                            cast(EligibilityAssessment.eligibility_result, String),
+                            ":",
+                            func.coalesce(EligibilityAssessment.eligibility_status, ""),
+                            ":",
+                            func.coalesce(cast(EligibilityAssessment.rule_version_id, String), ""),
+                        ),
+                        aggregate_order_by(",", EligibilityAssessment.scheme_id),
+                    ),
+                    "",
+                )
+            )
+        )
+        .where(EligibilityAssessment.citizen_id == cid)
+        .scalar_subquery(),
+        select(func.count())
+        .select_from(CitizenDocument)
+        .where(CitizenDocument.citizen_id == cid)
+        .scalar_subquery(),
+        select(func.max(CitizenDocument.uploaded_at))
+        .where(CitizenDocument.citizen_id == cid)
+        .scalar_subquery(),
+        select(
+            func.md5(
+                func.coalesce(
+                    func.string_agg(
+                        func.concat(
+                            cast(CitizenDocument.document_id, String),
+                            ":",
+                            CitizenDocument.requirement_type,
+                            ":",
+                            func.coalesce(CitizenDocument.detected_type, ""),
+                            ":",
+                            func.coalesce(CitizenDocument.validation_status, ""),
+                        ),
+                        aggregate_order_by(",", CitizenDocument.document_id),
+                    ),
+                    "",
+                )
+            )
+        )
+        .where(CitizenDocument.citizen_id == cid)
+        .scalar_subquery(),
+        select(func.count())
+        .select_from(SchemeMaster)
+        .where(*SchemeRepository.active_and_valid_criterion(ref_date))
+        .scalar_subquery(),
+        select(func.max(SchemeMaster.last_updated_at))
+        .where(*SchemeRepository.active_and_valid_criterion(ref_date))
+        .scalar_subquery(),
+        select(
+            func.md5(
+                func.coalesce(
+                    func.string_agg(
+                        func.concat(
+                            cast(SchemeMaster.scheme_id, String),
+                            ":",
+                            func.coalesce(cast(SchemeMaster.active_rule_version_id, String), ""),
+                            ":",
+                            func.coalesce(cast(SchemeMaster.last_updated_at, String), ""),
+                            ":",
+                            cast(SchemeMaster.scheme_version, String),
+                            ":",
+                            SchemeMaster.scheme_name,
+                            ":",
+                            func.coalesce(SchemeMaster.target_persona, ""),
+                            ":",
+                            func.coalesce(SchemeMaster.group_combining_operator, ""),
+                        ),
+                        aggregate_order_by(",", SchemeMaster.scheme_id),
+                    ),
+                    "",
+                )
+            )
+        )
+        .where(*SchemeRepository.active_and_valid_criterion(ref_date))
+        .scalar_subquery(),
+        select(func.count())
+        .select_from(SchemeDocumentMaster)
+        .scalar_subquery(),
+        select(
+            func.md5(
+                func.coalesce(
+                    func.string_agg(
+                        func.concat(
+                            cast(SchemeDocumentMaster.document_id, String),
+                            ":",
+                            cast(SchemeDocumentMaster.scheme_id, String),
+                            ":",
+                            SchemeDocumentMaster.document_type,
+                            ":",
+                            cast(SchemeDocumentMaster.mandatory_flag, String),
+                            ":",
+                            func.coalesce(SchemeDocumentMaster.description, ""),
+                        ),
+                        aggregate_order_by(",", SchemeDocumentMaster.document_id),
+                    ),
+                    "",
+                )
+            )
+        )
+        .scalar_subquery(),
+    )
+    row = (await db.execute(stmt)).one()
+
+    payload = {
+        "v": RECOMMENDATIONS_CACHE_VERSION,
+        "ref_date": ref_date.isoformat(),
+        "citizen": {
+            "id": str(cid),
+            "updated_at": _iso_utc(getattr(citizen, "updated_at", None)),
+            "profile_version": getattr(citizen, "profile_version", 1),
+            "citizen_type": getattr(citizen, "citizen_type", None),
+            "profile_types": list(getattr(citizen, "profile_types", None) or []),
+        },
+        "facts": [row[0], _iso_utc(row[1])],
+        "education": [row[2], _iso_utc(row[3])],
+        "assessments": [row[4], _iso_utc(row[5]), row[6]],
+        "citizen_docs": [row[7], _iso_utc(row[8]), row[9]],
+        "schemes": [row[10], _iso_utc(row[11]), row[12]],
+        "scheme_docs": [row[13], row[14]],
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 @router.get("/{citizen_id}", response_model=RecommendationsResponse)
@@ -48,10 +230,27 @@ async def get_citizen_recommendations(
     if not citizen:
         raise HTTPException(status_code=404, detail="Citizen not found")
 
+    ref_date = datetime.now(timezone.utc).date()
+    can_use_cache = not session_has_uncommitted_writes(db)
+    cache_key = recommendations_key(citizen_id)
+    verified_fingerprint: str | None = None
+
+    if can_use_cache:
+        cached = await cache.get(cache_key)
+        if (
+            isinstance(cached, dict)
+            and cached.get("cache_version") == RECOMMENDATIONS_CACHE_VERSION
+            and cached.get("citizen_id") == str(citizen_id)
+            and isinstance(cached.get("response"), dict)
+        ):
+            verified_fingerprint = await _compute_recommendations_freshness_fingerprint(
+                db, citizen, ref_date
+            )
+            if cached.get("freshness_fingerprint") == verified_fingerprint:
+                return RecommendationsResponse.model_validate(cached["response"])
+
     assessment_repo = AssessmentRepository(db)
     assessments = await assessment_repo.get_citizen_assessments(citizen_id, active_only=True)
-
-    ref_date = datetime.now(timezone.utc).date()
     ts_row = (
         await db.execute(
             select(
@@ -278,7 +477,7 @@ async def get_citizen_recommendations(
         requires_reevaluation = False
         reevaluation_reason = None
 
-    return RecommendationsResponse(
+    response = RecommendationsResponse(
         citizen_id=citizen_id,
         total_schemes_evaluated=len(evaluated_scheme_ids),
         eligible_count=len(eligible_ranked),
@@ -291,4 +490,19 @@ async def get_citizen_recommendations(
         ineligible_schemes=ineligible_ranked,
         information_needed_schemes=information_needed_ranked,
     )
+
+    if can_use_cache:
+        if verified_fingerprint is None:
+            verified_fingerprint = await _compute_recommendations_freshness_fingerprint(
+                db, citizen, ref_date
+            )
+        envelope = {
+            "cache_version": RECOMMENDATIONS_CACHE_VERSION,
+            "citizen_id": str(citizen_id),
+            "freshness_fingerprint": verified_fingerprint,
+            "response": response.model_dump(mode="json"),
+        }
+        await cache.set(cache_key, envelope, ttl=RECOMMENDATIONS_CACHE_TTL_SECONDS)
+
+    return response
 

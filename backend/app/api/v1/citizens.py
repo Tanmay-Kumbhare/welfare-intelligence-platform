@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user_optional
 from app.api.v1.deps import get_authenticated_user, require_same_citizen
+from app.cache import defer_recommendations_invalidation
 from app.database import get_db
 from app.models.auth import UserAccount
 from app.schemas.citizen import (
@@ -49,6 +50,7 @@ async def get_citizen(
     citizen = await service.get_citizen(citizen_id)
     if not citizen:
         raise HTTPException(status_code=404, detail="Citizen not found")
+    defer_recommendations_invalidation(db, citizen_id)
     return citizen
 
 
@@ -72,6 +74,7 @@ async def update_citizen(
     )
     if not citizen:
         raise HTTPException(status_code=404, detail="Citizen not found")
+    defer_recommendations_invalidation(db, citizen_id)
     return citizen
 
 
@@ -104,9 +107,11 @@ async def add_education_record(
 ) -> EducationRecordResponse:
     await require_same_citizen(user, citizen_id, db)
     service = CitizenService(db)
-    return await service.add_education_record(
+    record = await service.add_education_record(
         citizen_id, data, skip_fact_sync=skip_fact_sync
     )
+    defer_recommendations_invalidation(db, citizen_id)
+    return record
 
 
 @router.put(
@@ -128,6 +133,7 @@ async def update_education_record(
     )
     if not updated:
         raise HTTPException(status_code=404, detail="Education record not found")
+    defer_recommendations_invalidation(db, citizen_id)
     return updated
 
 
@@ -149,6 +155,7 @@ async def delete_education_record(
     )
     if not deleted:
         raise HTTPException(status_code=404, detail="Education record not found")
+    defer_recommendations_invalidation(db, citizen_id)
     return {"deleted": True, "record_id": str(record_id)}
 
 

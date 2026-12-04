@@ -35,6 +35,9 @@ PREFIX_FORMS = f"{PREFIX}:forms:"
 PREFIX_CITIZENS = f"{PREFIX}:citizens:"
 PREFIX_CITIZEN_FACTS = f"{PREFIX}:citizen_facts:"
 PREFIX_ELIGIBILITY = f"{PREFIX}:eligibility:"
+PREFIX_RECOMMENDATIONS = f"{PREFIX}:recommendations:"
+RECOMMENDATIONS_CACHE_VERSION = "v1"
+RECOMMENDATIONS_CACHE_TTL_SECONDS = 45
 
 
 def _sanitize_redis_target(redis_url: str) -> dict[str, Any]:
@@ -368,6 +371,13 @@ def eligibility_result_key(citizen_id: uuid.UUID | str, version: int | str = 1) 
     return f"{PREFIX_ELIGIBILITY}{citizen_id}:{version}"
 
 
+def recommendations_key(
+    citizen_id: uuid.UUID | str,
+    version: str = RECOMMENDATIONS_CACHE_VERSION,
+) -> str:
+    return f"{PREFIX_RECOMMENDATIONS}{version}:{citizen_id}"
+
+
 # ----------------------------------------------------------------------
 # Cache Invalidation Hooks
 # ----------------------------------------------------------------------
@@ -403,4 +413,66 @@ async def invalidate_citizen(citizen_id: uuid.UUID | str) -> int:
     del_facts = await cache_service.delete(citizen_facts_key(citizen_id))
     del_elig = await cache_service.delete_prefix(f"{PREFIX_ELIGIBILITY}{citizen_id}")
     return (1 if del_profile else 0) + (1 if del_facts else 0) + del_elig
+
+
+async def invalidate_recommendations_for_citizen(citizen_id: uuid.UUID | str) -> int:
+    """Invalidate cached recommendations for a single citizen."""
+    deleted = await cache_service.delete(recommendations_key(citizen_id))
+    return 1 if deleted else 0
+
+
+async def invalidate_all_recommendations() -> int:
+    """Invalidate cached recommendations for all citizens (e.g., scheme/rule change)."""
+    return await cache_service.delete_prefix(PREFIX_RECOMMENDATIONS)
+
+
+_POST_COMMIT_REC_CITIZENS = "_post_commit_rec_citizens"
+_POST_COMMIT_REC_ALL = "_post_commit_rec_all"
+
+
+def _session_info(db: Any) -> Optional[dict[str, Any]]:
+    info = getattr(db, "info", None)
+    return info if isinstance(info, dict) else None
+
+
+def defer_recommendations_invalidation(db: Any, citizen_id: uuid.UUID | str) -> None:
+    """Queue citizen recommendations invalidation to execute only after DB commit."""
+    info = _session_info(db)
+    if info is None or citizen_id is None:
+        return
+    citizens = info.setdefault(_POST_COMMIT_REC_CITIZENS, set())
+    citizens.add(str(citizen_id))
+
+
+def defer_all_recommendations_invalidation(db: Any) -> None:
+    """Queue global recommendations invalidation to execute only after DB commit."""
+    info = _session_info(db)
+    if info is None:
+        return
+    info[_POST_COMMIT_REC_ALL] = True
+
+
+def clear_post_commit_cache_invalidations(db: Any) -> None:
+    """Discard queued cache invalidations when a transaction rolls back or fails."""
+    info = _session_info(db)
+    if info is None:
+        return
+    info.pop(_POST_COMMIT_REC_CITIZENS, None)
+    info.pop(_POST_COMMIT_REC_ALL, None)
+
+
+async def flush_post_commit_cache_invalidations(db: Any) -> int:
+    """Execute queued cache invalidations strictly after a successful DB commit."""
+    info = _session_info(db)
+    if info is None:
+        return 0
+    inv_all = bool(info.pop(_POST_COMMIT_REC_ALL, False))
+    citizens = info.pop(_POST_COMMIT_REC_CITIZENS, None) or set()
+    removed = 0
+    if inv_all:
+        removed += await invalidate_all_recommendations()
+        return removed
+    for cid in citizens:
+        removed += await invalidate_recommendations_for_citizen(cid)
+    return removed
 

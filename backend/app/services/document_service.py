@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Sequence
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.cache import invalidate_recommendations_for_citizen
 from app.config import get_settings
 from app.models.citizen import CitizenMaster
 from app.models.document import CitizenDocument
@@ -546,9 +547,10 @@ class DocumentService:
             delete_physical_file(base_dir, relative_storage_path)
             raise
 
-        # 3. Clean up old physical file(s) only after successful DB commit
+        # 3. Clean up old physical file(s) and invalidate recommendations cache only after successful DB commit
         for old_path in old_storage_paths:
             delete_physical_file(base_dir, old_path)
+        await invalidate_recommendations_for_citizen(citizen_id)
 
         return new_doc
 
@@ -570,11 +572,12 @@ class DocumentService:
         await self.db.delete(doc)
         await self.db.commit()
 
-        # Remove physical file only after database commit succeeds
+        # Remove physical file and invalidate recommendations cache only after database commit succeeds
         if old_storage_path:
             settings = get_settings()
             base_dir = Path(settings.DOCUMENT_STORAGE_DIR).resolve()
             delete_physical_file(base_dir, old_storage_path)
+        await invalidate_recommendations_for_citizen(citizen_id)
 
         return True
 

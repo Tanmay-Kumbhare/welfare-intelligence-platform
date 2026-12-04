@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_authenticated_user, require_same_citizen
-from app.cache import invalidate_citizen
+from app.cache import defer_recommendations_invalidation, invalidate_citizen
 from app.database import get_db
 from app.models.auth import UserAccount
 from app.repositories.form_repository import FormRepository
@@ -292,6 +292,7 @@ async def normalize_submission(
     # read cache must not serve the pre-normalization profile afterwards.
     # (Hook lives here because normalization_service is intentionally frozen.)
     await invalidate_citizen(data.citizen_id)
+    defer_recommendations_invalidation(db, data.citizen_id)
     return summary
 
 

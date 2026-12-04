@@ -54,7 +54,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import require_admin
-from app.cache import cache, invalidate_citizen, invalidate_schemes, invalidate_form
+from app.cache import cache, defer_all_recommendations_invalidation, invalidate_citizen, invalidate_schemes, invalidate_form
 from app.database import get_db
 from app.models.admin_audit import AdminAuditLog
 from app.models.auth import UserAccount, UserRole
@@ -777,6 +777,7 @@ async def admin_update_scheme(
         before=before,
         after=scheme_state(scheme),
     )
+    defer_all_recommendations_invalidation(db)
 
     rule_count_result = await db.execute(
         select(func.count())
@@ -870,6 +871,7 @@ async def admin_create_scheme(
         entity_id=scheme.scheme_id,
         after=scheme_state(scheme),
     )
+    defer_all_recommendations_invalidation(db)
     return await _scheme_out(db, scheme.scheme_id, 0)
 
 
@@ -945,6 +947,7 @@ async def admin_archive_scheme(
         before=before,
         after=scheme_state(scheme),
     )
+    defer_all_recommendations_invalidation(db)
     return await _scheme_out(db, scheme.scheme_id)
 
 
@@ -970,6 +973,7 @@ async def admin_restore_scheme(
         before=before,
         after=scheme_state(scheme),
     )
+    defer_all_recommendations_invalidation(db)
     return await _scheme_out(db, scheme.scheme_id)
 
 
@@ -999,6 +1003,7 @@ async def admin_delete_scheme(
         before=before,
         context={"deleted": True},
     )
+    defer_all_recommendations_invalidation(db)
     return {"deleted": True, "scheme_id": str(scheme_id)}
 
 
@@ -1039,6 +1044,7 @@ async def admin_verify_scheme(
         after=scheme_state(scheme),
         context={"verified_on": body.verified_on},
     )
+    defer_all_recommendations_invalidation(db)
     return await _scheme_out(db, scheme.scheme_id)
 
 
@@ -1196,6 +1202,7 @@ async def admin_create_rule_group(
         entity_id=group.group_id,
         after=rule_group_state(group),
     )
+    defer_all_recommendations_invalidation(db)
     return _group_out(group)
 
 
@@ -1231,6 +1238,7 @@ async def admin_update_rule_group(
         before=before,
         after=rule_group_state(group),
     )
+    defer_all_recommendations_invalidation(db)
     return _group_out(group)
 
 
@@ -1258,6 +1266,7 @@ async def admin_delete_rule_group(
         before=before,
         context={"scheme_id": str(scheme_id)},
     )
+    defer_all_recommendations_invalidation(db)
     return {"deleted": True, "group_id": str(group_id)}
 
 
@@ -1294,6 +1303,7 @@ async def admin_set_group_combining_operator(
         before=before,
         after={"group_combining_operator": scheme.group_combining_operator},
     )
+    defer_all_recommendations_invalidation(db)
     return await _scheme_out(db, scheme.scheme_id)
 
 
@@ -1342,6 +1352,7 @@ async def admin_create_rule(
         entity_id=rule.rule_id,
         after=rule_state(rule),
     )
+    defer_all_recommendations_invalidation(db)
     return _rule_out(rule)
 
 
@@ -1396,6 +1407,7 @@ async def admin_update_rule(
         before=before,
         after=rule_state(rule),
     )
+    defer_all_recommendations_invalidation(db)
     return _rule_out(rule)
 
 
@@ -1424,6 +1436,7 @@ async def admin_delete_rule(
         before=before,
         context={"scheme_id": str(scheme_id)},
     )
+    defer_all_recommendations_invalidation(db)
     return {"deleted": True, "rule_id": str(rule_id)}
 
 
@@ -1528,6 +1541,7 @@ async def admin_create_document(
         entity_id=document.document_id,
         after=document_state(document),
     )
+    defer_all_recommendations_invalidation(db)
     return _document_out(document)
 
 
@@ -1564,6 +1578,7 @@ async def admin_update_document(
         before=before,
         after=document_state(document),
     )
+    defer_all_recommendations_invalidation(db)
     return _document_out(document)
 
 
@@ -1595,6 +1610,7 @@ async def admin_delete_document(
         before=before,
         context={"scheme_id": str(scheme_id)},
     )
+    defer_all_recommendations_invalidation(db)
     return {"deleted": True, "document_id": str(document_id)}
 
 
@@ -4162,6 +4178,7 @@ async def admin_cache_clear(
             "forms_keys_removed": forms_removed,
         },
     )
+    defer_all_recommendations_invalidation(db)
     return {
         "cleared": True,
         "schemes_keys_removed": schemes_removed,
@@ -4725,6 +4742,7 @@ async def admin_publish_rule_candidate(
 
     # Invalidate scheme reference cache gracefully
     await invalidate_schemes()
+    defer_all_recommendations_invalidation(db)
 
     return await _serialize_rule_version(version, db)
 

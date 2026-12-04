@@ -38,6 +38,9 @@ PREFIX_ELIGIBILITY = f"{PREFIX}:eligibility:"
 PREFIX_RECOMMENDATIONS = f"{PREFIX}:recommendations:"
 RECOMMENDATIONS_CACHE_VERSION = "v1"
 RECOMMENDATIONS_CACHE_TTL_SECONDS = 45
+PREFIX_ADMIN_STATS = f"{PREFIX}:admin:stats:"
+ADMIN_STATS_CACHE_VERSION = "v1"
+ADMIN_STATS_CACHE_TTL_SECONDS = 20
 
 
 def _sanitize_redis_target(redis_url: str) -> dict[str, Any]:
@@ -378,6 +381,10 @@ def recommendations_key(
     return f"{PREFIX_RECOMMENDATIONS}{version}:{citizen_id}"
 
 
+def admin_stats_key(version: str = ADMIN_STATS_CACHE_VERSION) -> str:
+    return f"{PREFIX_ADMIN_STATS}{version}"
+
+
 # ----------------------------------------------------------------------
 # Cache Invalidation Hooks
 # ----------------------------------------------------------------------
@@ -426,8 +433,14 @@ async def invalidate_all_recommendations() -> int:
     return await cache_service.delete_prefix(PREFIX_RECOMMENDATIONS)
 
 
+async def invalidate_admin_stats() -> int:
+    """Invalidate cached admin dashboard statistics."""
+    return await cache_service.delete_prefix(PREFIX_ADMIN_STATS)
+
+
 _POST_COMMIT_REC_CITIZENS = "_post_commit_rec_citizens"
 _POST_COMMIT_REC_ALL = "_post_commit_rec_all"
+_POST_COMMIT_ADMIN_STATS = "_post_commit_admin_stats"
 
 
 def _session_info(db: Any) -> Optional[dict[str, Any]]:
@@ -452,6 +465,14 @@ def defer_all_recommendations_invalidation(db: Any) -> None:
     info[_POST_COMMIT_REC_ALL] = True
 
 
+def defer_admin_stats_invalidation(db: Any) -> None:
+    """Queue admin dashboard stats invalidation to execute only after DB commit."""
+    info = _session_info(db)
+    if info is None:
+        return
+    info[_POST_COMMIT_ADMIN_STATS] = True
+
+
 def clear_post_commit_cache_invalidations(db: Any) -> None:
     """Discard queued cache invalidations when a transaction rolls back or fails."""
     info = _session_info(db)
@@ -459,6 +480,7 @@ def clear_post_commit_cache_invalidations(db: Any) -> None:
         return
     info.pop(_POST_COMMIT_REC_CITIZENS, None)
     info.pop(_POST_COMMIT_REC_ALL, None)
+    info.pop(_POST_COMMIT_ADMIN_STATS, None)
 
 
 async def flush_post_commit_cache_invalidations(db: Any) -> int:
@@ -467,12 +489,15 @@ async def flush_post_commit_cache_invalidations(db: Any) -> int:
     if info is None:
         return 0
     inv_all = bool(info.pop(_POST_COMMIT_REC_ALL, False))
+    inv_stats = bool(info.pop(_POST_COMMIT_ADMIN_STATS, False))
     citizens = info.pop(_POST_COMMIT_REC_CITIZENS, None) or set()
     removed = 0
     if inv_all:
         removed += await invalidate_all_recommendations()
-        return removed
-    for cid in citizens:
-        removed += await invalidate_recommendations_for_citizen(cid)
+    else:
+        for cid in citizens:
+            removed += await invalidate_recommendations_for_citizen(cid)
+    if inv_stats:
+        removed += await invalidate_admin_stats()
     return removed
 

@@ -27,6 +27,7 @@ from typing import Any, Iterable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.cache import defer_admin_stats_invalidation
 from app.models.admin_audit import AdminAuditLog
 from app.models.auth import UserAccount
 from app.models.form import FormQuestion
@@ -286,4 +287,5 @@ class AdminAuditService:
         # Flush only: the request transaction owns the commit. A failure here
         # rolls back the mutation too, which is the intended coupling.
         await self.db.flush()
+        defer_admin_stats_invalidation(self.db)
         return entry

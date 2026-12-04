@@ -44,6 +44,7 @@ from app.auth.oauth import (
     store_pkce_verifier,
     verify_oauth_state,
 )
+from app.cache import defer_admin_stats_invalidation
 from app.database import get_db
 from app.models.auth import UserAccount
 from app.schemas.citizen import CitizenCreate
@@ -129,6 +130,7 @@ async def register(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
     user, token, roles = await service.login(body.email, body.password)
+    defer_admin_stats_invalidation(db)
     return TokenResponse(
         token=token,
         user_id=user.user_id,
@@ -214,6 +216,7 @@ async def google_callback(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
     roles = await service.get_roles_for_user(user)
+    defer_admin_stats_invalidation(db)
     return TokenResponse(
         token=token,
         user_id=user.user_id,
@@ -293,6 +296,7 @@ async def digilocker_callback(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
     roles = await service.get_roles_for_user(user)
+    defer_admin_stats_invalidation(db)
     return TokenResponse(
         token=token,
         user_id=user.user_id,

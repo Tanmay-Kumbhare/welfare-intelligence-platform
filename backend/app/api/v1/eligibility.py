@@ -8,7 +8,7 @@ from app.api.v1.deps import (
     get_authenticated_user,
     require_same_citizen,
 )
-from app.cache import defer_recommendations_invalidation
+from app.cache import defer_admin_stats_invalidation, defer_recommendations_invalidation
 from app.database import get_db
 from app.models.auth import UserAccount
 from app.repositories.assessment_repository import AssessmentRepository
@@ -113,6 +113,7 @@ async def evaluate_citizen_eligibility(
     # 4. Batch persist all assessments in a single upsert
     assessments = await assessment_repo.upsert_assessments(assessment_rows)
     defer_recommendations_invalidation(db, citizen_id)
+    defer_admin_stats_invalidation(db)
     return assessments
 
 @router.post("/simulate/{citizen_id}", response_model=SimulationResponse)

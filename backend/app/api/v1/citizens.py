@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user_optional
 from app.api.v1.deps import get_authenticated_user, require_same_citizen
-from app.cache import defer_recommendations_invalidation
+from app.cache import defer_admin_stats_invalidation, defer_recommendations_invalidation
 from app.database import get_db
 from app.models.auth import UserAccount
 from app.schemas.citizen import (
@@ -35,7 +35,9 @@ async def register_citizen(
 ) -> Any:
     service = CitizenService(db)
     user_id = current_user.user_id if current_user else None
-    return await service.register_citizen(data, user_id=user_id)
+    created = await service.register_citizen(data, user_id=user_id)
+    defer_admin_stats_invalidation(db)
+    return created
 
 
 @router.get("/{citizen_id}", response_model=CitizenResponse)

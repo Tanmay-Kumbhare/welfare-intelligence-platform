@@ -49,13 +49,23 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, EmailStr
-from sqlalchemy import String, cast, func, inspect as sa_inspect, or_, select
+from sqlalchemy import String, cast, exists, func, inspect as sa_inspect, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import require_admin
-from app.cache import cache, defer_all_recommendations_invalidation, invalidate_citizen, invalidate_schemes, invalidate_form
-from app.database import get_db
+from app.cache import (
+    ADMIN_STATS_CACHE_TTL_SECONDS,
+    ADMIN_STATS_CACHE_VERSION,
+    admin_stats_key,
+    cache,
+    defer_all_recommendations_invalidation,
+    invalidate_admin_stats,
+    invalidate_citizen,
+    invalidate_form,
+    invalidate_schemes,
+)
+from app.database import get_db, session_has_uncommitted_writes
 from app.models.admin_audit import AdminAuditLog
 from app.models.auth import UserAccount, UserRole
 from app.models.citizen import CitizenMaster
@@ -224,50 +234,71 @@ async def admin_stats(db: AsyncSession = Depends(get_db)) -> Any:
     """Headline counts + scheme status/verification breakdown + short
     recent-activity feeds for the overview page.
 
-    Everything derives from stored data (tbl_scheme_master, the audit
-    foundation); nothing is estimated client-side. The breakdown lives here
-    so the overview cannot mislabel or over-fetch a whole table range.
+    Consolidated into 3 SQL queries (one combined aggregate query across counts
+    and scheme breakdown, plus top-5 users and top-8 audit logs) and backed by a
+    short-lived 20s Redis cache invalidated after committed mutations.
     """
     import logging
     logger = logging.getLogger(__name__)
     try:
-        async def count(model):
-            result = await db.execute(select(func.count()).select_from(model))
-            return result.scalar_one()
-
-        users = await count(UserAccount)
-        citizens = await count(CitizenMaster)
-        schemes = await count(SchemeMaster)
-        submissions = await count(FormSubmission)
-        assessments = await count(EligibilityAssessment)
-
-        # One grouped query for the status split + derived verification
-        # split; the without-rules row needs its own EXISTS comparison.
-        status_rows = await db.execute(
-            select(SchemeMaster.status, func.count()).group_by(SchemeMaster.status)
+        can_use_cache = (
+            isinstance(db, AsyncSession)
+            and not session_has_uncommitted_writes(db)
         )
-        by_status = dict(status_rows.all())
+        cache_key = admin_stats_key()
+        if can_use_cache:
+            cached = await cache.get(cache_key)
+            if (
+                isinstance(cached, dict)
+                and cached.get("cache_version") == ADMIN_STATS_CACHE_VERSION
+                and isinstance(cached.get("payload"), dict)
+            ):
+                return cached["payload"]
 
-        verified_schemes = (
-            await db.execute(
-                select(func.count())
-                .select_from(SchemeMaster)
-                .where(SchemeMaster.last_verified_at.is_not(None))
+        rule_exists = exists().where(
+            SchemeEligibilityRule.scheme_id == SchemeMaster.scheme_id
+        )
+        scheme_agg = (
+            select(
+                func.count().label("schemes_total"),
+                func.count()
+                .filter(SchemeMaster.status == "ACTIVE")
+                .label("schemes_active"),
+                func.count()
+                .filter(SchemeMaster.status.in_(("INACTIVE", "EXPIRED")))
+                .label("schemes_inactive"),
+                func.count()
+                .filter(SchemeMaster.last_verified_at.is_not(None))
+                .label("schemes_verified"),
+                func.count()
+                .filter(SchemeMaster.status == "ACTIVE", ~rule_exists)
+                .label("schemes_active_without_rules"),
             )
-        ).scalar_one()
+            .select_from(SchemeMaster)
+            .subquery()
+        )
+        counts_stmt = select(
+            select(func.count()).select_from(UserAccount).scalar_subquery().label("users"),
+            select(func.count()).select_from(CitizenMaster).scalar_subquery().label("citizens"),
+            select(func.count()).select_from(FormSubmission).scalar_subquery().label("submissions"),
+            select(func.count()).select_from(EligibilityAssessment).scalar_subquery().label("assessments"),
+            scheme_agg.c.schemes_total,
+            scheme_agg.c.schemes_active,
+            scheme_agg.c.schemes_inactive,
+            scheme_agg.c.schemes_verified,
+            scheme_agg.c.schemes_active_without_rules,
+        )
+        counts_row = (await db.execute(counts_stmt)).one()
 
-        active_without_rules = (
-            await db.execute(
-                select(func.count())
-                .select_from(SchemeMaster)
-                .where(
-                    SchemeMaster.status == "ACTIVE",
-                    ~select(1).exists().where(
-                        SchemeEligibilityRule.scheme_id == SchemeMaster.scheme_id
-                    ),
-                )
-            )
-        ).scalar_one()
+        users = int(counts_row.users or 0)
+        citizens = int(counts_row.citizens or 0)
+        submissions = int(counts_row.submissions or 0)
+        assessments = int(counts_row.assessments or 0)
+        schemes = int(counts_row.schemes_total or 0)
+        schemes_active = int(counts_row.schemes_active or 0)
+        schemes_inactive = int(counts_row.schemes_inactive or 0)
+        verified_schemes = int(counts_row.schemes_verified or 0)
+        active_without_rules = int(counts_row.schemes_active_without_rules or 0)
 
         recent_users = await db.execute(
             select(UserAccount.email, UserAccount.created_at)
@@ -301,7 +332,7 @@ async def admin_stats(db: AsyncSession = Depends(get_db)) -> Any:
             for row in recent_audits.all()
         ]
 
-        return {
+        payload = {
             "counts": {
                 "users": users,
                 "citizens": citizens,
@@ -311,8 +342,8 @@ async def admin_stats(db: AsyncSession = Depends(get_db)) -> Any:
             },
             "schemes": {
                 "total": schemes,
-                "active": by_status.get("ACTIVE", 0),
-                "inactive": by_status.get("INACTIVE", 0) + by_status.get("EXPIRED", 0),
+                "active": schemes_active,
+                "inactive": schemes_inactive,
                 "verified": verified_schemes,
                 "unverified": max(schemes - verified_schemes, 0),
                 "active_without_rules": active_without_rules,
@@ -320,6 +351,20 @@ async def admin_stats(db: AsyncSession = Depends(get_db)) -> Any:
             "recent_registrations": recent_registrations,
             "recent_activity": recent_activity,
         }
+
+        if can_use_cache:
+            from pydantic_core import to_jsonable_python
+
+            await cache.set(
+                cache_key,
+                {
+                    "cache_version": ADMIN_STATS_CACHE_VERSION,
+                    "payload": to_jsonable_python(payload),
+                },
+                ttl=ADMIN_STATS_CACHE_TTL_SECONDS,
+            )
+
+        return payload
     except Exception:
         # The real error (SQL, driver, configuration) is logged server-side
         # only; the response must never expose internal exception text.
@@ -532,6 +577,8 @@ async def admin_update_roles(
                 outcome=OUTCOME_DENIED,
             )
             await db.commit()
+            db.info.pop("_post_commit_admin_stats", None)
+            await invalidate_admin_stats()
             raise HTTPException(status_code=status_code, detail=detail)
 
     for role_name, membership in existing.items():
@@ -1978,7 +2025,9 @@ async def admin_update_verification(
     )
     # Commit before invalidating cache so a rolled-back transaction never evicts Redis.
     await db.commit()
+    db.info.pop("_post_commit_admin_stats", None)
     await invalidate_citizen(citizen_id)
+    await invalidate_admin_stats()
     return {
         "citizen_id": citizen_id,
         "verification_status": status,

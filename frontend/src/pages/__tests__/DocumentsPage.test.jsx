@@ -16,6 +16,9 @@ vi.mock("../../services/api", () => ({
     getRequirements: vi.fn(),
     upload: vi.fn(),
     delete: vi.fn(),
+    download: vi.fn(),
+    triggerOCR: vi.fn(),
+    getOCR: vi.fn(),
   },
   __esModule: true,
   default: {},
@@ -77,6 +80,8 @@ const mockRequirements = {
 describe("DocumentsPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    global.URL.createObjectURL = vi.fn().mockReturnValue("blob:http://localhost/test-blob");
+    global.URL.revokeObjectURL = vi.fn();
     authService.me.mockResolvedValue({
       data: { citizen_id: "cit-123" },
     });
@@ -240,5 +245,219 @@ describe("DocumentsPage", () => {
     await waitFor(() => {
       expect(screen.getByText("Document could not be deleted")).toBeInTheDocument();
     });
+   });
+  it("views an uploaded document by calling documentService.download and opening a window", async () => {
+    const windowOpenSpy = vi.spyOn(window, "open").mockImplementation(() => {});
+    // createObjectURL already mocked
+    documentService.download.mockResolvedValue({
+      data: new Uint8Array([1, 2, 3]),
+      headers: { "content-type": "application/pdf" },
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText("Aadhaar Card")).toBeInTheDocument();
+    });
+
+    const viewButtons = screen.getAllByRole("button", { name: /view/i });
+    expect(viewButtons.length).toBeGreaterThan(0);
+
+    await userEvent.click(viewButtons[0]);
+
+    await waitFor(() => {
+      expect(documentService.download).toHaveBeenCalledWith("cit-123", "doc-1", "inline");
+      expect(global.URL.createObjectURL).toHaveBeenCalled();
+      expect(windowOpenSpy).toHaveBeenCalledWith("blob:http://localhost/test-blob", "_blank", "noopener,noreferrer");
+    });
+  });
+
+  it("downloads an uploaded document with safe filename", async () => {
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    // createObjectURL already mocked
+    // revokeObjectURL already mocked
+    documentService.download.mockResolvedValue({
+      data: new Uint8Array([1, 2, 3]),
+      headers: { "content-type": "application/pdf" },
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText("Aadhaar Card")).toBeInTheDocument();
+    });
+
+    const downloadButtons = screen.getAllByRole("button", { name: /download/i });
+    expect(downloadButtons.length).toBeGreaterThan(0);
+
+    await userEvent.click(downloadButtons[0]);
+
+    await waitFor(() => {
+      expect(documentService.download).toHaveBeenCalledWith("cit-123", "doc-1", "attachment");
+    });
+  });
+
+  it("displays an error message when document viewing or downloading fails", async () => {
+    documentService.download.mockRejectedValue({
+      response: { data: { detail: "Document file not found on disk" } },
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText("Aadhaar Card")).toBeInTheDocument();
+    });
+
+    const viewButtons = screen.getAllByRole("button", { name: /view/i });
+    await userEvent.click(viewButtons[0]);
+
+    await waitFor(() => {
+      expect(screen.getByText("Document file not found on disk")).toBeInTheDocument();
+    });
+  });
+
+  it("triggers text extraction when Extract Text button is clicked", async () => {
+    documentService.triggerOCR.mockResolvedValue({
+      data: {
+        document_id: "doc-1",
+        ocr_status: "COMPLETED",
+        engine_used: "pymupdf_native",
+      },
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText("Aadhaar Card")).toBeInTheDocument();
+    });
+
+    const extractButtons = screen.getAllByRole("button", { name: /extract text/i });
+    expect(extractButtons.length).toBeGreaterThan(0);
+
+    await userEvent.click(extractButtons[0]);
+
+    await waitFor(() => {
+      expect(documentService.triggerOCR).toHaveBeenCalledWith("cit-123", "doc-1");
+      expect(documentService.getRequirements).toHaveBeenCalled();
+    });
+  });
+
+  it("displays processing indicator while extracting text", async () => {
+    let resolveOCR;
+    documentService.triggerOCR.mockReturnValue(
+      new Promise((resolve) => {
+        resolveOCR = resolve;
+      })
+    );
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText("Aadhaar Card")).toBeInTheDocument();
+    });
+
+    const extractButtons = screen.getAllByRole("button", { name: /extract text/i });
+    await userEvent.click(extractButtons[0]);
+
+    expect(screen.getByText("Extracting...")).toBeInTheDocument();
+
+    resolveOCR({
+      data: { document_id: "doc-1", ocr_status: "COMPLETED" },
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText("Extracting...")).not.toBeInTheDocument();
+    });
+  });
+
+  it("opens modal and displays extracted text on View Extracted Text click", async () => {
+    const ocrCompletedRequirements = {
+      STUDENT: [
+        {
+          type: "AADHAAR_CARD",
+          name: "Aadhaar Card",
+          required: true,
+          document: {
+            document_id: "doc-completed",
+            original_filename: "sample_aadhaar.pdf",
+            detected_type: "AADHAAR_CARD",
+            validation_status: "VALID",
+            validation_message: "Valid Aadhaar Card",
+            ocr_status: "COMPLETED",
+          },
+        },
+      ],
+    };
+
+    documentService.getRequirements.mockResolvedValue({
+      data: ocrCompletedRequirements,
+    });
+    documentService.getOCR.mockResolvedValue({
+      data: {
+        document_id: "doc-completed",
+        ocr_status: "COMPLETED",
+        extracted_text: "GOVERNMENT OF INDIA\nAADHAAR\nName: Rahul Sharma\nDOB: 01/01/2000",
+      },
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText("OCR COMPLETED")).toBeInTheDocument();
+    });
+
+    const viewTextBtn = screen.getByRole("button", { name: /view extracted text/i });
+    await userEvent.click(viewTextBtn);
+
+    await waitFor(() => {
+      expect(documentService.getOCR).toHaveBeenCalledWith("cit-123", "doc-completed");
+      expect(screen.getByText("Extracted Document Text")).toBeInTheDocument();
+      expect(screen.getByText(/GOVERNMENT OF INDIA/i)).toBeInTheDocument();
+    });
+
+    // Verify closing the modal
+    const closeBtn = screen.getByRole("button", { name: "Close modal" });
+    await userEvent.click(closeBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByText("Extracted Document Text")).not.toBeInTheDocument();
+    });
+  });
+
+  it("handles OCR extraction failure gracefully with error message and retry button", async () => {
+    const ocrFailedRequirements = {
+      STUDENT: [
+        {
+          type: "AADHAAR_CARD",
+          name: "Aadhaar Card",
+          required: true,
+          document: {
+            document_id: "doc-failed",
+            original_filename: "blurred.png",
+            detected_type: "AADHAAR_CARD",
+            validation_status: "VALID",
+            validation_message: "Valid Aadhaar Card",
+            ocr_status: "FAILED",
+            ocr_error: "Tesseract OCR engine is not installed or configured on the server.",
+          },
+        },
+      ],
+    };
+
+    documentService.getRequirements.mockResolvedValue({
+      data: ocrFailedRequirements,
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText("OCR FAILED")).toBeInTheDocument();
+      expect(
+        screen.getByText("Tesseract OCR engine is not installed or configured on the server.")
+      ).toBeInTheDocument();
+    });
+
+    const retryBtn = screen.getByRole("button", { name: /retry text extraction/i });
+    expect(retryBtn).toBeInTheDocument();
   });
 });

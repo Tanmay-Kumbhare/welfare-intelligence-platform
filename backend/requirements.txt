@@ -33,3 +33,8 @@ email-validator==2.2.0
 
 # Cache
 redis>=5.0.0
+
+# OCR & Document Processing
+pymupdf>=1.23.0
+pytesseract>=0.3.10
+pillow>=10.0.0

@@ -1,12 +1,20 @@
 import base64
+import hashlib
+import os
+import re
 import uuid
-from typing import List, Dict, Any, Optional, Sequence
 from datetime import datetime, timezone
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import get_settings
 from app.models.citizen import CitizenMaster
 from app.models.document import CitizenDocument
+
+SUPPORTED_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png"}
 
 DOMAIN_DOCUMENTS = {
     "STUDENT": [
@@ -57,12 +65,135 @@ DOMAIN_DOCUMENTS = {
     ]
 }
 
+
+def decode_and_validate_file(
+    filename: str,
+    content_base64: str,
+    max_size_bytes: int,
+) -> tuple[bytes, str, str]:
+    """
+    Safely decode Base64 content and validate file extension, size, and magic bytes.
+
+    Returns:
+        tuple of (file_bytes, normalized_extension, sha256_hash)
+    Raises:
+        ValueError: if input is malformed, unsupported, mismatched, or oversized.
+    """
+    if not filename or not isinstance(filename, str):
+        raise ValueError("Filename is required.")
+
+    ext = Path(filename).suffix.lower()
+    if ext not in SUPPORTED_EXTENSIONS:
+        raise ValueError(
+            f"Unsupported file extension '{ext}'. Only PDF, JPEG, JPG, and PNG files are allowed."
+        )
+
+    if content_base64 is None or not isinstance(content_base64, str):
+        raise ValueError("File content is required.")
+
+    cleaned_base64 = content_base64.strip()
+    if not cleaned_base64:
+        raise ValueError("File is empty.")
+    if "," in cleaned_base64:
+        cleaned_base64 = cleaned_base64.split(",", 1)[1].strip()
+
+    try:
+        file_bytes = base64.b64decode(cleaned_base64, validate=True)
+    except Exception as exc:
+        raise ValueError("Malformed or invalid Base64 file content.") from exc
+
+    actual_size = len(file_bytes)
+    if actual_size == 0:
+        raise ValueError("File is empty.")
+
+    if actual_size > max_size_bytes:
+        raise ValueError(
+            f"File size ({actual_size} bytes) exceeds the maximum allowed limit of {max_size_bytes} bytes."
+        )
+
+    # Magic bytes check
+    if file_bytes.startswith(b"%PDF-"):
+        detected_ext = ".pdf"
+    elif file_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        detected_ext = ".png"
+    elif file_bytes.startswith(b"\xff\xd8\xff"):
+        detected_ext = ".jpg"  # Covers .jpg and .jpeg
+    else:
+        raise ValueError(
+            "Unsupported or malformed file signature. Uploaded file does not match a valid PDF, JPEG, or PNG signature."
+        )
+
+    ext_norm = ".jpg" if ext == ".jpeg" else ext
+    if detected_ext != ext_norm:
+        raise ValueError(
+            f"File signature ({detected_ext.lstrip('.')}) does not match file extension '{ext}'."
+        )
+
+    file_hash = hashlib.sha256(file_bytes).hexdigest()
+    return file_bytes, ext, file_hash
+
+
+def sanitize_filename(filename: str | None) -> str:
+    """Sanitize original filename for Content-Disposition header."""
+    if not filename:
+        return "document"
+    base = os.path.basename(filename).strip()
+    cleaned = re.sub(r'[\r\n\t"\'\\/]+', "_", base)
+    return cleaned or "document"
+
+
+def resolve_safe_storage_path(base_dir: Path, relative_path: str) -> Path:
+    """Ensure relative path does not escape storage directory via path traversal."""
+    if not relative_path or not isinstance(relative_path, str):
+        raise ValueError("Invalid storage path: empty path.")
+    resolved_base = base_dir.resolve()
+    resolved_target = (resolved_base / relative_path).resolve()
+    try:
+        if not resolved_target.is_relative_to(resolved_base):
+            raise ValueError("Invalid storage path: path traversal detected.")
+    except AttributeError:
+        if not str(resolved_target).startswith(str(resolved_base)):
+            raise ValueError("Invalid storage path: path traversal detected.")
+    return resolved_target
+
+
+def write_physical_file(base_dir: Path, relative_path: str, data: bytes) -> Path:
+    """Safely write bytes to disk under the base storage directory."""
+    target_path = resolve_safe_storage_path(base_dir, relative_path)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    target_path.write_bytes(data)
+    return target_path
+
+
+def delete_physical_file(base_dir: Path, relative_path: str | None) -> bool:
+    """Safely delete file from disk. Ignores missing files gracefully."""
+    if not relative_path:
+        return False
+    try:
+        target_path = resolve_safe_storage_path(base_dir, relative_path)
+        if target_path.is_file():
+            target_path.unlink(missing_ok=True)
+            parent = target_path.parent
+            if parent != base_dir and parent.is_dir() and not any(parent.iterdir()):
+                try:
+                    parent.rmdir()
+                except OSError:
+                    pass
+            return True
+    except Exception:
+        pass
+    return False
+
+
 class DocumentClassifier:
     @staticmethod
     def classify_document(filename: str, content_base64: str) -> str:
         snippet = ""
         try:
-            decoded = base64.b64decode(content_base64)
+            cleaned = content_base64.strip()
+            if "," in cleaned:
+                cleaned = cleaned.split(",", 1)[1].strip()
+            decoded = base64.b64decode(cleaned)
             snippet = decoded[:1000].decode("utf-8", errors="ignore").lower()
         except Exception:
             pass
@@ -119,7 +250,6 @@ class DocumentClassifier:
 
     @staticmethod
     def validate_type(detected_type: str, requirement_type: str) -> tuple[str, str | None]:
-        # Granular detected types that validly satisfy broader domain upload requirements
         domain_satisfaction = {
             "IDENTITY_PROOF": {"IDENTITY_PROOF", "AADHAAR", "PAN_CARD", "VOTER_ID"},
             "BANK_PROOF": {"BANK_PROOF", "BANK_PASSBOOK"},
@@ -138,15 +268,12 @@ class DocumentClassifier:
 
     @staticmethod
     def check_profile_consistency(citizen: CitizenMaster, document: CitizenDocument) -> str:
-        # We do not have structured document metadata for name extraction without OCR,
-        # so we safely return NOT_AVAILABLE.
         return "NOT_AVAILABLE"
 
 
 def is_document_compatible(doc: CitizenDocument, scheme_doc_type: str) -> bool:
     """
     Determines whether a CitizenDocument genuinely satisfies a scheme's required document type.
-    Avoids blindly mapping broad categories such as IDENTITY_PROOF to every requirement.
     """
     if not doc or not scheme_doc_type:
         return False
@@ -156,12 +283,10 @@ def is_document_compatible(doc: CitizenDocument, scheme_doc_type: str) -> bool:
     doc_det = (getattr(doc, "detected_type", "") or "").strip().upper()
     filename = (getattr(doc, "original_filename", "") or "").strip().lower()
 
-    # Direct exact match on requirement_type or detected_type
     if req_target in (doc_req, doc_det):
         return True
 
     if req_target == "AADHAAR":
-        # Specific identity document: only genuine Aadhaar satisfies it
         if doc_det == "AADHAAR":
             return True
         if doc_req in ("IDENTITY_PROOF", "AADHAAR") and "aadhaar" in filename:
@@ -169,7 +294,6 @@ def is_document_compatible(doc: CitizenDocument, scheme_doc_type: str) -> bool:
         return False
 
     if req_target == "VOTER_ID":
-        # Specific identity document: only Voter ID satisfies it (not Aadhaar, not PAN)
         if doc_det == "VOTER_ID":
             return True
         if doc_req in ("IDENTITY_PROOF", "VOTER_ID") and "voter" in filename:
@@ -177,7 +301,6 @@ def is_document_compatible(doc: CitizenDocument, scheme_doc_type: str) -> bool:
         return False
 
     if req_target == "PHOTOGRAPH":
-        # Specific document: generic identity proof does not satisfy photograph
         if doc_det == "PHOTOGRAPH":
             return True
         if doc_req == "PHOTOGRAPH" or "photo" in filename:
@@ -185,7 +308,6 @@ def is_document_compatible(doc: CitizenDocument, scheme_doc_type: str) -> bool:
         return False
 
     if req_target == "BANK_PASSBOOK":
-        # Bank proof or bank passbook satisfies BANK_PASSBOOK
         if doc_det in ("BANK_PASSBOOK", "BANK_PROOF") or doc_req in ("BANK_PASSBOOK", "BANK_PROOF"):
             return True
         if "passbook" in filename or "bank" in filename:
@@ -193,7 +315,6 @@ def is_document_compatible(doc: CitizenDocument, scheme_doc_type: str) -> bool:
         return False
 
     if req_target == "MARKSHEET":
-        # Any verified academic marksheet satisfies general MARKSHEET
         marksheet_types = {"MARKSHEET", "10TH_MARKSHEET", "12TH_MARKSHEET", "PREVIOUS_MARKSHEET"}
         if doc_req in marksheet_types or doc_det in marksheet_types:
             return True
@@ -202,7 +323,6 @@ def is_document_compatible(doc: CitizenDocument, scheme_doc_type: str) -> bool:
         return False
 
     if req_target == "DOMICILE_CERTIFICATE":
-        # Address proof or domicile certificate satisfies DOMICILE_CERTIFICATE
         if doc_det in ("DOMICILE_CERTIFICATE", "ADDRESS_PROOF") or doc_req in ("DOMICILE_CERTIFICATE", "ADDRESS_PROOF"):
             return True
         if "domicile" in filename or "address" in filename:
@@ -250,12 +370,6 @@ def find_matching_citizen_document(
     scheme_doc_type: str,
     citizen_docs: Sequence[CitizenDocument],
 ) -> CitizenDocument | None:
-    """
-    Find the best matching CitizenDocument for a scheme's required document type.
-    Prioritizes a VALID matching document; if none is VALID, returns the most relevant
-    matching document (e.g. REVIEW_REQUIRED, PENDING, or INVALID) so diagnostics can be shown.
-    Returns None if no compatible document exists.
-    """
     if not citizen_docs or not scheme_doc_type:
         return None
 
@@ -266,12 +380,10 @@ def find_matching_citizen_document(
     if not compatible_docs:
         return None
 
-    # 1. Prioritize a genuinely VALID document
     for doc in compatible_docs:
         if getattr(doc, "validation_status", None) == "VALID":
             return doc
 
-    # 2. Otherwise return the first matching document (e.g. REVIEW_REQUIRED, PENDING, or INVALID)
     return compatible_docs[0]
 
 
@@ -281,7 +393,7 @@ class DocumentService:
 
     async def get_requirements_for_citizen(self, citizen: CitizenMaster) -> Dict[str, List[Dict[str, Any]]]:
         profile_types = citizen.profile_types or []
-        groups = {}
+        groups: Dict[str, List[Dict[str, Any]]] = {}
 
         if not profile_types:
             c_type = (getattr(citizen, "citizen_type", None) or "").upper()
@@ -308,7 +420,6 @@ class DocumentService:
                     if "GENERAL" not in groups:
                         groups["GENERAL"] = DOMAIN_DOCUMENTS["DEFAULT"]
 
-            # If profile_types did not resolve to any known group, fallback to citizen_type or DEFAULT
             if not groups:
                 c_type = (getattr(citizen, "citizen_type", None) or "").upper()
                 if c_type == "FARMER":
@@ -324,7 +435,6 @@ class DocumentService:
                 else:
                     groups["GENERAL"] = DOMAIN_DOCUMENTS["DEFAULT"]
 
-        # Decorate with existing uploads
         existing_docs = await self.get_citizen_documents(citizen.citizen_id)
         docs_by_req = {doc.requirement_type: doc for doc in existing_docs}
 
@@ -342,6 +452,15 @@ class DocumentService:
                         "validation_status": doc.validation_status,
                         "validation_message": doc.validation_message,
                         "detected_type": doc.detected_type,
+                        "storage_path": doc.storage_path,
+                        "file_hash": doc.file_hash,
+                        "ocr_status": getattr(doc, "ocr_status", "NOT_PROCESSED"),
+                        "ocr_error": getattr(doc, "ocr_error", None),
+                        "ocr_processed_at": (
+                            doc.ocr_processed_at.isoformat()
+                            if getattr(doc, "ocr_processed_at", None)
+                            else None
+                        ),
                         "profile_consistency": DocumentClassifier.check_profile_consistency(citizen, doc),
                     }
                 decorated_reqs.append(req_copy)
@@ -356,22 +475,52 @@ class DocumentService:
         return list(result.scalars().all())
 
     async def upload_document(
-        self, citizen_id: uuid.UUID, requirement_type: str, filename: str, content_type: str, content_base64: str
+        self,
+        citizen_id: uuid.UUID,
+        requirement_type: str,
+        filename: str,
+        content_type: str,
+        content_base64: str,
     ) -> CitizenDocument:
-        # Calculate size approximation
-        size = len(content_base64) * 3 // 4
-        if size == 0:
-            raise ValueError("File is empty.")
+        """
+        Securely upload and store a citizen document.
+
+        1. Safely decodes Base64.
+        2. Validates actual file size against MAX_DOCUMENT_FILE_SIZE_BYTES.
+        3. Validates file extension and magic byte signatures (PDF, JPG, JPEG, PNG).
+        4. Calculates SHA-256 hash.
+        5. Generates UUID-based filename and saves original bytes to private storage.
+        6. Persists storage_path and file_hash in tbl_citizen_document.
+        7. Safely replaces any old physical files only after database commit succeeds.
+        """
+        settings = get_settings()
+        file_bytes, ext, file_hash = decode_and_validate_file(
+            filename=filename,
+            content_base64=content_base64,
+            max_size_bytes=settings.MAX_DOCUMENT_FILE_SIZE_BYTES,
+        )
 
         detected = DocumentClassifier.classify_document(filename, content_base64)
         status, message = DocumentClassifier.validate_type(detected, requirement_type)
 
-        # Delete all existing records if replacing
+        base_dir = Path(settings.DOCUMENT_STORAGE_DIR).resolve()
+        storage_filename = f"{uuid.uuid4()}{ext.lower()}"
+        relative_storage_path = f"{citizen_id}/{storage_filename}"
+
+        # 1. Write the new physical file first
+        write_physical_file(base_dir, relative_storage_path, file_bytes)
+
+        # 2. Query existing document(s) for replacement
         existing = await self.db.execute(
-            select(CitizenDocument)
-            .where(CitizenDocument.citizen_id == citizen_id, CitizenDocument.requirement_type == requirement_type)
+            select(CitizenDocument).where(
+                CitizenDocument.citizen_id == citizen_id,
+                CitizenDocument.requirement_type == requirement_type,
+            )
         )
-        for existing_doc in existing.scalars().all():
+        existing_docs = list(existing.scalars().all())
+        old_storage_paths = [doc.storage_path for doc in existing_docs if doc.storage_path]
+
+        for existing_doc in existing_docs:
             await self.db.delete(existing_doc)
 
         new_doc = CitizenDocument(
@@ -379,23 +528,103 @@ class DocumentService:
             requirement_type=requirement_type,
             original_filename=filename,
             content_type=content_type,
-            file_size=size,
+            file_size=len(file_bytes),
             detected_type=detected,
             validation_status=status,
             validation_message=message,
+            storage_path=relative_storage_path,
+            file_hash=file_hash,
         )
         self.db.add(new_doc)
-        await self.db.commit()
-        await self.db.refresh(new_doc)
+
+        try:
+            await self.db.commit()
+            await self.db.refresh(new_doc)
+        except Exception:
+            await self.db.rollback()
+            # Clean up the newly written file if database commit fails
+            delete_physical_file(base_dir, relative_storage_path)
+            raise
+
+        # 3. Clean up old physical file(s) only after successful DB commit
+        for old_path in old_storage_paths:
+            delete_physical_file(base_dir, old_path)
+
         return new_doc
 
     async def delete_document(self, citizen_id: uuid.UUID, document_id: uuid.UUID) -> bool:
+        """
+        Safely delete a citizen document and its physical storage file.
+        """
         result = await self.db.execute(
-            select(CitizenDocument).where(CitizenDocument.citizen_id == citizen_id, CitizenDocument.document_id == document_id)
+            select(CitizenDocument).where(
+                CitizenDocument.citizen_id == citizen_id,
+                CitizenDocument.document_id == document_id,
+            )
         )
         doc = result.scalars().first()
-        if doc:
-            await self.db.delete(doc)
-            await self.db.commit()
-            return True
-        return False
+        if not doc:
+            return False
+
+        old_storage_path = doc.storage_path
+        await self.db.delete(doc)
+        await self.db.commit()
+
+        # Remove physical file only after database commit succeeds
+        if old_storage_path:
+            settings = get_settings()
+            base_dir = Path(settings.DOCUMENT_STORAGE_DIR).resolve()
+            delete_physical_file(base_dir, old_storage_path)
+
+        return True
+
+    async def get_document(
+        self,
+        document_id: uuid.UUID,
+        citizen_id: uuid.UUID | None = None,
+    ) -> CitizenDocument | None:
+        """Fetch a citizen document by its document_id, optionally filtered by citizen_id."""
+        stmt = select(CitizenDocument).where(CitizenDocument.document_id == document_id)
+        if citizen_id is not None:
+            stmt = stmt.where(CitizenDocument.citizen_id == citizen_id)
+        result = await self.db.execute(stmt)
+        return result.scalars().first()
+
+    def resolve_document_file(
+        self,
+        document: CitizenDocument,
+    ) -> tuple[Path, str, str]:
+        """
+        Resolves the physical file for a document.
+
+        Returns:
+            tuple of (absolute_file_path, content_type, safe_original_filename)
+        Raises:
+            ValueError: if storage path is missing or invalid / traversal detected.
+            FileNotFoundError: if the physical file does not exist on disk.
+        """
+        if not document.storage_path:
+            raise ValueError("Document has no physical storage path recorded.")
+
+        settings = get_settings()
+        base_dir = Path(settings.DOCUMENT_STORAGE_DIR).resolve()
+        file_path = resolve_safe_storage_path(base_dir, document.storage_path)
+
+        if not file_path.is_file():
+            raise FileNotFoundError("Physical document file does not exist on disk.")
+
+        # Determine safe MIME type
+        content_type = document.content_type
+        ext = file_path.suffix.lower()
+        mime_map = {
+            ".pdf": "application/pdf",
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+        }
+        if not content_type or content_type == "application/octet-stream":
+            content_type = mime_map.get(ext, "application/octet-stream")
+
+        safe_filename = sanitize_filename(document.original_filename)
+
+        return file_path, content_type, safe_filename

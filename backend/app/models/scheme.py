@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
+from typing import Optional
 
 from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.dialects.postgresql import UUID
@@ -72,7 +73,6 @@ class SchemeMaster(Base):
     last_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Overrides/extends the V1 last_verified_at date with a timestamp.
     last_verified_at_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-
     # Phase 3D: Pointer to active immutable published rule version (canonical AST)
     active_rule_version_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
@@ -85,7 +85,8 @@ class SchemeMaster(Base):
     )
 
     # Relationships
-    active_rule_version: Mapped["SchemeRuleVersion | None"] = relationship(
+    active_rule_version: Mapped[Optional["SchemeRuleVersion"]] = relationship(
+        "SchemeRuleVersion",
         foreign_keys=[active_rule_version_id],
     )
     rule_versions: Mapped[list["SchemeRuleVersion"]] = relationship(

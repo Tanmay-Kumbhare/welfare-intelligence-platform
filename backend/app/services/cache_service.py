@@ -291,6 +291,29 @@ def schemes_all_key() -> str:
     return KEY_SCHEMES_LIST
 
 
+def schemes_filter_key(
+    q: Optional[str] = None,
+    persona: Optional[str] = None,
+    income: Optional[float] = None,
+    state: Optional[str] = None,
+    age: Optional[int] = None,
+    category: Optional[str] = None,
+    skip: int = 0,
+    limit: Optional[int] = None,
+) -> str:
+    parts = [
+        f"q={q or ''}",
+        f"p={persona or ''}",
+        f"i={income if income is not None else ''}",
+        f"s={state or ''}",
+        f"a={age if age is not None else ''}",
+        f"c={category or ''}",
+        f"sk={skip}",
+        f"lm={limit or ''}",
+    ]
+    return f"{KEY_SCHEMES_LIST}:filter:{'&'.join(parts)}"
+
+
 def scheme_detail_key(scheme_id: uuid.UUID | str) -> str:
     return f"{PREFIX_SCHEMES}{scheme_id}"
 

@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
+from typing import Optional
 
 from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -115,7 +116,19 @@ class EligibilityAssessment(Base):
 
     citizen: Mapped["CitizenMaster"] = relationship(back_populates="assessments")  # type: ignore[name-defined]
     scheme: Mapped["SchemeMaster"] = relationship(back_populates="assessments")  # type: ignore[name-defined]
-    rule_version: Mapped["SchemeRuleVersion | None"] = relationship(foreign_keys=[rule_version_id])
+    rule_version: Mapped[Optional["SchemeRuleVersion"]] = relationship(  # type: ignore[name-defined]
+        "SchemeRuleVersion",
+        foreign_keys=[rule_version_id],
+        lazy="selectin",
+    )
+
+    @property
+    def missing_critical_facts(self) -> list[str]:
+        if self.missing_facts:
+            return list(self.missing_facts)
+        if self.evaluation_details and isinstance(self.evaluation_details, dict):
+            return self.evaluation_details.get("missing_critical_facts", [])
+        return []
 
     def __repr__(self) -> str:
         status = self.eligibility_status or ("ELIGIBLE" if self.eligibility_result else "INELIGIBLE")

@@ -19,6 +19,7 @@ from app.services.cache_service import (
     scheme_detail_key,
     scheme_rules_key,
     schemes_all_key,
+    schemes_filter_key,
 )
 
 # Backward-compatibility alias
@@ -40,4 +41,5 @@ __all__ = [
     "scheme_detail_key",
     "scheme_rules_key",
     "schemes_all_key",
+    "schemes_filter_key",
 ]

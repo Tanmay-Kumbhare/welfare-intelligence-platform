@@ -30,7 +30,7 @@ class SchemeRepository:
         )
 
     async def get_all_active(self, as_of: date | None = None) -> Sequence[SchemeMaster]:
-        """Fetch all active schemes with rules and documents eagerly loaded.
+        """Fetch all active schemes with rules, documents, and active rule version eagerly loaded.
 
         Only schemes that are ACTIVE, have started (start_date is null or <= as_of),
         and have not expired (end_date is null or >= as_of) are returned.
@@ -49,7 +49,7 @@ class SchemeRepository:
         return result.scalars().all()
 
     async def get_by_id(self, scheme_id: uuid.UUID) -> SchemeMaster | None:
-        """Fetch a specific scheme with rules and documents eagerly loaded."""
+        """Fetch a specific scheme with rules, documents, and active rule version eagerly loaded."""
         result = await self.db.execute(
             select(SchemeMaster)
             .where(SchemeMaster.scheme_id == scheme_id)
@@ -66,7 +66,7 @@ class SchemeRepository:
     async def get_all_active_for_evaluation(
         self, as_of: date | None = None
     ) -> Sequence[SchemeMaster]:
-        """Fetch only the rule graph required by the eligibility engine.
+        """Fetch only the rule graph and active rule version required by the eligibility engine.
 
         Documents are presentation/application requirements and are not read
         while evaluating a citizen.  Joining the small current rule graph

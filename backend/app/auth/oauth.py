@@ -14,6 +14,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import secrets
 import time
 from typing import Any
@@ -23,7 +24,9 @@ import httpx
 
 from app.config import get_settings
 
+logger = logging.getLogger(__name__)
 STATE_TTL_SECONDS = 900  # 15 minutes
+_PKCE_VERIFIER_STORE: dict[str, tuple[str, float]] = {}
 
 
 class OAuthConfigurationError(Exception):
@@ -128,6 +131,26 @@ def verify_oauth_state(state: str, expected_provider: str) -> dict[str, Any]:
     return data
 
 
+def store_pkce_verifier(state: str, code_verifier: str) -> None:
+    """Cache PKCE code_verifier keyed by signed state for cross-host dev fallback."""
+    now = time.time()
+    expired = [k for k, (_, exp) in _PKCE_VERIFIER_STORE.items() if exp <= now]
+    for k in expired:
+        _PKCE_VERIFIER_STORE.pop(k, None)
+    _PKCE_VERIFIER_STORE[state] = (code_verifier, now + STATE_TTL_SECONDS)
+
+
+def pop_pkce_verifier(state: str) -> str | None:
+    """Retrieve and consume a stored PKCE code_verifier if unexpired."""
+    entry = _PKCE_VERIFIER_STORE.pop(state, None)
+    if entry is None:
+        return None
+    verifier, expires_at = entry
+    if time.time() > expires_at:
+        return None
+    return verifier
+
+
 # ---------------------------------------------------------------------------
 # Google OAuth 2.0 / OpenID Connect
 # ---------------------------------------------------------------------------
@@ -164,6 +187,17 @@ def get_google_auth_url(state: str, code_challenge: str | None = None) -> str:
     return f"{GOOGLE_AUTH_ENDPOINT}?{urlencode(params)}"
 
 
+def _extract_oauth_error(response: httpx.Response, fallback: str) -> str:
+    try:
+        payload = response.json()
+        err_desc = payload.get("error_description") or payload.get("error")
+        if isinstance(err_desc, str) and err_desc:
+            return f"{fallback}: {err_desc}"
+    except Exception:
+        pass
+    return fallback
+
+
 async def exchange_google_code(code: str, code_verifier: str | None = None) -> dict[str, Any]:
     """Exchange authorization code with Google token endpoint."""
     settings = get_settings()
@@ -183,7 +217,9 @@ async def exchange_google_code(code: str, code_verifier: str | None = None) -> d
     async with httpx.AsyncClient(timeout=10.0) as client:
         response = await client.post(GOOGLE_TOKEN_ENDPOINT, data=data)
         if response.status_code != 200:
-            raise OAuthVerificationError("Failed to exchange authorization code with Google")
+            msg = _extract_oauth_error(response, "Failed to exchange authorization code with Google")
+            logger.warning("Google token exchange failed (HTTP %s): %s", response.status_code, msg)
+            raise OAuthVerificationError(msg)
         return response.json()
 
 
@@ -193,7 +229,9 @@ async def get_google_user_info(access_token: str) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=10.0) as client:
         response = await client.get(GOOGLE_USERINFO_ENDPOINT, headers=headers)
         if response.status_code != 200:
-            raise OAuthVerificationError("Failed to fetch verified user profile from Google")
+            msg = _extract_oauth_error(response, "Failed to fetch verified user profile from Google")
+            logger.warning("Google userinfo failed (HTTP %s): %s", response.status_code, msg)
+            raise OAuthVerificationError(msg)
         return response.json()
 
 

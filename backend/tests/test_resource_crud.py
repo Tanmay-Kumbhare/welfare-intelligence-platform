@@ -426,12 +426,15 @@ def test_resource_crud_over_http(client, admin_token: str):
         assert r.status_code == 200
         assert r.json()["resource_name"] == "Catalogue"
 
-        # List (scoped).
+        # List (scoped). Chunk 3: resources use the shared paged envelope.
         r = client.get(
             f"/api/v1/admin/resources?source_id={source_id}", headers=headers
         )
         assert r.status_code == 200
-        assert [x["resource_id"] for x in r.json()] == [resource_id]
+        body = r.json()
+        assert set(body) == {"items", "total", "page", "page_size", "total_pages"}
+        assert [x["resource_id"] for x in body["items"]] == [resource_id]
+        assert body["total"] == 1
 
         # Duplicate normalized URL -> 409.
         r = client.post(
@@ -478,26 +481,91 @@ def test_resource_crud_over_http(client, admin_token: str):
         )
         assert r.status_code == 404
     finally:
-        client.delete(f"/api/v1/admin/sources/{source_id}", headers=headers)
+        from app.models.admin_audit import AdminAuditLog
+
+        async def cleanup_http_source():
+            async with _TestSession() as s:
+                sid = uuid.UUID(source_id)
+                await s.execute(
+                    delete(AdminAuditLog).where(AdminAuditLog.entity_id == sid)
+                )
+                await s.execute(
+                    delete(SchemeSourceResource).where(
+                        SchemeSourceResource.source_id == sid
+                    )
+                )
+                await s.execute(
+                    delete(SchemeSource).where(SchemeSource.source_id == sid)
+                )
+                await s.commit()
+
+        _run(cleanup_http_source())
 
 
 def test_existing_source_crud_unchanged(client, admin_token: str):
-    """The pre-existing source CRUD contract behaves exactly as before."""
+    """The pre-existing source CRUD contract behaves exactly as before.
+
+    Chunk 2 note: the list endpoint now returns a server-paged envelope
+    (items + total/page metadata) instead of a bare array — the records
+    themselves keep the same keys the frontend consumes.
+    """
+    from app.models.admin_audit import AdminAuditLog
+
     headers = {"Authorization": f"Bearer {admin_token}"}
-    r = client.get("/api/v1/admin/sources", headers=headers)
-    assert r.status_code == 200
-    rows = r.json()
-    assert isinstance(rows, list) and len(rows) >= 4
-    expected_keys = {
-        "source_id",
-        "source_name",
-        "source_type",
-        "base_url",
-        "authority_name",
-        "status",
-        "created_at",
-        "document_count",
-        "last_run_status",
-        "last_run_at",
-    }
-    assert expected_keys.issubset(rows[0].keys())
+    marker = uuid.uuid4().hex[:8]
+    created_ids: list[str] = []
+
+    try:
+        for idx in range(2):
+            cr = client.post(
+                "/api/v1/admin/sources",
+                headers=headers,
+                json={
+                    "source_name": f"Contract Check Source {idx} {marker}",
+                    "source_type": "GOVERNMENT_WEBSITE",
+                    "base_url": f"https://contract-{idx}-{marker}.example.gov.in/",
+                    "authority_name": "Government of India",
+                    "status": "ACTIVE",
+                },
+            )
+            assert cr.status_code == 200, cr.text
+            created_ids.append(cr.json()["source_id"])
+
+        r = client.get(
+            "/api/v1/admin/sources",
+            headers=headers,
+            params={"search": marker, "page_size": 100},
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert set(body) == {"items", "total", "page", "page_size", "total_pages"}
+        rows = body["items"]
+        assert isinstance(rows, list) and len(rows) == 2
+        assert body["total"] == 2
+        expected_keys = {
+            "source_id",
+            "source_name",
+            "source_type",
+            "base_url",
+            "authority_name",
+            "status",
+            "created_at",
+            "document_count",
+            "last_run_status",
+            "last_run_at",
+        }
+        assert expected_keys.issubset(rows[0].keys())
+    finally:
+        if created_ids:
+            async def cleanup_sources():
+                async with _TestSession() as s:
+                    uuids = [uuid.UUID(sid) for sid in created_ids]
+                    await s.execute(
+                        delete(AdminAuditLog).where(AdminAuditLog.entity_id.in_(uuids))
+                    )
+                    await s.execute(
+                        delete(SchemeSource).where(SchemeSource.source_id.in_(uuids))
+                    )
+                    await s.commit()
+
+            _run(cleanup_sources())

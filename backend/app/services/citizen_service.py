@@ -5,7 +5,7 @@ Citizen service — orchestrates citizen domain operations and education records
 from __future__ import annotations
 
 import uuid
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence  # noqa: F401  (Any used in _sync_and_invalidate annotation)
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -164,12 +164,32 @@ class CitizenService:
         return response
 
     async def update_citizen(
-        self, citizen_id: uuid.UUID, data: CitizenUpdate
+        self,
+        citizen_id: uuid.UUID,
+        data: CitizenUpdate,
+        skip_fact_sync: bool = False,
+        sync_if_changed_only: bool = False,
     ) -> Optional[CitizenResponse]:
+        """Update the citizen row addressed by ``citizen_id``.
+
+        ``data`` may be a partial update (fields the client did not send are
+        preserved, never defaulted). ``skip_fact_sync`` lets the wizard save
+        an intermediate step without paying the full fact resync (~80 remote
+        queries); the final submit always runs it. ``sync_if_changed_only``
+        additionally skips the resync when the save touched no fact-sync
+        field (a wizard revisits the same step without new data).
+        """
         citizen = await self.repo.update(citizen_id, data)
         if not citizen:
             return None
-        await self._sync_and_invalidate(citizen_id)
+        fact_changed = getattr(citizen, "_fact_fields_changed", False)
+        bump_facts = skip_fact_sync or (sync_if_changed_only and not fact_changed)
+        if bump_facts:
+            # Profile row updated; the cached JSON snapshot must go stale,
+            # but the (expensive) fact resync is intentionally not run here.
+            await invalidate_citizen(citizen_id)
+        else:
+            await self._sync_and_invalidate(citizen_id)
         fresh = await self.repo.get_by_id(citizen_id)
         return _to_response(fresh or citizen)
 
@@ -192,10 +212,18 @@ class CitizenService:
         return EducationRecordResponse.model_validate(record)
 
     async def add_education_record(
-        self, citizen_id: uuid.UUID, data: EducationRecordCreate
+        self,
+        citizen_id: uuid.UUID,
+        data: EducationRecordCreate,
+        skip_fact_sync: bool = False,
     ) -> EducationRecordResponse:
         record = await self.education_repo.create(citizen_id, data)
-        await self._sync_and_invalidate(citizen_id)
+        if skip_fact_sync:
+            # Intermediate wizard save: the stored record is authoritative;
+            # the eligibility fact layer is resynced at profile submit.
+            await invalidate_citizen(citizen_id)
+        else:
+            await self._sync_and_invalidate(citizen_id)
         return EducationRecordResponse.model_validate(record)
 
     async def update_education_record(
@@ -203,19 +231,26 @@ class CitizenService:
         record_id: uuid.UUID,
         citizen_id: uuid.UUID,
         data: EducationRecordUpdate,
+        skip_fact_sync: bool = False,
     ) -> Optional[EducationRecordResponse]:
         record = await self.education_repo.update(record_id, citizen_id, data)
         if not record:
             return None
-        await self._sync_and_invalidate(citizen_id)
+        if skip_fact_sync:
+            await invalidate_citizen(citizen_id)
+        else:
+            await self._sync_and_invalidate(citizen_id)
         return EducationRecordResponse.model_validate(record)
 
     async def delete_education_record(
-        self, record_id: uuid.UUID, citizen_id: uuid.UUID
+        self, record_id: uuid.UUID, citizen_id: uuid.UUID, skip_fact_sync: bool = False
     ) -> bool:
         success = await self.education_repo.delete(record_id, citizen_id)
         if success:
-            await self._sync_and_invalidate(citizen_id)
+            if skip_fact_sync:
+                await invalidate_citizen(citizen_id)
+            else:
+                await self._sync_and_invalidate(citizen_id)
         return success
 
     async def _sync_and_invalidate(self, citizen_id: uuid.UUID) -> dict[str, Any]:

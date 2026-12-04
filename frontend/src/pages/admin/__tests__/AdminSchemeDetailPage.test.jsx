@@ -46,6 +46,8 @@ vi.mock("../../../services/api", () => ({
     documentSentences: vi.fn(),
     linkRuleProvenance: vi.fn(),
     verifyRuleProvenance: vi.fn(),
+    listSchemeRuleVersions: vi.fn(),
+    getSchemeRuleVersion: vi.fn(),
   },
 }));
 
@@ -85,6 +87,9 @@ beforeEach(() => {
   adminService.listSchemeSourceDocuments.mockResolvedValue({
     data: [sourceDocument()],
   });
+  adminService.listSchemeRuleVersions.mockResolvedValue({
+    data: [],
+  });
 });
 
 describe("loading and tabs", () => {
@@ -106,6 +111,47 @@ describe("loading and tabs", () => {
     expect(
       screen.getByText(/Unable to load scheme/i)
     ).toBeInTheDocument();
+  });
+
+  it("renders Active Rules badge when scheme has an active rule version", async () => {
+    adminService.listSchemeRuleVersions.mockResolvedValue({
+      data: [
+        {
+          version_id: "ver-2",
+          version_number: 2,
+          status: "ACTIVE",
+          change_summary: "Updated rules",
+        },
+      ],
+    });
+    renderPage();
+    await screen.findByRole("heading", { name: /Test Scholarship/ });
+    expect(await screen.findByText("Active Rules: v2")).toBeInTheDocument();
+  });
+
+  it("renders Rule versions tab and switches to it", async () => {
+    const user = userEvent.setup();
+    adminService.listSchemeRuleVersions.mockResolvedValue({
+      data: [
+        {
+          version_id: "ver-1",
+          version_number: 1,
+          status: "ACTIVE",
+          change_summary: "Initial rules",
+          criterion_count: 2,
+          published_at: "2026-10-01T10:00:00Z",
+          tree_hash: "1234567890abcdef",
+        },
+      ],
+    });
+    renderPage();
+    await screen.findByRole("heading", { name: /Test Scholarship/ });
+
+    const versionsTab = screen.getByRole("button", { name: "Rule versions" });
+    await user.click(versionsTab);
+
+    expect(await screen.findByText("Rule Version History")).toBeInTheDocument();
+    expect(screen.getByText("Initial rules")).toBeInTheDocument();
   });
 });
 

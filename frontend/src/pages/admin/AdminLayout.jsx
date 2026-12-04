@@ -6,9 +6,13 @@ import {
   Landmark,
   FileText,
   FlaskConical,
+  Database,
+  History,
   LogOut,
   ExternalLink,
   ShieldCheck,
+  ClipboardList,
+  Sparkles,
 } from "lucide-react";
 import AdminGate from "../../components/auth/AdminGate";
 import { getUser, clearAuth } from "../../services/auth";
@@ -20,6 +24,10 @@ const ADMIN_LINKS = [
   { to: "/admin/schemes", label: "Schemes", icon: Landmark },
   { to: "/admin/submissions", label: "Submissions", icon: FileText },
   { to: "/admin/sources", label: "Sources", icon: FlaskConical },
+  { to: "/admin/resources", label: "Resources", icon: Database },
+  { to: "/admin/ingestion-runs", label: "Ingestion", icon: History },
+  { to: "/admin/rule-candidates", label: "Rule Candidates", icon: Sparkles },
+  { to: "/admin/audit", label: "Audit Logs", icon: ClipboardList },
 ];
 
 function adminNavClasses({ isActive }) {

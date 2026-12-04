@@ -12,27 +12,36 @@ const COUNT_LABELS = {
   assessments: "Eligibility assessments",
 };
 
+function StatCard({ value, label, emphasis }) {
+  return (
+    <Card>
+      <div className="text-center py-2">
+        <p className="text-[26px] font-display font-semibold text-ink leading-none mb-1">
+          {value ?? "—"}
+        </p>
+        <p className={`text-xs ${emphasis ? "text-accent-ink" : "text-ink-soft"}`}>
+          {label}
+        </p>
+      </div>
+    </Card>
+  );
+}
+
 export default function AdminOverviewPage() {
   const [stats, setStats] = useState(null);
-  const [schemes, setSchemes] = useState(null);
   const [error, setError] = useState("");
-  const [schemesError, setSchemesError] = useState("");
 
   const load = useCallback(() => {
     setError("");
-    setSchemesError("");
     adminService
       .stats()
       .then((response) => setStats(response.data))
       .catch((requestError) =>
-        setError(requestError?.response?.data?.detail || "Could not load platform statistics.")
+        setError(
+          requestError?.response?.data?.detail ||
+            "Could not load platform statistics."
+        )
       );
-    // The search/filter-free admin scheme list is the supported way to split
-    // ACTIVE vs INACTIVE — /admin/stats only returns the total.
-    adminService
-      .listSchemes()
-      .then((response) => setSchemes(response.data))
-      .catch(() => setSchemesError("Scheme breakdown could not be loaded."));
   }, []);
 
   useEffect(() => {
@@ -41,27 +50,20 @@ export default function AdminOverviewPage() {
 
   if (error) {
     return (
-      <ErrorState
-        title="Unable to load overview"
-        message={error}
-        onRetry={load}
-      />
+      <ErrorState title="Unable to load overview" message={error} onRetry={load} />
     );
   }
   if (!stats) {
     return <LoadingState label="Loading platform statistics..." />;
   }
 
-  // Client-side split from the returned records — no invented data; when the
-  // list itself failed we simply omit the breakdown instead of guessing.
-  const activeSchemes =
-    schemes?.filter((scheme) => scheme.status === "ACTIVE").length ?? null;
-  const inactiveSchemes =
-    schemes?.filter((scheme) => scheme.status !== "ACTIVE").length ?? null;
-  const schemesWithoutRules =
-    schemes?.filter(
-      (scheme) => scheme.status === "ACTIVE" && (scheme.rule_count ?? 0) === 0
-    ) ?? null;
+  // Every number below comes from /admin/stats, which computes it in SQL from
+  // stored columns. Nothing is derived from a partial fetch, and the scheme
+  // breakdown has no state/category dimension because the model has none.
+  const schemes = stats.schemes || {};
+  const hasSchemes = (schemes.total ?? 0) > 0;
+  const registrations = stats.recent_registrations || [];
+  const activity = stats.recent_activity || [];
 
   return (
     <div>
@@ -75,52 +77,32 @@ export default function AdminOverviewPage() {
 
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-4">
         {Object.entries(COUNT_LABELS).map(([key, label]) => (
-          <Card key={key}>
-            <div className="text-center py-2">
-              <p className="text-[32px] font-display font-semibold text-ink leading-none mb-1">
-                {stats.counts?.[key] ?? 0}
-              </p>
-              <p className="text-xs text-ink-soft">{label}</p>
-            </div>
-          </Card>
+          <StatCard key={key} value={stats.counts?.[key] ?? 0} label={label} />
         ))}
       </div>
 
       <section aria-label="Scheme breakdown" className="mb-8">
-        <h2 className="text-xl mb-3">Schemes by state</h2>
-        {schemesError && !schemes ? (
+        <h2 className="text-xl mb-3">Scheme catalogue</h2>
+        {!hasSchemes ? (
           <Card>
-            <p className="text-sm text-excl-ink py-2">{schemesError}</p>
+            <p className="text-sm text-ink-soft py-2">
+              No schemes in the catalogue yet.{" "}
+              <Button to="/admin/schemes" variant="ghost" size="sm">
+                Add the first scheme →
+              </Button>
+            </p>
           </Card>
         ) : (
-          <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-            <Card>
-              <div className="text-center py-2">
-                <p className="text-[26px] font-display font-semibold text-ink leading-none mb-1">
-                  {schemes ? (activeSchemes ?? 0) : "—"}
-                </p>
-                <p className="text-xs text-ink-soft">Active schemes</p>
-              </div>
-            </Card>
-            <Card>
-              <div className="text-center py-2">
-                <p className="text-[26px] font-display font-semibold text-ink leading-none mb-1">
-                  {schemes ? (inactiveSchemes ?? 0) : "—"}
-                </p>
-                <p className="text-xs text-ink-soft">Inactive / archived</p>
-              </div>
-            </Card>
-            <Card>
-              <div className="text-center py-2">
-                <p className="text-[26px] font-display font-semibold text-ink leading-none mb-1">
-                  {schemes ? schemesWithoutRules.length : "—"}
-                </p>
-                <p className="text-xs text-ink-soft">
-                  Active schemes without rules{" "}
-                  <span className="text-accent-ink">(need attention)</span>
-                </p>
-              </div>
-            </Card>
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+            <StatCard value={schemes.active ?? 0} label="Active" />
+            <StatCard value={schemes.inactive ?? 0} label="Inactive / archived" />
+            <StatCard value={schemes.verified ?? 0} label="Verified against sources" />
+            <StatCard value={schemes.unverified ?? 0} label="Unverified" />
+            <StatCard
+              value={schemes.active_without_rules ?? 0}
+              label="Active without rules — need attention"
+              emphasis={(schemes.active_without_rules ?? 0) > 0}
+            />
           </div>
         )}
         <p className="mt-3">
@@ -130,25 +112,68 @@ export default function AdminOverviewPage() {
         </p>
       </section>
 
-      <section>
-        <h2 className="text-xl mb-3">Recent registrations</h2>
-        <Card>
-          {stats.recent_registrations?.length > 0 ? (
-            <ul className="divide-y divide-line">
-              {stats.recent_registrations.map((entry, index) => (
-                <li key={index} className="flex justify-between gap-4 py-2.5 text-sm">
-                  <span className="text-ink truncate">{entry.email}</span>
-                  <span className="text-xs text-ink-soft shrink-0">
-                    {new Date(entry.created_at).toLocaleString()}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-sm text-ink-soft py-2">No registrations yet.</p>
-          )}
-        </Card>
-      </section>
+      <div className="grid md:grid-cols-2 gap-6">
+        <section aria-label="Recent registrations">
+          <h2 className="text-xl mb-3">Recent registrations</h2>
+          <Card>
+            {registrations.length > 0 ? (
+              <ul className="divide-y divide-line">
+                {registrations.map((entry, index) => (
+                  <li
+                    key={entry.email || index}
+                    className="flex justify-between gap-4 py-2.5 text-sm"
+                  >
+                    <span className="text-ink truncate">{entry.email}</span>
+                    <span className="text-xs text-ink-soft shrink-0">
+                      {new Date(entry.created_at).toLocaleString()}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-ink-soft py-2">No registrations yet.</p>
+            )}
+          </Card>
+        </section>
+
+        <section aria-label="Recent admin activity">
+          <h2 className="text-xl mb-3">Recent admin activity</h2>
+          <Card>
+            {activity.length > 0 ? (
+              <ul className="divide-y divide-line">
+                {activity.map((entry, index) => (
+                  <li key={index} className="py-2.5 text-sm">
+                    <div className="flex justify-between gap-3">
+                      <span className="text-ink truncate">
+                        {entry.action} · {entry.entity_type}
+                      </span>
+                      <span
+                        className={`text-xs shrink-0 ${
+                          entry.outcome === "DENIED" ? "text-excl-ink" : "text-ink-soft"
+                        }`}
+                      >
+                        {entry.outcome}
+                      </span>
+                    </div>
+                    <p className="text-xs text-ink-soft mt-0.5">
+                      {entry.actor_email} · {new Date(entry.created_at).toLocaleString()}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-ink-soft py-2">
+                No admin activity recorded yet.
+              </p>
+            )}
+          </Card>
+          <p className="mt-3">
+            <Button to="/admin/audit" variant="ghost" size="sm">
+              View full audit log →
+            </Button>
+          </p>
+        </section>
+      </div>
     </div>
   );
 }

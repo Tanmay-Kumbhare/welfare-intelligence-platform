@@ -21,10 +21,12 @@ import RuleManager from "../../components/admin/RuleManager";
 import DocumentManager from "../../components/admin/DocumentManager";
 import SourceLinkPanel from "../../components/admin/SourceLinkPanel";
 import VerificationPanel from "../../components/admin/VerificationPanel";
+import RuleVersionsPanel from "../../components/admin/RuleVersionsPanel";
 
 const TABS = [
   { key: "overview", label: "Overview" },
   { key: "rules", label: "Eligibility rules" },
+  { key: "versions", label: "Rule versions" },
   { key: "documents", label: "Required documents" },
   { key: "sources", label: "Sources / provenance" },
   { key: "verification", label: "Verification" },
@@ -275,6 +277,7 @@ export default function AdminSchemeDetailPage() {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [tab, setTab] = useState("overview");
+  const [activeRuleVersion, setActiveRuleVersion] = useState(null);
 
   const load = useCallback(() => {
     adminService
@@ -288,9 +291,22 @@ export default function AdminSchemeDetailPage() {
       );
   }, [id]);
 
+  const loadVersions = useCallback(() => {
+    adminService
+      .listSchemeRuleVersions(id)
+      .then((res) => {
+        const activeVer = (res.data || []).find((v) => v.status === "ACTIVE");
+        setActiveRuleVersion(activeVer || null);
+      })
+      .catch(() => {
+        setActiveRuleVersion(null);
+      });
+  }, [id]);
+
   useEffect(() => {
     load();
-  }, [load]);
+    loadVersions();
+  }, [load, loadVersions]);
 
   const runLifecycle = async () => {
     setBusy(true);
@@ -341,6 +357,9 @@ export default function AdminSchemeDetailPage() {
           <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-[26px]">{scheme.scheme_name}</h1>
             <Badge variant={active ? "ok" : "excl"}>{scheme.status}</Badge>
+            {activeRuleVersion && (
+              <Badge variant="neutral">Active Rules: v{activeRuleVersion.version_number}</Badge>
+            )}
             {verifying && <Badge variant="neutral">Verified {verifying}</Badge>}
           </div>
           <p className="text-xs text-ink-soft mt-1">
@@ -487,6 +506,15 @@ export default function AdminSchemeDetailPage() {
       )}
 
       {tab === "rules" && <RuleManager scheme={scheme} onSchemeChanged={load} />}
+      {tab === "versions" && (
+        <RuleVersionsPanel
+          schemeId={id}
+          onVersionsChanged={(vList) => {
+            const activeVer = (vList || []).find((v) => v.status === "ACTIVE");
+            setActiveRuleVersion(activeVer || null);
+          }}
+        />
+      )}
       {tab === "documents" && <DocumentManager schemeId={id} />}
       {tab === "sources" && <SourceLinkPanel schemeId={id} />}
       {tab === "verification" && <VerificationPanel scheme={scheme} onVerified={load} />}

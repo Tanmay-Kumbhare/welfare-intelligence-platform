@@ -53,6 +53,22 @@ from app.models.scheme_source import (
 # Auth models (added after the existing domain models)
 from app.models.auth import UserAccount, UserRole, UserSession
 
+# Admin governance: append-only admin audit trail
+from app.models.admin_audit import AdminAuditLog
+
+# Phase 3C: candidate rules and extraction
+from app.models.scheme_rule_candidate import (
+    CANDIDATE_STATUSES,
+    EXTRACTION_METHODS,
+    SchemeRuleCandidate,
+)
+
+# Phase 3D: immutable published scheme rule versions
+from app.models.scheme_rule_version import (
+    RULE_VERSION_STATUSES,
+    SchemeRuleVersion,
+)
+
 __all__ = [
     "CitizenMaster",
     "DemographicProfile",
@@ -108,4 +124,14 @@ __all__ = [
     "UserAccount",
     "UserRole",
     "UserSession",
+    # Admin governance
+    "AdminAuditLog",
+    # Phase 3C: candidate rules
+    "SchemeRuleCandidate",
+    "CANDIDATE_STATUSES",
+    "EXTRACTION_METHODS",
+    # Phase 3D: scheme rule versions
+    "SchemeRuleVersion",
+    "RULE_VERSION_STATUSES",
 ]
+

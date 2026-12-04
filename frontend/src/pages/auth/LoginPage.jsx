@@ -107,9 +107,11 @@ export default function LoginPage() {
 
     try {
       sessionStorage.setItem("oauth_provider", "GOOGLE");
-      sessionStorage.setItem("oauth_redirect_path", returnTo);
+      sessionStorage.setItem("oauth_redirect_path", adminMode ? "/admin" : returnTo);
+      sessionStorage.setItem("oauth_admin_mode", String(adminMode));
 
-      const response = await authService.getGoogleAuthUrl(returnTo);
+      const redirectPath = adminMode ? "/admin" : returnTo;
+      const response = await authService.getGoogleAuthUrl(redirectPath);
       const { url, state, code_verifier } = response.data;
 
       sessionStorage.setItem("oauth_state", state);
@@ -138,6 +140,7 @@ export default function LoginPage() {
     try {
       sessionStorage.setItem("oauth_provider", "DIGILOCKER");
       sessionStorage.setItem("oauth_redirect_path", returnTo);
+      sessionStorage.setItem("oauth_admin_mode", String(adminMode));
 
       const response = await authService.getDigiLockerAuthUrl(returnTo);
       const { url, state, code_verifier } = response.data;

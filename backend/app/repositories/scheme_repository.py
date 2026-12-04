@@ -43,6 +43,7 @@ class SchemeRepository:
                     SchemeMaster.rule_groups.property.mapper.class_.rules
                 ),
                 selectinload(SchemeMaster.documents),
+                selectinload(SchemeMaster.active_rule_version),
             )
         )
         return result.scalars().all()
@@ -57,6 +58,7 @@ class SchemeRepository:
                     SchemeMaster.rule_groups.property.mapper.class_.rules
                 ),
                 selectinload(SchemeMaster.documents),
+                selectinload(SchemeMaster.active_rule_version),
             )
         )
         return result.scalar_one_or_none()
@@ -81,6 +83,7 @@ class SchemeRepository:
                     SchemeMaster.rule_groups.property.mapper.class_.rules
                 ),
                 selectinload(SchemeMaster.documents),
+                selectinload(SchemeMaster.active_rule_version),
             )
         )
         return result.unique().scalars().all()

@@ -17,6 +17,15 @@ _BACKEND_DIR = Path(__file__).resolve().parent.parent
 _ENV_FILE = _BACKEND_DIR / ".env"
 
 
+def _normalize_asyncpg_url(url: str) -> str:
+    """Ensure asyncpg driver scheme is present for async SQLAlchemy engines."""
+    if url.startswith("postgresql://"):
+        return url.replace("postgresql://", "postgresql+asyncpg://", 1)
+    if url.startswith("postgres://"):
+        return url.replace("postgres://", "postgresql+asyncpg://", 1)
+    return url
+
+
 class Settings(BaseSettings):
     """
     Central settings class.  Values are loaded from environment variables
@@ -39,16 +48,21 @@ class Settings(BaseSettings):
     # Accepts both direct (port 5432) and pooler (port 6543) connection strings.
     # Changing connection mode requires only a DATABASE_URL change in .env.
     DATABASE_URL: str
+    TEST_DATABASE_URL: str | None = None
 
     @field_validator("DATABASE_URL", mode="after")
     @classmethod
     def assemble_db_url(cls, v: str) -> str:
         """Ensure asyncpg driver scheme is present for async SQLAlchemy engine."""
-        if v.startswith("postgresql://"):
-            return v.replace("postgresql://", "postgresql+asyncpg://", 1)
-        if v.startswith("postgres://"):
-            return v.replace("postgres://", "postgresql+asyncpg://", 1)
-        return v
+        return _normalize_asyncpg_url(v)
+
+    @field_validator("TEST_DATABASE_URL", mode="after")
+    @classmethod
+    def assemble_test_db_url(cls, v: str | None) -> str | None:
+        """Normalize optional isolated test database URL."""
+        if v is None or not v.strip():
+            return None
+        return _normalize_asyncpg_url(v.strip())
 
     # ------------------------------------------------------------------
     # Application
@@ -57,6 +71,7 @@ class Settings(BaseSettings):
     APP_HOST: str = "0.0.0.0"
     APP_PORT: int = 8000
     LOG_LEVEL: str = "INFO"
+    TESTING: bool = False
 
     # ------------------------------------------------------------------
     # CORS
@@ -76,6 +91,7 @@ class Settings(BaseSettings):
     CACHE_ENABLED: bool = True
     CACHE_TTL_SECONDS: int = 300
     REDIS_URL: str = "redis://localhost:6379/0"
+    TEST_REDIS_URL: str = "redis://localhost:6379/15"
     REDIS_CACHE_ENABLED: bool = True
 
     # ------------------------------------------------------------------
@@ -104,6 +120,10 @@ class Settings(BaseSettings):
     @property
     def is_development(self) -> bool:
         return self.APP_ENV.lower() == "development"
+
+    @property
+    def is_testing(self) -> bool:
+        return self.TESTING or self.APP_ENV.lower() == "test"
 
 
 @lru_cache(maxsize=1)

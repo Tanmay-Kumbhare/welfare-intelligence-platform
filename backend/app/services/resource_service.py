@@ -248,4 +248,8 @@ class ResourceService:
                 setattr(resource, field, value)
 
         await self.db.flush()
+        # updated_at uses a server-side onupdate, which SQLAlchemy expires
+        # after the UPDATE. Refresh inside the async session so callers can
+        # serialize the row without triggering a lazy load outside a greenlet.
+        await self.db.refresh(resource)
         return resource

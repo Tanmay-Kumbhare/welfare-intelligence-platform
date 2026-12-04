@@ -27,7 +27,17 @@ const AdminUsersPage = lazy(() => import("./pages/admin/AdminUsersPage"));
 const AdminSchemesPage = lazy(() => import("./pages/admin/AdminSchemesPage"));
 const AdminSubmissionsPage = lazy(() => import("./pages/admin/AdminSubmissionsPage"));
 const AdminSourcesPage = lazy(() => import("./pages/admin/AdminSourcesPage"));
+const AdminSourceDetailPage = lazy(() => import("./pages/admin/AdminSourceDetailPage"));
+const AdminResourcesPage = lazy(() => import("./pages/admin/AdminResourcesPage"));
+const AdminResourceDetailPage = lazy(() => import("./pages/admin/AdminResourceDetailPage"));
+const AdminIngestionRunsPage = lazy(() => import("./pages/admin/AdminIngestionRunsPage"));
+const AdminIngestionRunDetailPage = lazy(
+  () => import("./pages/admin/AdminIngestionRunDetailPage")
+);
+const AdminSnapshotPage = lazy(() => import("./pages/admin/AdminSnapshotPage"));
 const AdminSchemeDetailPage = lazy(() => import("./pages/admin/AdminSchemeDetailPage"));
+const AdminAuditPage = lazy(() => import("./pages/admin/AdminAuditPage"));
+const AdminRuleCandidatesPage = lazy(() => import("./pages/admin/AdminRuleCandidatesPage"));
 
 function RouteLoader() {
   return (
@@ -75,6 +85,14 @@ function App() {
             <Route path="schemes/:id" element={<AdminSchemeDetailPage />} />
             <Route path="submissions" element={<AdminSubmissionsPage />} />
             <Route path="sources" element={<AdminSourcesPage />} />
+            <Route path="sources/:id" element={<AdminSourceDetailPage />} />
+            <Route path="resources" element={<AdminResourcesPage />} />
+            <Route path="resources/:id" element={<AdminResourceDetailPage />} />
+            <Route path="ingestion-runs" element={<AdminIngestionRunsPage />} />
+            <Route path="ingestion-runs/:id" element={<AdminIngestionRunDetailPage />} />
+            <Route path="snapshots/:id" element={<AdminSnapshotPage />} />
+            <Route path="rule-candidates" element={<AdminRuleCandidatesPage />} />
+            <Route path="audit" element={<AdminAuditPage />} />
           </Route>
 
           <Route path="*" element={<NotFoundPage />} />

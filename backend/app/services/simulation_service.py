@@ -47,7 +47,11 @@ class SimulationEligibilityEngine(EligibilityEngine):
         self.facts_dict = facts_dict
 
     def _resolve_parameter(
-        self, citizen: CitizenMaster, parameter_name: str, facts_dict: dict[str, Any] | None = None
+        self,
+        citizen: CitizenMaster,
+        parameter_name: str,
+        facts_dict: Dict[str, Any] | None = None,
+        **kwargs: Any,
     ) -> Any:
         if parameter_name in self.overrides:
             val = self.overrides[parameter_name]
@@ -68,7 +72,7 @@ class SimulationEligibilityEngine(EligibilityEngine):
 
         # Fallback to standard engine parameter resolution
         effective_facts = facts_dict if facts_dict is not None else self.facts_dict
-        return super()._resolve_parameter(citizen, parameter_name, facts_dict=effective_facts)
+        return super()._resolve_parameter(citizen, parameter_name, facts_dict=effective_facts, **kwargs)
 
 
 class SimulationService:

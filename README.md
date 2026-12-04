@@ -88,7 +88,7 @@ python -m venv venv
 # source venv/bin/activate         # Mac / Linux
 
 # 2. Install dependencies
-pip install -r requirements.txt
+pip install -r requirements.txt 
 
 # 3. Create your environment file
 copy .env.example .env
@@ -101,6 +101,43 @@ alembic upgrade head
 $env:PYTHONPATH="."; python scripts/seed.py
 $env:PYTHONPATH="."; python scripts/seed_forms.py
 ```
+
+### Start the application each time
+
+After completing the one-time setup above, you do not need to reinstall
+dependencies, rerun migrations, or reseed the database on each startup. Start
+Docker Desktop, then open three PowerShell terminals:
+
+**Terminal 1 — start Redis** (from the project root):
+
+```powershell
+cd "D:\TY (5th Sem)\EDI\Project\welfare-intelligence-platform"
+docker compose up -d redis
+docker compose exec redis redis-cli ping
+```
+
+Continue when Redis prints `PONG`.
+
+**Terminal 2 — start the backend** (the activation command uses the existing
+backend virtual environment):
+
+```powershell
+cd "D:\TY (5th Sem)\EDI\Project\welfare-intelligence-platform\backend"
+.\venv\Scripts\Activate.ps1
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+**Terminal 3 — start the frontend:**
+
+```powershell
+cd "D:\TY (5th Sem)\EDI\Project\welfare-intelligence-platform\frontend"
+npm run dev
+```
+
+Open [http://localhost:5173](http://localhost:5173) to use the application.
+For administrator sign-in, open
+[http://localhost:5173/login?mode=admin](http://localhost:5173/login?mode=admin)
+and continue with the Google account that has the `ADMIN` role.
 
 ### Start the backend
 

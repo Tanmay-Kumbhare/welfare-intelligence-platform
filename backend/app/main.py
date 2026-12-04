@@ -34,12 +34,19 @@ async def lifespan(app: FastAPI):
 
     yield
 
-    # 2. Shutdown: cleanly close Redis connection pool
+    # 2. Shutdown: cleanly close Redis connection pool and dispose DB engine
     try:
         await cache_service.close()
         logger.info("Redis connection pool closed cleanly.")
     except Exception as exc:
         logger.warning("Error closing Redis connection pool: %s", exc)
+
+    try:
+        from app.database import engine
+
+        await engine.dispose()
+    except Exception as exc:
+        logger.warning("Error disposing database engine: %s", exc)
 
 
 app = FastAPI(

@@ -1,15 +1,13 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import AdminSchemesPage from "../AdminSchemesPage";
-import { adminService } from "../../../services/api";
-import {
-  schemeListItem,
-  httpError,
-} from "../../../test/adminFixtures";
+import { adminService, api } from "../../../services/api";
+import { schemeListItem, httpError } from "../../../test/adminFixtures";
 
 vi.mock("../../../services/api", () => ({
+  api: { get: vi.fn(), post: vi.fn(), patch: vi.fn() },
   adminService: {
     stats: vi.fn(),
     listSchemes: vi.fn(),
@@ -44,9 +42,36 @@ vi.mock("../../../services/api", () => ({
 }));
 
 const SCHEMES = [
-  schemeListItem({ scheme_id: "scheme-alpha", scheme_name: "Alpha Scheme", status: "ACTIVE", rule_count: 3 }),
-  schemeListItem({ scheme_id: "scheme-beta", scheme_name: "Beta Scheme", status: "INACTIVE", rule_count: 0 }),
+  schemeListItem({
+    scheme_id: "scheme-alpha",
+    scheme_name: "Alpha Scheme",
+    status: "ACTIVE",
+    rule_count: 3,
+    document_count: 2,
+    last_verified_at: "2026-09-01T00:00:00Z",
+  }),
+  schemeListItem({
+    scheme_id: "scheme-beta",
+    scheme_name: "Beta Scheme",
+    status: "INACTIVE",
+    rule_count: 0,
+    document_count: 0,
+    last_verified_at: null,
+  }),
 ];
+
+function envelope(items, overrides = {}) {
+  return {
+    data: {
+      items,
+      total: items.length,
+      page: 1,
+      page_size: 25,
+      total_pages: 1,
+      ...overrides,
+    },
+  };
+}
 
 function renderPage() {
   return render(
@@ -56,54 +81,101 @@ function renderPage() {
   );
 }
 
+function lastParams() {
+  const call = api.get.mock.calls[api.get.mock.calls.length - 1];
+  return call?.[1]?.params || {};
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
-  adminService.listSchemes.mockResolvedValue({ data: SCHEMES });
+  api.get.mockResolvedValue(envelope(SCHEMES));
 });
 
 describe("AdminSchemesPage — list rendering", () => {
-  it("shows loading then every scheme with its status and links", async () => {
+  it("renders the paged table with the useful columns", async () => {
     renderPage();
-    expect(screen.getByText(/Loading schemes/i)).toBeInTheDocument();
-    await waitFor(() => {
-      expect(screen.getByText("Alpha Scheme")).toBeInTheDocument();
-      expect(screen.getByText("Beta Scheme")).toBeInTheDocument();
-    });
-    // Status text also appears as a filter <option>; badges use the same word.
-    expect(screen.getAllByText("ACTIVE").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("INACTIVE").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Open detail").length).toBe(2);
+    await screen.findByText("Alpha Scheme");
+    expect(screen.getByText("Beta Scheme")).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: /Scheme/ })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: /Department/ })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: /Rules/ })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: /Docs/ })).toBeInTheDocument();
+    expect(screen.getByText("unverified")).toBeInTheDocument();
+    expect(screen.getByTestId("pagination-summary")).toHaveTextContent(
+      "Showing 1–2 of 2"
+    );
   });
 
-  it("filters by status and search without re-fetching", async () => {
+  it("sends search to the server after debounce and starts at page 1", async () => {
     const user = userEvent.setup();
     renderPage();
     await screen.findByText("Alpha Scheme");
-    await user.selectOptions(screen.getByLabelText(/Status/), "INACTIVE");
-    expect(screen.getByText("Beta Scheme")).toBeInTheDocument();
-    expect(screen.queryByText("Alpha Scheme")).not.toBeInTheDocument();
-    await user.selectOptions(screen.getByLabelText(/Status/), "ALL");
     await user.type(screen.getByLabelText(/Search/), "alpha");
-    expect(screen.getByText("Alpha Scheme")).toBeInTheDocument();
-    expect(screen.queryByText("Beta Scheme")).not.toBeInTheDocument();
+    await waitFor(() => expect(lastParams().search).toBe("alpha"));
+    expect(lastParams().page).toBe(1);
+  });
+
+  it("sends the status and verification filters as backend params", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText("Alpha Scheme");
+    await user.selectOptions(screen.getByLabelText(/^Status/), "INACTIVE");
+    await waitFor(() => expect(lastParams().status).toBe("INACTIVE"));
+    await user.selectOptions(screen.getByLabelText(/Verification/), "false");
+    await waitFor(() => expect(lastParams().verified).toBe("false"));
+    // ALL means "no filter", never an invented backend value.
+    expect(lastParams().status).toBe("INACTIVE");
+  });
+
+  it("toggles sort order through the whitelisted sort key", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText("Alpha Scheme");
+    const header = screen.getByRole("button", { name: /Scheme/ });
+    expect(lastParams().sort_by).toBe("name");
+    expect(lastParams().sort_order).toBe("asc");
+    await user.click(header);
+    await waitFor(() => expect(lastParams().sort_order).toBe("desc"));
+    expect(lastParams().sort_by).toBe("name");
+  });
+
+  it("pages through results server-side", async () => {
+    api.get.mockResolvedValue(
+      envelope(SCHEMES, { total: 40, page: 1, page_size: 2, total_pages: 20 })
+    );
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText("Alpha Scheme");
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(lastParams().page).toBe(2));
+    await user.click(screen.getByRole("button", { name: "Last" }));
+    await waitFor(() => expect(lastParams().page).toBe(20));
+    await user.click(screen.getByRole("button", { name: "First" }));
+    await waitFor(() => expect(lastParams().page).toBe(1));
+  });
+
+  it("changes the page size and returns to page 1", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText("Alpha Scheme");
+    await user.selectOptions(screen.getByLabelText(/Rows per page/), "50");
+    await waitFor(() => expect(lastParams().page_size).toBe(50));
+    expect(lastParams().page).toBe(1);
   });
 
   it("renders an empty state when the catalogue is empty", async () => {
-    adminService.listSchemes.mockResolvedValue({ data: [] });
+    api.get.mockResolvedValue(envelope([]));
     renderPage();
-    await waitFor(() => {
-      expect(screen.getByText("No schemes yet")).toBeInTheDocument();
-    });
+    await waitFor(() =>
+      expect(screen.getByText("No schemes yet")).toBeInTheDocument()
+    );
   });
 
-  it("renders an API-error state instead of a blank screen", async () => {
-    adminService.listSchemes.mockRejectedValue(
-      httpError(500, { detail: "db down" })
-    );
+  it("renders the backend error message with retry instead of a blank screen", async () => {
+    api.get.mockRejectedValue(httpError(500, { detail: "db down" }));
     renderPage();
-    await waitFor(() => {
-      expect(screen.getByText("db down")).toBeInTheDocument();
-    });
+    await waitFor(() => expect(screen.getByText("db down")).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: /Try again/ })).toBeInTheDocument();
   });
 });
 
@@ -111,19 +183,25 @@ describe("AdminSchemesPage — creation", () => {
   it("requires a scheme name before enabling submit", async () => {
     const user = userEvent.setup();
     renderPage();
+    await screen.findByText("Alpha Scheme");
     await user.click(screen.getByText("+ Create scheme"));
-    const submit = screen.getByText("Create scheme");
-    expect(submit.closest("button")).toBeDisabled();
+    expect(screen.getByText("Create scheme").closest("button")).toBeDisabled();
   });
 
   it("rejects an end date before the start date inline", async () => {
     const user = userEvent.setup();
     renderPage();
+    await screen.findByText("Alpha Scheme");
     await user.click(screen.getByText("+ Create scheme"));
-    await user.type(screen.getByLabelText(/^Scheme name/, { selector: "input" }), "New Scheme");
+    await user.type(
+      screen.getByLabelText(/^Scheme name/, { selector: "input" }),
+      "New Scheme"
+    );
     await user.type(screen.getByLabelText(/Start date/), "2026-05-01");
     await user.type(screen.getByLabelText(/End date/), "2026-01-01");
-    expect(screen.getByText(/End date must not be before the start date/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/End date must not be before the start date/i)
+    ).toBeInTheDocument();
     expect(screen.getByText("Create scheme").closest("button")).toBeDisabled();
   });
 
@@ -132,28 +210,32 @@ describe("AdminSchemesPage — creation", () => {
     adminService.createScheme.mockResolvedValue({
       data: schemeListItem({ scheme_id: "scheme-new", scheme_name: "New Scheme" }),
     });
-    // The list refresh after creation now includes the new record.
-    adminService.listSchemes
-      .mockResolvedValueOnce({ data: SCHEMES })
-      .mockResolvedValue({
-        data: [...SCHEMES, schemeListItem({ scheme_id: "scheme-new", scheme_name: "New Scheme" })],
-      });
+    api.get
+      .mockResolvedValueOnce(envelope(SCHEMES))
+      .mockResolvedValue(
+        envelope([
+          ...SCHEMES,
+          schemeListItem({ scheme_id: "scheme-new", scheme_name: "New Scheme" }),
+        ])
+      );
     renderPage();
     await screen.findByText("Alpha Scheme");
     await user.click(screen.getByText("+ Create scheme"));
-    await user.type(screen.getByLabelText(/^Scheme name/, { selector: "input" }), "New Scheme");
-    await user.click(screen.getByText("Create scheme"));
-    await waitFor(() => {
+    await user.type(
+      screen.getByLabelText(/^Scheme name/, { selector: "input" }),
+      "New Scheme"
+    );
+    const createButtons = screen.getAllByText("Create scheme");
+    await user.click(createButtons[createButtons.length - 1]);
+    await waitFor(() =>
       expect(
         screen.getByText(/New Scheme” created — open it to add rules/i)
-      ).toBeInTheDocument();
-    });
+      ).toBeInTheDocument()
+    );
     expect(adminService.createScheme).toHaveBeenCalledWith(
       expect.objectContaining({ scheme_name: "New Scheme" })
     );
-    await waitFor(() => {
-      expect(screen.getByText("New Scheme")).toBeInTheDocument();
-    });
+    await waitFor(() => expect(screen.getByText("New Scheme")).toBeInTheDocument());
   });
 
   it("surfaces server-side validation errors verbatim", async () => {
@@ -164,11 +246,15 @@ describe("AdminSchemesPage — creation", () => {
     renderPage();
     await screen.findByText("Alpha Scheme");
     await user.click(screen.getByText("+ Create scheme"));
-    await user.type(screen.getByLabelText(/^Scheme name/, { selector: "input" }), "X");
-    await user.click(screen.getByText("Create scheme"));
-    await waitFor(() => {
-      expect(screen.getByText("scheme_name must not be empty")).toBeInTheDocument();
-    });
+    await user.type(
+      screen.getByLabelText(/^Scheme name/, { selector: "input" }),
+      "X"
+    );
+    const createButtons = screen.getAllByText("Create scheme");
+    await user.click(createButtons[createButtons.length - 1]);
+    await waitFor(() =>
+      expect(screen.getByText("scheme_name must not be empty")).toBeInTheDocument()
+    );
   });
 });
 
@@ -180,13 +266,14 @@ describe("AdminSchemesPage — archive / restore", () => {
     await screen.findByText("Alpha Scheme");
     await user.click(screen.getAllByText("Archive")[0]);
     expect(
-      screen.getByText(/becomes INACTIVE and disappears from all citizen-facing listings/i)
+      screen.getByText(/becomes INACTIVE and disappears from all citizen-facing/i)
     ).toBeInTheDocument();
     expect(screen.getByText(/Reversible/i)).toBeInTheDocument();
-    await user.click(screen.getByText("Confirm"));
-    await waitFor(() => {
-      expect(adminService.archiveScheme).toHaveBeenCalledWith(SCHEMES[0].scheme_id);
-    });
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Archive" }));
+    await waitFor(() =>
+      expect(adminService.archiveScheme).toHaveBeenCalledWith(SCHEMES[0].scheme_id)
+    );
   });
 
   it("restores an inactive scheme after explicit confirmation", async () => {
@@ -194,11 +281,12 @@ describe("AdminSchemesPage — archive / restore", () => {
     adminService.restoreScheme.mockResolvedValue({ data: {} });
     renderPage();
     await screen.findByText("Beta Scheme");
-    await user.click(screen.getAllByText("Restore")[0]);
-    await user.click(screen.getByText("Confirm"));
-    await waitFor(() => {
-      expect(adminService.restoreScheme).toHaveBeenCalledWith(SCHEMES[1].scheme_id);
-    });
+    await user.click(screen.getByRole("button", { name: "Restore" }));
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Restore" }));
+    await waitFor(() =>
+      expect(adminService.restoreScheme).toHaveBeenCalledWith(SCHEMES[1].scheme_id)
+    );
   });
 
   it("cancels the confirmation without touching the backend", async () => {
@@ -206,24 +294,26 @@ describe("AdminSchemesPage — archive / restore", () => {
     renderPage();
     await screen.findByText("Alpha Scheme");
     await user.click(screen.getAllByText("Archive")[0]);
-    await user.click(screen.getByText("Cancel"));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(adminService.archiveScheme).not.toHaveBeenCalled();
   });
 
   it("shows the API error when archive fails", async () => {
     const user = userEvent.setup();
     adminService.archiveScheme.mockRejectedValue(
-      httpError(409, { detail: "Scheme is referenced by assessment history; archive it instead" })
+      httpError(409, {
+        detail: "Scheme is referenced by assessment history; archive it instead",
+      })
     );
     renderPage();
     await screen.findByText("Alpha Scheme");
     await user.click(screen.getAllByText("Archive")[0]);
-    await user.click(screen.getByText("Confirm"));
-    await waitFor(() => {
-      // The error is shown twice (row-local and page banner) by design.
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Archive" }));
+    await waitFor(() =>
       expect(
         screen.getAllByText(/referenced by assessment history/i).length
-      ).toBeGreaterThan(0);
-    });
+      ).toBeGreaterThan(0)
+    );
   });
 });

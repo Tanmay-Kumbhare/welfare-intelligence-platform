@@ -1,0 +1,533 @@
+"""
+Tests for Phase 3C Eligibility Rule Extraction Pipeline.
+
+Covers:
+- valid structured extraction (NLP & LLM strategies)
+- invalid LLM output / malformed data rejection
+- missing evidence rejection
+- invalid operator rejection
+- invalid fact/parameter rejection
+- nested AND/OR structure
+- provenance and evidence traceability
+- scheme isolation (cross-scheme rejection)
+- duplicate extraction handling
+- extraction failure / automatic fallback
+- candidate review workflow (EXTRACTED -> IN_REVIEW -> APPROVED / REJECTED / CHANGES_REQUESTED)
+- candidate update & re-validation
+- authorization & RBAC (401/403)
+- audit logging on extraction & review
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from pydantic import ValidationError
+
+from app.models.auth import UserAccount
+from app.models.scheme import SchemeMaster
+from app.models.scheme_rule_candidate import SchemeRuleCandidate
+from app.models.scheme_source import SchemeSourceContent, SchemeSourceDocument
+from app.schemas.rule_candidate import (
+    CandidateCondition,
+    CandidateGroup,
+    RuleExtractionAST,
+)
+from app.services.rule_extraction_service import (
+    ExtractionError,
+    NlpRuleExtractor,
+    RuleExtractionService,
+    canonicalize_operator,
+    canonicalize_parameter,
+    normalize_income_string,
+    verify_evidence_traceability,
+)
+
+
+# =====================================================================
+# Unit Tests: String / Value / Traceability Helpers
+# =====================================================================
+
+
+def test_normalize_income_string():
+    assert normalize_income_string("₹2,50,000") == "250000"
+    assert normalize_income_string("2.5 lakh") == "250000"
+    assert normalize_income_string("2.5 lac") == "250000"
+    assert normalize_income_string("1.5 lakh") == "150000"
+    assert normalize_income_string("1 crore") == "10000000"
+    assert normalize_income_string("Rs. 50,000") == "50000"
+    assert normalize_income_string("invalid") == "invalid"
+
+
+def test_canonicalize_parameter_and_operator():
+    # Valid parameters
+    assert canonicalize_parameter("AGE") == "age"
+    assert canonicalize_parameter("annual_income") == "annual_income"
+    assert canonicalize_parameter("family_income") == "annual_income"
+    assert canonicalize_parameter("residence_state") == "state"
+    assert canonicalize_parameter("is_bpl_card_holder") == "is_bpl_card_holder"
+
+    # Invalid parameter
+    with pytest.raises(ExtractionError, match="Unsupported parameter/fact"):
+        canonicalize_parameter("favorite_color")
+
+    # Valid operators
+    assert canonicalize_operator("GTE") == ">="
+    assert canonicalize_operator(">=") == ">="
+    assert canonicalize_operator("LTE") == "<="
+    assert canonicalize_operator("<=") == "<="
+    assert canonicalize_operator("EQUALS") == "=="
+    assert canonicalize_operator("==") == "=="
+    assert canonicalize_operator("!=") == "!="
+    assert canonicalize_operator("IN") == "IN"
+
+    # Invalid operator
+    with pytest.raises(ExtractionError, match="Unsupported operator"):
+        canonicalize_operator("LIKE")
+
+
+def test_verify_evidence_traceability():
+    doc_text = (
+        "Government of Maharashtra Social Welfare Department. "
+        "Annual family income should not exceed Rs 2,50,000 from all sources. "
+        "Applicant must be a permanent resident of Maharashtra aged 60 years and above."
+    )
+
+    # Exact substring
+    assert verify_evidence_traceability(
+        "Annual family income should not exceed Rs 2,50,000 from all sources.",
+        doc_text,
+    )
+    # Whitespace normalized
+    assert verify_evidence_traceability(
+        "Annual  family   income should not exceed Rs 2,50,000",
+        doc_text,
+    )
+    # Hallucinated evidence not in doc
+    assert not verify_evidence_traceability(
+        "Applicant must have a valid passport and international driving permit.",
+        doc_text,
+    )
+    # Empty span
+    assert not verify_evidence_traceability("", doc_text)
+
+
+# =====================================================================
+# Unit Tests: Deterministic NLP Rule Extractor
+# =====================================================================
+
+
+def test_nlp_rule_extractor_income_and_age_and_state():
+    extractor = NlpRuleExtractor()
+    sentences = [
+        "Annual family income of the applicant should not exceed Rs 2.5 lakh from all sources.",
+        "The applicant must be a resident of Maharashtra state.",
+        "Senior citizens aged 60 years and above are eligible for this pension scheme.",
+        "Applicant must not be an income tax payer.",
+        "Beneficiary must hold a valid BPL card.",
+    ]
+
+    ast = extractor.extract_from_sentences(sentences)
+    assert len(ast.groups) == 1
+    group = ast.groups[0]
+    assert group.operator == "AND"
+    assert len(group.conditions) >= 5
+
+    by_param = {c.parameter_name: c for c in group.conditions}
+
+    # Income
+    assert "annual_income" in by_param
+    assert by_param["annual_income"].operator == "<="
+    assert by_param["annual_income"].required_value == "250000"
+    assert by_param["annual_income"].unit == "INR"
+
+    # State
+    assert "state" in by_param
+    assert by_param["state"].operator == "=="
+    assert by_param["state"].required_value == "MAHARASHTRA"
+
+    # Age
+    assert "age" in by_param
+    assert by_param["age"].operator == ">="
+    assert by_param["age"].required_value == "60"
+
+    # Tax payer
+    assert "is_income_tax_payer" in by_param
+    assert by_param["is_income_tax_payer"].operator == "=="
+    assert by_param["is_income_tax_payer"].required_value == "false"
+
+    # BPL
+    assert "is_bpl_card_holder" in by_param
+    assert by_param["is_bpl_card_holder"].operator == "=="
+    assert by_param["is_bpl_card_holder"].required_value == "true"
+
+
+def test_nlp_rule_extractor_age_range():
+    extractor = NlpRuleExtractor()
+    sentences = ["Applicant must be aged between 18 and 35 years at the time of application."]
+    ast = extractor.extract_from_sentences(sentences)
+    group = ast.groups[0]
+    assert len(group.conditions) == 2
+
+    c_min = next(c for c in group.conditions if c.operator == ">=")
+    c_max = next(c for c in group.conditions if c.operator == "<=")
+    assert c_min.required_value == "18"
+    assert c_max.required_value == "35"
+
+
+def test_nlp_rule_extractor_land_and_gender_and_caste():
+    extractor = NlpRuleExtractor()
+    sentences = [
+        "Agricultural land holding should not exceed 5.0 acres.",
+        "This special subsidy is only for women beneficiaries.",
+        "Applicant must be belonging to SC category.",
+    ]
+    ast = extractor.extract_from_sentences(sentences)
+    group = ast.groups[0]
+    by_param = {c.parameter_name: c for c in group.conditions}
+
+    assert by_param["land_holding_size"].operator == "<="
+    assert by_param["land_holding_size"].required_value == "5.0"
+    assert by_param["gender"].required_value == "FEMALE"
+    assert by_param["social_category"].required_value == "SC"
+
+
+# =====================================================================
+# Service Validation Tests: Rejecting Malformed Outputs
+# =====================================================================
+
+
+def test_validate_condition_rejects_missing_evidence():
+    service = RuleExtractionService(db=MagicMock())
+    cond = CandidateCondition(
+        parameter_name="age",
+        operator=">=",
+        required_value="18",
+        source_span="",  # Missing evidence
+    )
+    with pytest.raises(ExtractionError, match="Missing evidence"):
+        service.validate_candidate_condition(cond, "Some snapshot text here.")
+
+
+def test_validate_condition_rejects_untraceable_evidence():
+    service = RuleExtractionService(db=MagicMock())
+    cond = CandidateCondition(
+        parameter_name="age",
+        operator=">=",
+        required_value="60",
+        source_span="Applicant must have completed 60 years of age.",
+    )
+    doc_text = "This document only talks about agriculture electricity subsidies."
+    with pytest.raises(ExtractionError, match="Untraceable evidence"):
+        service.validate_candidate_condition(cond, doc_text)
+
+
+def test_validate_condition_rejects_invalid_operator():
+    service = RuleExtractionService(db=MagicMock())
+    cond = CandidateCondition(
+        parameter_name="age",
+        operator="CONTAINS",  # Invalid operator
+        required_value="60",
+        source_span="Applicant must be age 60.",
+    )
+    with pytest.raises(ExtractionError, match="Unsupported operator"):
+        service.validate_candidate_condition(cond, "Applicant must be age 60.")
+
+
+def test_validate_condition_rejects_invalid_fact():
+    service = RuleExtractionService(db=MagicMock())
+    cond = CandidateCondition(
+        parameter_name="unsupported_fact_123",
+        operator="==",
+        required_value="XYZ",
+        source_span="Some text.",
+    )
+    with pytest.raises(ExtractionError, match="Unsupported parameter/fact"):
+        service.validate_candidate_condition(cond, "Some text.")
+
+
+def test_validate_condition_rejects_non_numeric_for_numeric_param():
+    service = RuleExtractionService(db=MagicMock())
+    cond = CandidateCondition(
+        parameter_name="age",
+        operator=">=",
+        required_value="sixty",  # Non-numeric
+        source_span="Applicant must be age sixty.",
+    )
+    with pytest.raises(ExtractionError, match="Validation failed for parameter 'age'"):
+        service.validate_candidate_condition(cond, "Applicant must be age sixty.")
+
+
+def test_validate_condition_rejects_invalid_boolean_operator():
+    service = RuleExtractionService(db=MagicMock())
+    cond = CandidateCondition(
+        parameter_name="is_bpl_card_holder",
+        operator="<=",  # Comparison invalid on boolean
+        required_value="true",
+        source_span="Applicant must be bpl card holder.",
+    )
+    with pytest.raises(ExtractionError, match="operator '<=' is not valid for boolean"):
+        service.validate_candidate_condition(cond, "Applicant must be bpl card holder.")
+
+
+def test_validate_condition_accepts_valid_and_normalizes():
+    service = RuleExtractionService(db=MagicMock())
+    cond = CandidateCondition(
+        parameter_name="ANNUAL_INCOME",
+        operator="LTE",
+        required_value="2.5 lakh",
+        unit="INR",
+        source_span="Annual income should not exceed 2.5 lakh per annum.",
+        confidence=0.98,
+    )
+    doc_text = "Eligibility: Annual income should not exceed 2.5 lakh per annum."
+    res = service.validate_candidate_condition(cond, doc_text)
+
+    assert res["parameter_name"] == "annual_income"
+    assert res["operator"] == "<="
+    assert res["required_value"] == "250000"
+    assert res["confidence"] == 0.98
+    assert res["source_text"] == cond.source_span
+
+
+# =====================================================================
+# Workflow & Business Rules Tests
+# =====================================================================
+
+
+@pytest.mark.asyncio
+async def test_extract_rules_cross_scheme_isolation():
+    """Verify that extracting for scheme B on a snapshot linked to scheme A raises 400."""
+    db = AsyncMock()
+    doc_id = uuid.uuid4()
+    scheme_a = uuid.uuid4()
+    scheme_b = uuid.uuid4()
+
+    mock_doc = SchemeSourceDocument(
+        source_document_id=doc_id,
+        scheme_id=scheme_a,
+        document_name="GR Snapshot",
+        document_url="https://example.gov.in/doc",
+    )
+
+    service = RuleExtractionService(db)
+    service.get_snapshot_content = AsyncMock(return_value=(mock_doc, "Sample text", ["Sample sentence"]))
+
+    with pytest.raises(ExtractionError, match="Cross-scheme extraction forbidden"):
+        await service.extract_rules_from_snapshot(
+            doc_id,
+            scheme_id=scheme_b,  # Mismatch
+        )
+
+
+@pytest.mark.asyncio
+async def test_candidate_review_workflow_transitions():
+    """Verify EXTRACTED -> IN_REVIEW -> APPROVED / REJECTED / CHANGES_REQUESTED."""
+    db = AsyncMock()
+    candidate_id = uuid.uuid4()
+    admin = UserAccount(user_id=uuid.uuid4(), email="admin@example.com")
+
+    candidate = SchemeRuleCandidate(
+        candidate_id=candidate_id,
+        source_document_id=uuid.uuid4(),
+        parameter_name="age",
+        operator=">=",
+        required_value="60",
+        source_text="Senior citizens aged 60 years and above",
+        status="EXTRACTED",
+    )
+    db.get = AsyncMock(return_value=candidate)
+    db.flush = AsyncMock()
+
+    service = RuleExtractionService(db)
+
+    # 1. Transition to IN_REVIEW
+    with patch("app.services.rule_extraction_service.AdminAuditService.record", new_callable=AsyncMock) as mock_audit:
+        res = await service.review_candidate(candidate_id, admin, "IN_REVIEW")
+        assert res.status == "IN_REVIEW"
+        assert res.reviewed_by_user_id == admin.user_id
+        mock_audit.assert_called_once()
+        assert mock_audit.call_args[1]["action"] == "RULE_CANDIDATE_IN_REVIEW"
+
+    # 2. Transition to APPROVED
+    with patch("app.services.rule_extraction_service.AdminAuditService.record", new_callable=AsyncMock) as mock_audit:
+        res = await service.review_candidate(candidate_id, admin, "APPROVED", review_notes="Verified against GR.")
+        assert res.status == "APPROVED"
+        assert res.review_notes == "Verified against GR."
+        mock_audit.assert_called_once()
+        assert mock_audit.call_args[1]["action"] == "RULE_CANDIDATE_APPROVED"
+
+    # 3. Invalid decision rejected
+    with pytest.raises(ExtractionError, match="Decision must be one of"):
+        await service.review_candidate(candidate_id, admin, "INVALID_STATE")
+
+
+@pytest.mark.asyncio
+async def test_candidate_update_before_approval():
+    """Admin edits candidate parameters before approval with re-validation."""
+    db = AsyncMock()
+    candidate_id = uuid.uuid4()
+    admin = UserAccount(user_id=uuid.uuid4(), email="admin@example.com")
+
+    candidate = SchemeRuleCandidate(
+        candidate_id=candidate_id,
+        source_document_id=uuid.uuid4(),
+        parameter_name="annual_income",
+        operator="<=",
+        required_value="250000",
+        source_text="Income up to 2.5 lakh",
+        status="EXTRACTED",
+    )
+    db.get = AsyncMock(return_value=candidate)
+    db.flush = AsyncMock()
+
+    service = RuleExtractionService(db)
+
+    # Update threshold to 300000
+    with patch("app.services.rule_extraction_service.AdminAuditService.record", new_callable=AsyncMock) as mock_audit:
+        updated = await service.update_candidate(
+            candidate_id,
+            {"required_value": "300000", "rule_description": "Updated limit"},
+            admin,
+        )
+        assert updated.required_value == "300000"
+        assert updated.rule_description == "Updated limit"
+        mock_audit.assert_called_once()
+        assert mock_audit.call_args[1]["action"] == "RULE_CANDIDATE_UPDATED"
+
+
+@pytest.mark.asyncio
+async def test_duplicate_extraction_handling():
+    """Verify that re-running extraction on an existing snapshot updates pending rows without duplicates."""
+    db = AsyncMock()
+    doc_id = uuid.uuid4()
+    mock_doc = SchemeSourceDocument(
+        source_document_id=doc_id,
+        scheme_id=None,
+        document_name="Test Doc",
+        document_url="https://example.gov.in/test",
+        resource_id=None,
+    )
+
+    full_text = "Annual family income must not exceed Rs 2,50,000."
+    sentences = [full_text]
+
+    service = RuleExtractionService(db)
+    service.get_snapshot_content = AsyncMock(return_value=(mock_doc, full_text, sentences))
+
+    # Existing pending candidate with same signature
+    existing_candidate = SchemeRuleCandidate(
+        candidate_id=uuid.uuid4(),
+        source_document_id=doc_id,
+        parameter_name="annual_income",
+        operator="<=",
+        required_value="250000",
+        source_text=full_text,
+        status="EXTRACTED",
+        confidence=0.80,
+    )
+
+    # First run finds existing candidate
+    mock_scalars = MagicMock()
+    mock_scalars.all.return_value = [existing_candidate]
+    mock_res = MagicMock()
+    mock_res.scalars.return_value = mock_scalars
+    db.execute = AsyncMock(return_value=mock_res)
+    db.flush = AsyncMock()
+
+    candidates = await service.extract_rules_from_snapshot(doc_id)
+    assert len(candidates) == 1
+    # Existing candidate confidence updated instead of creating a second candidate
+    assert candidates[0].candidate_id == existing_candidate.candidate_id
+    assert candidates[0].confidence == 0.95
+
+
+def test_nested_and_or_grouping_structure():
+    """Verify AST representation supports multiple groups with distinct operators."""
+    g1 = CandidateGroup(
+        group_name="Economic Criteria",
+        operator="AND",
+        conditions=[
+            CandidateCondition(
+                parameter_name="annual_income",
+                operator="<=",
+                required_value="250000",
+                source_span="Income <= 250000",
+            )
+        ],
+    )
+    g2 = CandidateGroup(
+        group_name="Categorical Exceptions",
+        operator="OR",
+        conditions=[
+            CandidateCondition(
+                parameter_name="social_category",
+                operator="==",
+                required_value="SC",
+                source_span="Category SC",
+            ),
+            CandidateCondition(
+                parameter_name="disability_status",
+                operator="==",
+                required_value="YES",
+                source_span="Disability YES",
+            ),
+        ],
+    )
+    ast = RuleExtractionAST(groups=[g1, g2])
+    data = ast.model_dump()
+
+    assert len(data["groups"]) == 2
+    assert data["groups"][0]["operator"] == "AND"
+    assert data["groups"][1]["operator"] == "OR"
+    assert len(data["groups"][1]["conditions"]) == 2
+
+
+# =====================================================================
+# API Authorization & Endpoint Tests
+# =====================================================================
+
+
+def test_candidate_api_authorization_guards():
+    """Verify that all new candidate endpoints enforce authentication and reject non-admins."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    client = TestClient(app)
+    random_id = str(uuid.uuid4())
+
+    # 1. Unauthenticated requests must receive 401
+    assert client.post(f"/api/v1/admin/snapshots/{random_id}/extract-rules").status_code == 401
+    assert client.get(f"/api/v1/admin/snapshots/{random_id}/candidates").status_code == 401
+    assert client.get("/api/v1/admin/rule-candidates").status_code == 401
+    assert client.get(f"/api/v1/admin/rule-candidates/{random_id}").status_code == 401
+    assert client.patch(f"/api/v1/admin/rule-candidates/{random_id}", json={}).status_code == 401
+    assert client.post(f"/api/v1/admin/rule-candidates/{random_id}/review", json={"decision": "APPROVED"}).status_code == 401
+
+
+def test_candidate_api_non_admin_rejection():
+    """Verify that signed-in users without ADMIN role receive 403 Forbidden."""
+    from fastapi.testclient import TestClient
+    from app.api.v1.deps import require_admin
+    from app.main import app
+    from fastapi import HTTPException
+
+    def mock_require_admin_forbidden():
+        raise HTTPException(status_code=403, detail="Admin role required")
+
+    app.dependency_overrides[require_admin] = mock_require_admin_forbidden
+
+    client = TestClient(app)
+    random_id = str(uuid.uuid4())
+    try:
+        assert client.post(f"/api/v1/admin/snapshots/{random_id}/extract-rules").status_code == 403
+        assert client.get(f"/api/v1/admin/snapshots/{random_id}/candidates").status_code == 403
+        assert client.get("/api/v1/admin/rule-candidates").status_code == 403
+        assert client.get(f"/api/v1/admin/rule-candidates/{random_id}").status_code == 403
+        assert client.patch(f"/api/v1/admin/rule-candidates/{random_id}", json={}).status_code == 403
+        assert client.post(f"/api/v1/admin/rule-candidates/{random_id}/review", json={"decision": "APPROVED"}).status_code == 403
+    finally:
+        app.dependency_overrides.pop(require_admin, None)

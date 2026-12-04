@@ -125,4 +125,115 @@ def test_digilocker_callback_missing_verifier():
 
 def test_protected_me_endpoint_requires_auth():
     response = client.get("/api/v1/auth/me")
-    assert response.status_code in (401, 422)  # missing header
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer"
+
+
+@pytest.mark.asyncio
+async def test_google_oauth_new_and_returning_user_roles_no_missing_greenlet(db):
+    """Regression: OAuth user creation and returning google_id lookup must not raise MissingGreenlet."""
+    import uuid
+    from app.services.auth_service import AuthService
+
+    svc = AuthService(db)
+    gid = f"test-gid-{uuid.uuid4().hex[:12]}"
+    email = f"oauth_reg_{uuid.uuid4().hex[:10]}@example.com"
+
+    # 1. Brand-new Google user (roles not eagerly loaded on newly flushed ORM row)
+    user1, token1 = await svc.authenticate_google_user(
+        google_id=gid,
+        email=email,
+        email_verified=True,
+        full_name="OAuth Test Citizen",
+    )
+    assert token1
+    roles1 = await svc.get_roles_for_user(user1)
+    assert roles1 == ["CITIZEN"]
+
+    # 2. Returning Google user via get_by_google_id
+    db.expire_all()
+    user2, token2 = await svc.authenticate_google_user(
+        google_id=gid,
+        email=email,
+        email_verified=True,
+        full_name="OAuth Test Citizen",
+    )
+    assert user2.user_id == user1.user_id
+    assert token2 != token1
+    roles2 = await svc.get_roles_for_user(user2)
+    assert roles2 == ["CITIZEN"]
+
+
+def test_google_callback_pkce_fallback_and_session_issuance(monkeypatch):
+    """Callback succeeds using server-cached PKCE verifier even if client lost sessionStorage."""
+    import uuid
+    from unittest.mock import AsyncMock
+
+    from app.api.v1 import auth as auth_routes
+    from app.auth import oauth as oauth_mod
+
+    monkeypatch.setattr(oauth_mod, "is_google_configured", lambda: True)
+    monkeypatch.setattr(
+        oauth_mod,
+        "get_google_auth_url",
+        lambda state, challenge: f"https://accounts.google.com/o/oauth2/v2/auth?state={state}&code_challenge={challenge}",
+    )
+
+    url_res = client.get("/api/v1/auth/google/url")
+    assert url_res.status_code == 200
+    state = url_res.json()["state"]
+    expected_verifier = url_res.json()["code_verifier"]
+
+    captured = {}
+
+    async def fake_exchange(code, verifier=None):
+        captured["verifier"] = verifier
+        return {"access_token": "fake-google-access-token"}
+
+    gid = f"gid-{uuid.uuid4().hex[:10]}"
+    email = f"cb_{uuid.uuid4().hex[:10]}@example.com"
+    monkeypatch.setattr(auth_routes, "exchange_google_code", fake_exchange)
+    monkeypatch.setattr(
+        auth_routes,
+        "get_google_user_info",
+        AsyncMock(
+            return_value={
+                "sub": gid,
+                "email": email,
+                "email_verified": True,
+                "name": "Callback Tester",
+            }
+        ),
+    )
+
+    # Omit code_verifier from request body (simulates cross-host 127.0.0.1 -> localhost redirect)
+    try:
+        cb_res = client.post(
+            "/api/v1/auth/google/callback",
+            json={"code": "auth-code-123", "state": state},
+        )
+        assert cb_res.status_code == 200, cb_res.text
+        body = cb_res.json()
+        assert body["email"] == email
+        assert body["roles"] == ["CITIZEN"]
+        assert body["token"]
+        assert captured["verifier"] == expected_verifier
+    finally:
+        import asyncio
+        from sqlalchemy import delete
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+        from sqlalchemy.pool import NullPool
+        from app.config import get_settings
+        from app.models.auth import UserAccount
+
+        async def _cleanup():
+            cleanup_engine = create_async_engine(get_settings().DATABASE_URL, poolclass=NullPool)
+            try:
+                Session = async_sessionmaker(cleanup_engine, expire_on_commit=False)
+                async with Session() as s:
+                    await s.execute(delete(UserAccount).where(UserAccount.email == email))
+                    await s.commit()
+            finally:
+                await cleanup_engine.dispose()
+
+        asyncio.run(_cleanup())

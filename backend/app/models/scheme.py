@@ -73,7 +73,27 @@ class SchemeMaster(Base):
     # Overrides/extends the V1 last_verified_at date with a timestamp.
     last_verified_at_ts: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
+    # Phase 3D: Pointer to active immutable published rule version (canonical AST)
+    active_rule_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "tbl_scheme_rule_version.version_id",
+            ondelete="SET NULL",
+            name="fk_scheme_active_rule_version",
+        ),
+        nullable=True,
+    )
+
     # Relationships
+    active_rule_version: Mapped["SchemeRuleVersion | None"] = relationship(
+        foreign_keys=[active_rule_version_id],
+    )
+    rule_versions: Mapped[list["SchemeRuleVersion"]] = relationship(
+        back_populates="scheme",
+        foreign_keys="SchemeRuleVersion.scheme_id",
+        cascade="all, delete-orphan",
+        order_by="SchemeRuleVersion.version_number",
+    )
     rule_groups: Mapped[list["SchemeRuleGroup"]] = relationship(
         back_populates="scheme",
         cascade="all, delete-orphan",
@@ -187,3 +207,4 @@ class SchemeDocumentMaster(Base):
 
 # Deferred import to avoid circular reference
 from app.models.assessment import EligibilityAssessment  # noqa: E402, F401
+from app.models.scheme_rule_version import SchemeRuleVersion  # noqa: E402, F401

@@ -1,11 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import Button from "../../components/ui/Button";
 import Card from "../../components/ui/Card";
-import { ErrorState, LoadingState } from "../../components/ui/StatusStates";
+import Input from "../../components/ui/Input";
+import Select from "../../components/ui/Select";
 import { extractApiErrorMessage } from "../../utils/apiError";
 import { api } from "../../services/api";
+import AdminListTable from "../../components/admin/AdminListTable";
+import useAdminList from "../../components/admin/useAdminList";
 
-const STATUS_FILTERS = ["", "COMPLETED", "IN_PROGRESS", "DRAFT", "ABANDONED"];
+// Mirrors backend SUBMISSION_STATUSES (api/v1/admin.py).
+const STATUS_FILTERS = ["ALL", "COMPLETED", "IN_PROGRESS", "DRAFT", "ABANDONED"];
 
 const STATUS_STYLES = {
   COMPLETED: "bg-ok-tint text-ok-ink",
@@ -26,12 +30,24 @@ function SubmissionDetail({ submissionId }) {
   const [error, setError] = useState("");
 
   useEffect(() => {
+    let cancelled = false;
+    setDetail(null);
+    setError("");
     api
       .get(`/admin/submissions/${submissionId}`)
-      .then((response) => setDetail(response.data))
-      .catch((requestError) =>
-        setError(extractApiErrorMessage(requestError, "Could not load submission detail."))
-      );
+      .then((response) => {
+        if (!cancelled) setDetail(response.data);
+      })
+      .catch((requestError) => {
+        if (!cancelled) {
+          setError(
+            extractApiErrorMessage(requestError, "Could not load submission detail.")
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [submissionId]);
 
   if (error) return <p className="text-sm text-excl-ink mt-2">{error}</p>;
@@ -42,9 +58,10 @@ function SubmissionDetail({ submissionId }) {
 
   return (
     <div className="mt-3 border border-line rounded-sm p-4 bg-paper">
-      <div className="flex justify-between text-xs text-ink-soft mb-3">
+      <div className="flex justify-between text-xs text-ink-soft mb-3 flex-wrap gap-2">
         <span>
-          {detail.form_code || "form"} · v{detail.form_version} · {detail.answers.length} answers
+          {detail.form_code || "form"} · v{detail.form_version} ·{" "}
+          {detail.answers.length} answers
         </span>
         <span>
           {detail.completed_at
@@ -73,67 +90,86 @@ function SubmissionDetail({ submissionId }) {
   );
 }
 
-function SubmissionRow({ submission }) {
-  const [open, setOpen] = useState(false);
+export default function AdminSubmissionsPage() {
+  const list = useAdminList("/admin/submissions", {
+    initialSortBy: "updated_at",
+    initialSortOrder: "desc",
+    initialFilters: { status: "ALL" },
+  });
+  const [selectedId, setSelectedId] = useState(null);
 
-  return (
-    <Card>
-      <div className="flex flex-wrap items-center justify-between gap-3">
+  const columns = [
+    {
+      key: "status",
+      label: "Status",
+      sortKey: "status",
+      render: (submission) => (
+        <span
+          className={`text-xs px-2 py-0.5 rounded-sm ${
+            STATUS_STYLES[submission.status] || "bg-paper text-ink-soft"
+          }`}
+        >
+          {submission.status}
+        </span>
+      ),
+    },
+    {
+      key: "citizen_name",
+      label: "Citizen",
+      render: (submission) => (
         <div className="min-w-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span
-              className={`text-xs px-2 py-0.5 rounded-sm ${STATUS_STYLES[submission.status] || "bg-paper text-ink-soft"}`}
-            >
-              {submission.status}
-            </span>
-            <h3 className="text-base text-ink">
-              {submission.citizen_name || "Unnamed citizen"}
-            </h3>
-            <span className="text-xs text-ink-soft font-mono">
-              {submission.citizen_id.slice(0, 8)}…
-            </span>
-          </div>
-          <p className="text-xs text-ink-soft mt-1">
-            {submission.form_code || "form"} · v{submission.form_version} ·{" "}
-            {submission.completion_percentage}% complete · updated{" "}
-            {new Date(submission.updated_at).toLocaleString()}
+          <p className="text-ink truncate">
+            {submission.citizen_name || "Unnamed citizen"}
+          </p>
+          <p className="text-xs text-ink-soft font-mono">
+            {submission.citizen_id.slice(0, 8)}…
           </p>
         </div>
-        <Button size="sm" variant={open ? "secondary" : "ghost"} onClick={() => setOpen((v) => !v)}>
-          {open ? "Hide detail" : "View answers"}
+      ),
+    },
+    {
+      key: "form",
+      label: "Form",
+      className: "text-xs text-ink-soft",
+      render: (submission) =>
+        `${submission.form_code || "form"} · v${submission.form_version}`,
+    },
+    {
+      key: "completion_percentage",
+      label: "Complete",
+      className: "text-xs text-ink-soft",
+      render: (submission) => `${submission.completion_percentage}%`,
+    },
+    {
+      key: "updated_at",
+      label: "Updated",
+      sortKey: "updated_at",
+      className: "text-xs text-ink-soft",
+      render: (submission) =>
+        submission.updated_at
+          ? new Date(submission.updated_at).toLocaleString()
+          : "—",
+    },
+    {
+      key: "actions",
+      label: "Actions",
+      render: (submission) => (
+        <Button
+          size="sm"
+          variant={selectedId === submission.submission_id ? "secondary" : "ghost"}
+          onClick={() =>
+            setSelectedId((current) =>
+              current === submission.submission_id
+                ? null
+                : submission.submission_id
+            )
+          }
+        >
+          {selectedId === submission.submission_id ? "Hide answers" : "View answers"}
         </Button>
-      </div>
-      {open && <SubmissionDetail submissionId={submission.submission_id} />}
-    </Card>
-  );
-}
-
-export default function AdminSubmissionsPage() {
-  const [submissions, setSubmissions] = useState(null);
-  const [statusFilter, setStatusFilter] = useState("");
-  const [error, setError] = useState("");
-
-  const load = useCallback((status) => {
-    api
-      .get("/admin/submissions", {
-        params: status ? { status } : {},
-      })
-      .then((response) => setSubmissions(response.data))
-      .catch((requestError) =>
-        setError(extractApiErrorMessage(requestError, "Could not load submissions."))
-      );
-  }, []);
-
-  useEffect(() => {
-    load("");
-  }, [load]);
-
-  if (error && !submissions) {
-    return <ErrorState title="Unable to load submissions" message={error} />;
-  }
-  if (!submissions) {
-    return <LoadingState label="Loading submissions..." />;
-  }
+      ),
+    },
+  ];
 
   return (
     <div>
@@ -145,36 +181,76 @@ export default function AdminSubmissionsPage() {
         </p>
       </div>
 
-      <div className="flex gap-2 mb-5 flex-wrap">
-        {STATUS_FILTERS.map((status) => (
-          <button
-            key={status || "all"}
-            type="button"
-            onClick={() => {
-              setStatusFilter(status);
-              load(status);
-            }}
-            className={`text-xs px-3 py-1.5 rounded-sm border transition-colors ${
-              statusFilter === status
-                ? "bg-accent text-white border-accent"
-                : "bg-transparent text-ink-soft border-line hover:text-ink"
-            }`}
-          >
-            {status || "All"}
-          </button>
-        ))}
+      <div className="flex gap-3 items-end mb-5 flex-wrap">
+        <div className="w-full md:w-72">
+          <Input
+            id="submission-search"
+            label="Search by citizen name"
+            value={list.search}
+            onChange={(event) => list.setSearch(event.target.value)}
+          />
+        </div>
+        <Select
+          id="submission-status-filter"
+          label="Status"
+          className="w-48"
+          value={list.filters.status || "ALL"}
+          onChange={(event) => list.setFilter("status", event.target.value)}
+        >
+          {STATUS_FILTERS.map((status) => (
+            <option key={status} value={status}>
+              {status}
+            </option>
+          ))}
+        </Select>
+        {list.hasFilters && (
+          <div className="pb-6">
+            <Button variant="ghost" size="sm" onClick={list.resetFilters}>
+              Clear filters
+            </Button>
+          </div>
+        )}
+        <p className="text-xs text-ink-soft pb-6" data-testid="submissions-total">
+          {list.loading
+            ? "Loading…"
+            : `${list.total} submission${list.total === 1 ? "" : "s"}`}
+        </p>
       </div>
 
-      {submissions.length === 0 ? (
-        <Card>
-          <p className="text-sm text-ink-soft py-2">No submissions match this filter.</p>
+      <AdminListTable
+        columns={columns}
+        rows={list.items}
+        rowKey={(submission) => submission.submission_id}
+        loading={list.loading}
+        error={list.error}
+        onRetry={list.reload}
+        emptyTitle={list.hasFilters ? "No submissions match" : "No submissions yet"}
+        emptyMessage={
+          list.hasFilters
+            ? "Try changing the status filter or search term."
+            : "Submissions appear here once citizens start filling forms."
+        }
+        sortBy={list.sortBy}
+        sortOrder={list.sortOrder}
+        onSort={list.toggleSort}
+        page={list.page}
+        pageSize={list.pageSize}
+        total={list.total}
+        totalPages={list.totalPages}
+        onPage={list.setPage}
+        onPageSize={list.setPageSize}
+      />
+
+      {selectedId && (
+        <Card className="mt-4">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-base text-ink">Answers</h2>
+            <Button size="sm" variant="ghost" onClick={() => setSelectedId(null)}>
+              Close
+            </Button>
+          </div>
+          <SubmissionDetail submissionId={selectedId} />
         </Card>
-      ) : (
-        <div className="space-y-4">
-          {submissions.map((submission) => (
-            <SubmissionRow key={submission.submission_id} submission={submission} />
-          ))}
-        </div>
       )}
     </div>
   );

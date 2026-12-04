@@ -1,0 +1,161 @@
+"""
+Pydantic schemas for rule candidate extraction, representation, and review.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Annotated, Any, Literal, Union
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class CandidateCondition(BaseModel):
+    """Structured rule condition extracted from source text or edited by admin."""
+
+    type: Literal["condition"] = "condition"
+    node_id: str | None = Field(default=None, description="Unique node ID in the decision tree")
+    parameter_name: str = Field(..., description="Canonical parameter code e.g. age, annual_income")
+    operator: str = Field(..., description="Comparison operator <, <=, >, >=, ==, !=, IN")
+    required_value: str = Field(..., description="Normalized comparison threshold value")
+    unit: str | None = Field(default=None, description="Optional unit e.g. years, INR, acres")
+    rule_description: str | None = Field(default=None, description="Human-readable rule explanation")
+    source_span: str | None = Field(default=None, description="Exact supporting sentence or text span")
+    source_text: str | None = Field(default=None, description="Original source text snippet")
+    source_page: int | None = Field(default=None, description="Page number if available")
+    source_section: str | None = Field(default=None, description="Section heading or sentence index")
+    confidence: float | None = Field(default=0.9, ge=0.0, le=1.0, description="Extraction confidence score")
+    failure_stage_code: str | None = Field(default="S0_ELIGIBILITY")
+    is_modified: bool = Field(default=False, description="Whether this condition was modified or added by admin")
+    extraction_method: str | None = Field(default=None, description="Extraction method e.g. LLM, NLP_RULE_BASED, MANUAL")
+
+
+CandidateNode = Annotated[
+    Union[CandidateCondition, "CandidateGroup"], Field(discriminator="type")
+]
+
+
+class CandidateGroup(BaseModel):
+    """Logical grouping of extracted candidate conditions and child groups (decision tree)."""
+
+    type: Literal["group"] = "group"
+    node_id: str | None = Field(default=None, description="Unique node ID in the decision tree")
+    group_name: str = Field(default="Default Group")
+    operator: Literal["AND", "OR"] = "AND"
+    conditions: list[CandidateCondition] = Field(default_factory=list)
+    children: list[CandidateNode] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def sync_children_and_conditions(self) -> CandidateGroup:
+        """Keep legacy conditions list and recursive children list synchronized."""
+        if not self.children and self.conditions:
+            self.children = list(self.conditions)
+        return self
+
+
+CandidateGroup.model_rebuild()
+
+
+class RuleExtractionAST(BaseModel):
+    """Structured extraction tree produced by extractor."""
+
+    groups: list[CandidateGroup] = Field(default_factory=list)
+
+
+class RuleExtractionRequest(BaseModel):
+    """Request payload to trigger rule extraction on a snapshot."""
+
+    force_strategy: Literal["llm", "nlp", "auto"] | None = "auto"
+    scheme_id: uuid.UUID | None = None
+    language: str | None = "en"
+
+
+class RuleCandidateOut(BaseModel):
+    """Full candidate representation with provenance and review details."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    candidate_id: uuid.UUID
+    source_document_id: uuid.UUID
+    scheme_id: uuid.UUID | None = None
+    resource_id: uuid.UUID | None = None
+
+    group_name: str
+    group_operator: str
+    group_priority: int
+
+    parameter_name: str
+    operator: str
+    required_value: str
+    unit: str | None = None
+    rule_description: str | None = None
+    rule_priority: int = 1
+    failure_stage_code: str | None = None
+    remedy_template: str | None = None
+
+    source_text: str
+    source_span: str | None = None
+    source_page: int | None = None
+    source_section: str | None = None
+    source_reference: str | None = None
+
+    extraction_method: str
+    model_provider: str | None = None
+    model_version: str | None = None
+    confidence: float | None = None
+
+    status: str
+    reviewed_by_user_id: uuid.UUID | None = None
+    reviewed_at: datetime | None = None
+    review_notes: str | None = None
+
+    extracted_at: datetime
+    created_at: datetime
+    updated_at: datetime
+
+    # Associated metadata for UI convenience
+    document_name: str | None = None
+    document_url: str | None = None
+    scheme_name: str | None = None
+    resource_name: str | None = None
+
+    # Decision tree representation and natural explanation
+    rule_tree: CandidateGroup | None = None
+    human_explanation: str | None = None
+
+
+class RuleCandidateUpdate(BaseModel):
+    """Admin updates to a candidate rule before approval."""
+
+    parameter_name: str | None = None
+    operator: str | None = None
+    required_value: str | None = None
+    unit: str | None = None
+    rule_description: str | None = None
+    group_name: str | None = None
+    group_operator: Literal["AND", "OR"] | None = None
+    failure_stage_code: str | None = None
+    # Visual decision tree update
+    rule_tree: CandidateGroup | None = None
+
+
+class RuleCandidateReviewDecision(BaseModel):
+    """Decision submitted during candidate review."""
+
+    decision: Literal["IN_REVIEW", "APPROVED", "REJECTED", "CHANGES_REQUESTED"]
+    review_notes: str | None = None
+
+
+class RuleExtractionSummary(BaseModel):
+    """Summary of extraction result."""
+
+    source_document_id: uuid.UUID
+    scheme_id: uuid.UUID | None = None
+    extraction_method: str
+    model_provider: str | None = None
+    model_version: str | None = None
+    extracted_count: int
+    extracted_at: datetime
+    candidates: list[RuleCandidateOut] = Field(default_factory=list)
+

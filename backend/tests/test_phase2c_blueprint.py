@@ -428,6 +428,7 @@ V2_COMMON = {
     "AREA_TYPE": "URBAN",
     "ANNUAL_INCOME": 180000,
     "POVERTY_CATEGORY": "BPL",
+    "CURRENTLY_STUDYING": False,
     "HAS_AADHAAR": True,
     "OWNS_HOUSE": False,
 }

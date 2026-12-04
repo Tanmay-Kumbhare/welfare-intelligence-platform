@@ -39,9 +39,12 @@ async def test_full_profile_joins_singleton_profiles_and_selects_facts():
     assert "LEFT OUTER JOIN tbl_demographic_profile" in sql
     assert "LEFT OUTER JOIN tbl_financial_profile" in sql
     assert "LEFT OUTER JOIN tbl_location_profile" in sql
-    # Profile facts remain a separate select-in collection query, preventing
-    # row multiplication while making all fact resolution in-memory.
-    assert len(stmt._with_options) == 4
+    # Collection relationships (education_records + profile_facts) stay as
+    # selectinload options rather than outer joins on the main SELECT,
+    # preventing row multiplication while still preloading everything needed.
+    assert "tbl_education_record" not in sql
+    assert "tbl_profile_fact" not in sql
+    assert len(stmt._with_options) == 5
 
 
 @pytest.mark.asyncio

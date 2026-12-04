@@ -70,10 +70,10 @@ async def require_same_citizen(
 ) -> None:
     """Ownership guard for citizen-scoped endpoints.
 
-    When the request is unauthenticated (user is None), 401 Unauthorized is raised.
+    When the request is unauthenticated (user is None), raise 401 Unauthorized.
     When the request is authenticated, the citizen_id must belong to the
-    authenticated user — otherwise 403 Forbidden is raised.
-    ADMINs bypass.
+    authenticated user — otherwise 403 Forbidden. ADMINs bypass (they have
+    the dedicated admin API).
     """
     if user is None:
         raise HTTPException(

@@ -1,4 +1,4 @@
-﻿"""
+"""
 Async SQLAlchemy engine and session factory.
 All database access flows through the get_db() dependency injected into routes.
 """
@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.pool import NullPool
 
 from app.config import get_settings
 
@@ -21,15 +22,24 @@ settings = get_settings()
 # ------------------------------------------------------------------
 # Engine
 # ------------------------------------------------------------------
-# pool_pre_ping=True: reconnect automatically after idle disconnects
-#   (common with Supabase which closes idle connections after ~5 min)
-engine = create_async_engine(
-    settings.DATABASE_URL,
-    pool_size=settings.DB_POOL_SIZE,
-    max_overflow=settings.DB_MAX_OVERFLOW,
-    pool_pre_ping=True,
-    echo=settings.is_development,  # Log SQL only in development
-)
+# Under test mode (TESTING=1 / APP_ENV=test), NullPool prevents cross-loop
+# asyncpg connection reuse across TestClient and pytest-asyncio event loops.
+if settings.is_testing:
+    engine = create_async_engine(
+        settings.DATABASE_URL,
+        poolclass=NullPool,
+        echo=False,
+    )
+else:
+    # pool_pre_ping=True: reconnect automatically after idle disconnects
+    #   (common with Supabase which closes idle connections after ~5 min)
+    engine = create_async_engine(
+        settings.DATABASE_URL,
+        pool_size=settings.DB_POOL_SIZE,
+        max_overflow=settings.DB_MAX_OVERFLOW,
+        pool_pre_ping=True,
+        echo=settings.is_development,  # Log SQL only in development
+    )
 
 # ------------------------------------------------------------------
 # Session factory

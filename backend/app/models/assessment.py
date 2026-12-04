@@ -1,4 +1,4 @@
-﻿"""
+"""
 Eligibility Assessment ORM model.
 
 Table: tbl_eligibility_assessment
@@ -35,7 +35,7 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
@@ -95,6 +95,17 @@ class EligibilityAssessment(Base):
     confidence_score: Mapped[float | None] = mapped_column(Numeric(4, 3))
     # Engine version that produced this assessment (e.g. "v1.deterministic").
     assessment_version: Mapped[str | None] = mapped_column(String(50))
+    # Phase 3D: Pinned published scheme rule version
+    rule_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "tbl_scheme_rule_version.version_id",
+            ondelete="SET NULL",
+            name="fk_assessment_rule_version",
+        ),
+        nullable=True,
+    )
+    scheme_version_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -104,7 +115,12 @@ class EligibilityAssessment(Base):
 
     citizen: Mapped["CitizenMaster"] = relationship(back_populates="assessments")  # type: ignore[name-defined]
     scheme: Mapped["SchemeMaster"] = relationship(back_populates="assessments")  # type: ignore[name-defined]
+    rule_version: Mapped["SchemeRuleVersion | None"] = relationship(foreign_keys=[rule_version_id])
 
     def __repr__(self) -> str:
         status = self.eligibility_status or ("ELIGIBLE" if self.eligibility_result else "INELIGIBLE")
         return f"<EligibilityAssessment {self.citizen_id} → {self.scheme_id}: {status}>"
+
+
+# Deferred import to avoid circular reference
+from app.models.scheme_rule_version import SchemeRuleVersion  # noqa: E402, F401

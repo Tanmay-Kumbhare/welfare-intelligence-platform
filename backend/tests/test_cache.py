@@ -1,136 +1,191 @@
 """
-Reference-data TTL cache tests.
+Redis cache service & reference-data cache contract tests.
 
-Covers: hit, miss, expiry, invalidation (single key + prefix), graceful
-fallback when the cache backend raises, and payload identity between the
-cached and uncached read paths (API contract preservation).
-
-The cache is process-local and bounded; tests restore global state via
-fixtures so the seeded demo data and other test modules are unaffected.
+Covers: hit, miss, TTL handling, deletion (single key + prefix), clear_all/stats,
+get_or_set cache-aside behavior, graceful fallback when Redis errors, key
+builders / invalidation hooks, and payload identity between cached and DB-backed
+API reads (using isolated Redis DB 15 and isolated test DB via conftest.py).
 """
 
 from __future__ import annotations
 
-import time
+import asyncio
 import uuid
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app.cache import (
-    TTLCache,
+    RedisCacheService,
     cache,
+    citizen_facts_key,
+    citizen_key,
+    eligibility_result_key,
     form_active_key,
     forms_list_key,
+    invalidate_citizen,
+    invalidate_citizen_facts,
     invalidate_form,
     invalidate_schemes,
     scheme_detail_key,
+    scheme_rules_key,
     schemes_all_key,
 )
-from app.schemas.scheme import SchemeDetailResponse, SchemeResponse
+from app.schemas.scheme import SchemeDetailResponse
+
+
+async def _reset_cache_service(target: RedisCacheService) -> None:
+    try:
+        await target.clear_all()
+    finally:
+        target._hits = 0
+        target._misses = 0
+        target._errors = 0
+        await target.close()
+
+
+def _run_cache_op(coro_fn, target: RedisCacheService = cache):
+    async def _runner():
+        try:
+            return await coro_fn()
+        finally:
+            await target.close()
+
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(_runner())
+    finally:
+        loop.close()
+
+
+@pytest.fixture(autouse=True)
+def clean_redis_cache():
+    _run_cache_op(lambda: _reset_cache_service(cache))
+    yield
+    _run_cache_op(lambda: _reset_cache_service(cache))
 
 
 # ----------------------------------------------------------------------
-# Unit tests: the TTLCache primitive
+# Unit / Contract tests: RedisCacheService
 # ----------------------------------------------------------------------
 
 
-class TestTTLCachePrimitive:
+class TestRedisCacheServiceContract:
     def test_miss_then_hit(self):
-        c = TTLCache()
-        assert c.get("k") is None          # miss
-        c.set("k", {"a": 1}, ttl_seconds=60)
-        assert c.get("k") == {"a": 1}      # hit
+        c = RedisCacheService()
 
-    def test_expiry(self):
-        c = TTLCache()
-        c.set("k", "v", ttl_seconds=0)     # non-positive TTL is never stored
-        assert c.get("k") is None
+        async def _check():
+            key = f"vidyasetu:test:miss_hit:{uuid.uuid4().hex}"
+            assert await c.get(key) is None  # miss
+            assert await c.set(key, {"a": 1}, ttl=60) is True
+            assert await c.get(key) == {"a": 1}  # hit
+            stats = await c.stats()
+            assert stats["hits"] == 1 and stats["misses"] == 1
 
-        c.set("k", "v", ttl_seconds=1)
-        # Force expiry without sleeping a full second of wall time.
-        c._store["k"].expires_at = time.monotonic() - 0.01
-        assert c.get("k") is None          # expired -> miss
-        assert "k" not in c._store         # stale entry dropped
+        _run_cache_op(_check, c)
 
-    def test_invalidate_single_key(self):
-        c = TTLCache()
-        c.set("a", 1, ttl_seconds=60)
-        c.set("b", 2, ttl_seconds=60)
-        c.invalidate("a")
-        assert c.get("a") is None
-        assert c.get("b") == 2
+    def test_non_positive_ttl_and_get_or_set(self):
+        c = RedisCacheService()
 
-    def test_invalidate_prefix(self):
-        c = TTLCache()
-        c.set("schemes:all", 1, ttl_seconds=60)
-        c.set("schemes:detail:x", 2, ttl_seconds=60)
-        c.set("forms:active:CODE", 3, ttl_seconds=60)
-        removed = c.invalidate_prefix("schemes:")
-        assert removed == 2
-        assert c.get("schemes:all") is None
-        assert c.get("schemes:detail:x") is None
-        assert c.get("forms:active:CODE") == 3
+        async def _check():
+            key_zero = f"vidyasetu:test:ttl0:{uuid.uuid4().hex}"
+            assert await c.set(key_zero, "v", ttl=0) is False
+            assert await c.get(key_zero) is None
 
-    def test_clear_and_stats(self):
-        c = TTLCache()
-        c.set("a", 1, ttl_seconds=60)
-        c.get("a")
-        c.get("missing")
-        stats = c.stats()
-        assert stats["hits"] == 1 and stats["misses"] == 1
-        assert stats["entries"] == 1
-        assert c.clear() == 1
-        assert c.stats()["entries"] == 0
+            key_aside = f"vidyasetu:test:aside:{uuid.uuid4().hex}"
+            calls = 0
 
-    def test_max_entries_bound(self):
-        c = TTLCache()
-        for i in range(1_100):
-            c.set(f"k{i}", i, ttl_seconds=60)
-        assert len(c._store) <= 1_000      # stays bounded
-        assert c.get("k0") is None         # oldest evicted
+            async def _fetch():
+                nonlocal calls
+                calls += 1
+                return {"loaded": True}
+
+            first = await c.get_or_set(key_aside, _fetch, ttl=60)
+            second = await c.get_or_set(key_aside, _fetch, ttl=60)
+            assert first == {"loaded": True}
+            assert second == {"loaded": True}
+            assert calls == 1
+
+        _run_cache_op(_check, c)
+
+    def test_delete_single_key(self):
+        c = RedisCacheService()
+
+        async def _check():
+            prefix = f"vidyasetu:test:del:{uuid.uuid4().hex}"
+            ka, kb = f"{prefix}:a", f"{prefix}:b"
+            await c.set(ka, 1, ttl=60)
+            await c.set(kb, 2, ttl=60)
+            assert await c.delete(ka) is True
+            assert await c.get(ka) is None
+            assert await c.get(kb) == 2
+
+        _run_cache_op(_check, c)
+
+    def test_delete_prefix_and_clear_all(self):
+        c = RedisCacheService()
+
+        async def _check():
+            ns = uuid.uuid4().hex
+            p_schemes = f"vidyasetu:test:{ns}:schemes:"
+            p_forms = f"vidyasetu:test:{ns}:forms:"
+            await c.set(f"{p_schemes}all", 1, ttl=60)
+            await c.set(f"{p_schemes}detail", 2, ttl=60)
+            await c.set(f"{p_forms}active", 3, ttl=60)
+
+            removed = await c.delete_prefix(p_schemes)
+            assert removed == 2
+            assert await c.get(f"{p_schemes}all") is None
+            assert await c.get(f"{p_schemes}detail") is None
+            assert await c.get(f"{p_forms}active") == 3
+
+            cleared = await c.clear_all()
+            assert cleared >= 1
+            assert (await c.stats())["entries"] == 0
+
+        _run_cache_op(_check, c)
 
     def test_disabled_cache_never_stores(self, monkeypatch):
-        c = TTLCache()
-        monkeypatch.setattr(type(c), "enabled", property(lambda self: False))
-        c.set("k", "v", ttl_seconds=60)
-        assert c.get("k") is None
+        c = RedisCacheService()
 
-    def test_graceful_fallback_on_internal_error(self, monkeypatch):
-        """A broken backend must degrade to misses, never raise."""
-        c = TTLCache()
-        c.set("k", "v", ttl_seconds=60)
+        async def _check():
+            key = f"vidyasetu:test:disabled:{uuid.uuid4().hex}"
+            monkeypatch.setattr(type(c), "enabled", property(lambda self: False))
+            assert await c.set(key, "v", ttl=60) is False
+            assert await c.get(key) is None
 
-        class BrokenStore(dict):
-            def get(self, key, default=None):
-                raise RuntimeError("cache backend down")
+        _run_cache_op(_check, c)
 
-        c._store = BrokenStore()
-        assert c.get("k") is None          # error -> miss, not exception
-        assert c.stats()["errors"] >= 1
-        # set() must also degrade: force the eviction path to fail by breaking
-        # the builtin min() the eviction uses.
-        def broken_min(*args, **kwargs):
-            raise RuntimeError("eviction failed")
+    def test_graceful_fallback_on_redis_error(self, monkeypatch):
+        """A broken Redis client must degrade cleanly, never raise."""
+        c = RedisCacheService()
 
-        monkeypatch.setattr("builtins.min", broken_min)
-        for i in range(1_100):  # exceed _MAX_ENTRIES to trigger eviction
-            c.set(f"k{i}", i, ttl_seconds=60)
-        assert c.stats()["errors"] >= 2     # swallowed, never raised
+        class BrokenClient:
+            async def get(self, key):
+                raise ConnectionError("redis down")
 
-    def test_invalidate_on_broken_store_is_safe(self):
-        c = TTLCache()
+            async def set(self, key, value, ex=None):
+                raise ConnectionError("redis down")
 
-        class BrokenStore(dict):
-            def pop(self, *a, **k):
-                raise RuntimeError("boom")
+            async def delete(self, *keys):
+                raise ConnectionError("redis down")
 
-            def keys(self):
-                return []
+            def scan_iter(self, match=None):
+                raise ConnectionError("redis down")
 
-        c._store = BrokenStore()
-        c.invalidate("anything")                       # must not raise
-        assert c.invalidate_prefix("p") == 0           # must not raise
-        assert c.clear() == 0                          # must not raise
+        async def _broken_get_client():
+            return BrokenClient()
+
+        monkeypatch.setattr(c, "get_client", _broken_get_client)
+
+        async def _check():
+            assert await c.get("vidyasetu:test:k") is None
+            assert await c.set("vidyasetu:test:k", {"v": 1}, ttl=60) is False
+            assert await c.delete("vidyasetu:test:k") is False
+            assert await c.delete_prefix("vidyasetu:test:") == 0
+            assert c._errors == 4
+
+        _run_cache_op(_check, c)
 
 
 # ----------------------------------------------------------------------
@@ -141,62 +196,77 @@ class TestTTLCachePrimitive:
 class TestKeysAndInvalidationHelpers:
     def test_key_builders(self):
         sid = uuid.uuid4()
-        assert schemes_all_key() == "schemes:all"
-        assert scheme_detail_key(sid) == f"schemes:detail:{sid}"
-        assert form_active_key("GENERAL") == "forms:active:GENERAL"
-        assert forms_list_key() == "forms:list"
+        cid = uuid.uuid4()
+        assert schemes_all_key() == "vidyasetu:schemes:list"
+        assert scheme_detail_key(sid) == f"vidyasetu:schemes:{sid}"
+        assert scheme_rules_key(sid) == f"vidyasetu:schemes:rules:{sid}"
+        assert form_active_key("GENERAL") == "vidyasetu:forms:GENERAL"
+        assert forms_list_key() == "vidyasetu:forms:list:all"
+        assert citizen_key(cid) == f"vidyasetu:citizens:{cid}"
+        assert citizen_facts_key(cid) == f"vidyasetu:citizen_facts:{cid}"
+        assert eligibility_result_key(cid, 2) == f"vidyasetu:eligibility:{cid}:2"
 
     def test_invalidate_schemes_prefix(self):
-        cache.set(schemes_all_key(), [{"x": 1}], ttl_seconds=60)
-        cache.set(scheme_detail_key("abc"), {"x": 1}, ttl_seconds=60)
-        cache.set(form_active_key("F"), {"x": 1}, ttl_seconds=60)
-        assert invalidate_schemes() == 2
-        assert cache.get(schemes_all_key()) is None
-        assert cache.get(form_active_key("F")) == {"x": 1}   # untouched
-        cache.invalidate(form_active_key("F"))
+        async def _check():
+            await cache.set(schemes_all_key(), [{"x": 1}], ttl=60)
+            await cache.set(scheme_detail_key("abc"), {"x": 1}, ttl=60)
+            await cache.set(form_active_key("F"), {"x": 1}, ttl=60)
 
-    def test_invalidate_form(self):
-        cache.set(form_active_key("F"), {"x": 1}, ttl_seconds=60)
-        cache.set(forms_list_key() + ":all", [{"x": 1}], ttl_seconds=60)
-        cache.set(schemes_all_key(), [{"x": 1}], ttl_seconds=60)
-        assert invalidate_form("F") == 2
-        assert cache.get(schemes_all_key()) == [{"x": 1}]    # untouched
-        cache.invalidate(schemes_all_key())
+            assert await invalidate_schemes() == 2
+            assert await cache.get(schemes_all_key()) is None
+            assert await cache.get(scheme_detail_key("abc")) is None
+            assert await cache.get(form_active_key("F")) == {"x": 1}
+
+        _run_cache_op(_check)
+
+    def test_invalidate_form_and_citizen(self):
+        async def _check():
+            cid = uuid.uuid4()
+            await cache.set(form_active_key("F"), {"x": 1}, ttl=60)
+            await cache.set(forms_list_key(), [{"x": 1}], ttl=60)
+            await cache.set(schemes_all_key(), [{"x": 1}], ttl=60)
+
+            assert await invalidate_form("F") == 2
+            assert await cache.get(form_active_key("F")) is None
+            assert await cache.get(forms_list_key()) is None
+            assert await cache.get(schemes_all_key()) == [{"x": 1}]
+
+            await cache.set(citizen_key(cid), {"c": 1}, ttl=60)
+            await cache.set(citizen_facts_key(cid), {"age": "30"}, ttl=60)
+            await cache.set(eligibility_result_key(cid), [{"ok": True}], ttl=60)
+            assert await invalidate_citizen_facts(cid) == 1
+            await cache.set(citizen_facts_key(cid), {"age": "30"}, ttl=60)
+            assert await invalidate_citizen(cid) == 3
+            assert await cache.get(citizen_key(cid)) is None
+            assert await cache.get(citizen_facts_key(cid)) is None
+            assert await cache.get(eligibility_result_key(cid)) is None
+
+        _run_cache_op(_check)
 
 
 # ----------------------------------------------------------------------
-# Integration: services really use the cache (FastAPI TestClient against
-# the real app; the DB is hit only on the miss path).
+# Integration: services use Redis cache and fall back cleanly when disabled
 # ----------------------------------------------------------------------
 
 
 @pytest.fixture(scope="module")
 def client():
-    from fastapi.testclient import TestClient
-
     from app.main import app
 
     with TestClient(app) as c:
         yield c
 
 
-@pytest.fixture(autouse=True)
-def clean_cache():
-    cache.clear()
-    yield
-    cache.clear()
-
-
 class TestServiceCacheIntegration:
     def test_scheme_list_hit_after_first_call(self, client):
         r1 = client.get("/api/v1/schemes/")
         assert r1.status_code == 200
-        assert cache.stats()["misses"] >= 1
+        assert cache._misses >= 1
 
         r2 = client.get("/api/v1/schemes/")
         assert r2.status_code == 200
         assert r2.json() == r1.json()
-        stats = cache.stats()
+        stats = _run_cache_op(cache.stats)
         assert stats["hits"] >= 1
         assert schemes_all_key() in stats["keys"]
 
@@ -209,15 +279,10 @@ class TestServiceCacheIntegration:
         assert r1.status_code == 200
         detail_cached = r1.json()
 
-        # Second read must come from cache and be identical.
         r2 = client.get(f"/api/v1/schemes/{scheme_id}")
         assert r2.json() == detail_cached
-        assert scheme_detail_key(scheme_id) in cache.stats()["keys"]
-
-        # Cached detail must deep-equal a freshly built DTO from the ORM.
-        # Fresh NullPool engine inside its own event loop — the TestClient's
-        # asyncpg connections belong to a different loop.
-        import asyncio
+        stats = _run_cache_op(cache.stats)
+        assert scheme_detail_key(scheme_id) in stats["keys"]
 
         from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
         from sqlalchemy.pool import NullPool
@@ -233,13 +298,13 @@ class TestServiceCacheIntegration:
                 session_factory = async_sessionmaker(engine, expire_on_commit=False)
                 async with session_factory() as session:
                     scheme = await SchemeRepository(session).get_by_id(scheme_id)
-                    # mode="json" matches what the API response carries
-                    # (UUIDs stringified by the JSON encoder).
-                    return SchemeDetailResponse.model_validate(scheme).model_dump(mode="json")
+                    return SchemeDetailResponse.model_validate(scheme).model_dump(
+                        mode="json"
+                    )
             finally:
                 await engine.dispose()
 
-        assert detail_cached == asyncio.run(_fresh())
+        assert detail_cached == _run_cache_op(_fresh)
 
     def test_form_active_hit(self, client):
         r1 = client.get("/api/v1/forms/GENERAL_CITIZEN_PROFILE")
@@ -248,16 +313,16 @@ class TestServiceCacheIntegration:
 
         r2 = client.get("/api/v1/forms/GENERAL_CITIZEN_PROFILE")
         assert r2.json() == payload
-        assert form_active_key("GENERAL_CITIZEN_PROFILE") in cache.stats()["keys"]
+        stats = _run_cache_op(cache.stats)
+        assert form_active_key("GENERAL_CITIZEN_PROFILE") in stats["keys"]
 
     def test_invalidation_helper_clears_scheme_cache(self, client):
-        # Populate
         first = client.get("/api/v1/schemes/").json()
-        assert schemes_all_key() in cache.stats()["keys"]
-        # Invalidate the way the admin mutation does
-        invalidate_schemes()
-        assert cache.get(schemes_all_key()) is None
-        # Next read repopulates with identical content
+        assert schemes_all_key() in _run_cache_op(cache.stats)["keys"]
+
+        _run_cache_op(invalidate_schemes)
+        assert _run_cache_op(lambda: cache.get(schemes_all_key())) is None
+
         second = client.get("/api/v1/schemes/").json()
         assert second == first
 
@@ -265,5 +330,5 @@ class TestServiceCacheIntegration:
         monkeypatch.setattr(type(cache), "enabled", property(lambda self: False))
         r = client.get("/api/v1/schemes/")
         assert r.status_code == 200
-        assert cache.stats()["entries"] == 0            # nothing stored
+        assert _run_cache_op(cache.stats)["entries"] == 0
         assert r.json(), "DB fallback must still serve data"

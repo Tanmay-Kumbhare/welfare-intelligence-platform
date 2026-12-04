@@ -60,19 +60,51 @@ def get_rule_weight(rule: SchemeEligibilityRule) -> int:
 
 
 class EligibilityEngine:
-    """Core rule evaluation engine."""
+    """Core rule evaluation engine supporting legacy 2-level groups and recursive canonical AST."""
 
     def evaluate_scheme(
         self,
         citizen: CitizenMaster,
         scheme: SchemeMaster,
         facts_dict: dict[str, Any] | None = None,
+        rule_version: Any | None = None,
     ) -> Tuple[bool, dict[str, Any], str]:
         """
         Evaluate a single scheme for a citizen.
         Accepts optional preloaded facts_dict for O(1) bulk fact resolution.
+        Accepts optional rule_version (SchemeRuleVersion) for explicit version pinning.
+
+        Dual-mode dispatch:
+        1. If explicit rule_version supplied or scheme has active_rule_version with a rule_tree:
+           -> evaluate_ast (recursive canonical AST evaluation)
+        2. Otherwise:
+           -> _evaluate_scheme_legacy (existing 2-level group/rule evaluation unchanged)
+
         Returns: (overall_result, evaluation_details_jsonb, reason)
         """
+        target_version = rule_version or getattr(scheme, "active_rule_version", None)
+        if target_version is not None and getattr(target_version, "rule_tree", None):
+            return self.evaluate_ast(
+                citizen=citizen,
+                scheme=scheme,
+                rule_tree=target_version.rule_tree,
+                facts_dict=facts_dict,
+                rule_version=target_version,
+            )
+
+        return self._evaluate_scheme_legacy(
+            citizen=citizen,
+            scheme=scheme,
+            facts_dict=facts_dict,
+        )
+
+    def _evaluate_scheme_legacy(
+        self,
+        citizen: CitizenMaster,
+        scheme: SchemeMaster,
+        facts_dict: dict[str, Any] | None = None,
+    ) -> Tuple[bool, dict[str, Any], str]:
+        """Existing legacy 2-level group/rule evaluation for unversioned schemes."""
         group_results = []
         total_rules = 0
         passed_rules_count = 0
@@ -200,6 +232,337 @@ class EligibilityEngine:
                 reason = f"No valid eligibility criteria defined for {scheme.scheme_name}."
 
         return overall_result, evaluation_details, reason
+
+    def evaluate_ast(
+        self,
+        citizen: CitizenMaster,
+        scheme: SchemeMaster,
+        rule_tree: dict[str, Any] | Any,
+        facts_dict: dict[str, Any] | None = None,
+        rule_version: Any | None = None,
+    ) -> Tuple[bool, dict[str, Any], str]:
+        """
+        Evaluate a scheme recursively from its canonical rule AST.
+        Supports CandidateGroup and CandidateCondition nested at arbitrary depth.
+        Preserves Kleene tri-state semantics, diagnostics, scoring, and explainability.
+        """
+        if hasattr(rule_tree, "model_dump"):
+            tree_dict = rule_tree.model_dump(mode="json")
+        elif hasattr(rule_tree, "dict"):
+            tree_dict = rule_tree.dict()
+        elif isinstance(rule_tree, dict):
+            tree_dict = rule_tree
+        else:
+            tree_dict = dict(rule_tree)
+
+        # Normalize root: if tree has "groups" list (e.g. RuleExtractionAST), wrap into root group
+        if "groups" in tree_dict and "type" not in tree_dict and "operator" not in tree_dict:
+            tree_dict = {
+                "type": "group",
+                "group_name": "Root",
+                "operator": getattr(scheme, "group_combining_operator", "AND") or "AND",
+                "children": tree_dict["groups"],
+            }
+
+        ast_result = self._evaluate_ast_node(tree_dict, citizen, facts_dict=facts_dict)
+        overall_status = ast_result.get("status", "FAIL")
+        overall_result = (overall_status == "PASS")
+
+        # Leaf-level analysis & diagnostics
+        all_leaves: list[dict[str, Any]] = []
+        self._collect_leaf_conditions(ast_result, all_leaves)
+
+        total_rules = len(all_leaves)
+        passed_rules_count = sum(1 for c in all_leaves if c["passed"])
+        failed_rules_count = sum(1 for c in all_leaves if c["status"] == "FAIL")
+        missing_rules_count = sum(1 for c in all_leaves if c["is_missing"])
+        total_weight = sum(c["weight"] for c in all_leaves)
+        passed_weight = sum(c["weight"] for c in all_leaves if c["passed"])
+
+        matched_rules = [c["description"] for c in all_leaves if c["passed"]]
+
+        # Blocker collection: find which unsatisfied conditions actively blocked eligibility
+        blockers = self._collect_ast_blockers(ast_result)
+        failed_mandatory_rules = [b["description"] for b in blockers]
+
+        # Failed rules & unknown rules for explainability
+        failed_rules = []
+        unknown_rules = []
+        if not overall_result:
+            for b in blockers:
+                if b["is_missing"]:
+                    unknown_rules.append(f"{b['description']} (Not provided)")
+                    failed_rules.append(f"{b['description']} (Not provided)")
+                else:
+                    failed_rules.append(b["description"])
+
+        # Tri-state canonical status & scoring
+        if overall_status == "PASS":
+            eligibility_status = "ELIGIBLE"
+            reason = f"Citizen meets all criteria for {scheme.scheme_name}."
+            match_score = 100
+            rule_match_score = 100.0
+        elif overall_status == "UNKNOWN":
+            eligibility_status = "INSUFFICIENT_INFORMATION"
+            missing_descriptions = [f"{b['description']} (Not provided)" for b in blockers if b["is_missing"]]
+            reason = f"Insufficient profile information to determine eligibility for {scheme.scheme_name}: {', '.join(missing_descriptions or failed_rules)}"
+            rule_match_score = (
+                round((passed_rules_count / total_rules) * 100.0, 1)
+                if total_rules > 0
+                else 0.0
+            )
+            match_score = (
+                round((passed_weight / total_weight) * 100)
+                if total_weight > 0
+                else 0
+            )
+        else:  # FAIL
+            eligibility_status = "NOT_ELIGIBLE"
+            reason = f"Does not meet criteria: {', '.join(failed_rules or failed_mandatory_rules)}"
+            rule_match_score = (
+                round((passed_rules_count / total_rules) * 100.0, 1)
+                if total_rules > 0
+                else 0.0
+            )
+            match_score = (
+                round((passed_weight / total_weight) * 100)
+                if total_weight > 0
+                else 0
+            )
+
+        # Build synthesized legacy-compatible groups representation for GapAnalysis & Simulation
+        groups_compat = self._build_legacy_compatible_groups(ast_result)
+
+        version_id_str = None
+        version_num = None
+        if rule_version is not None:
+            version_id_str = str(getattr(rule_version, "version_id", None) or "") or None
+            version_num = getattr(rule_version, "version_number", None)
+
+        evaluation_details = {
+            "overall_result": overall_result,
+            "eligibility_status": eligibility_status,
+            "match_score": match_score,
+            "rule_match_score": rule_match_score,
+            "total_rules": total_rules,
+            "passed_rules": passed_rules_count,
+            "passed_rules_count": passed_rules_count,
+            "failed_rules_count": failed_rules_count,
+            "missing_rules_count": missing_rules_count,
+            "total_weight": total_weight,
+            "passed_weight": passed_weight,
+            "matched_rules": matched_rules,
+            "failed_rules": failed_rules,
+            "unknown_rules": unknown_rules,
+            "failed_mandatory_rules": failed_mandatory_rules,
+            "group_combining_operator": getattr(scheme, "group_combining_operator", "AND"),
+            "groups": groups_compat,
+            "ast_evaluation": ast_result,
+            "rule_version_id": version_id_str,
+            "scheme_version_number": version_num,
+            "engine_version": "v2.ast",
+        }
+
+        return overall_result, evaluation_details, reason
+
+    def _evaluate_ast_node(
+        self,
+        node: dict[str, Any] | Any,
+        citizen: CitizenMaster,
+        facts_dict: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """
+        Recursively evaluate an AST node (condition or group) against citizen facts.
+        Implements Kleene 3-valued logic: PASS (True), FAIL (False), UNKNOWN (None).
+        """
+        if hasattr(node, "model_dump"):
+            node_dict = node.model_dump(mode="json")
+        elif hasattr(node, "dict"):
+            node_dict = node.dict()
+        elif isinstance(node, dict):
+            node_dict = node
+        else:
+            node_dict = dict(node)
+
+        node_type = node_dict.get("type")
+        if not node_type:
+            if "parameter_name" in node_dict:
+                node_type = "condition"
+            else:
+                node_type = "group"
+
+        if node_type == "condition":
+            param = node_dict.get("parameter_name", "")
+            operator = node_dict.get("operator", "==")
+            required = str(node_dict.get("required_value", ""))
+            desc = node_dict.get("rule_description") or f"{param} {operator} {required}"
+            weight = node_dict.get("weight")
+            if weight is None or not isinstance(weight, (int, float)) or weight <= 0:
+                weight = DEFAULT_PARAMETER_WEIGHTS.get(param.lower(), 5)
+            else:
+                weight = int(weight)
+
+            actual = self._resolve_parameter(citizen, param, facts_dict=facts_dict)
+            is_missing = actual is None
+
+            if is_missing:
+                status = "UNKNOWN"
+                passed = False
+            else:
+                passed = self._apply_operator(actual, operator, required)
+                status = "PASS" if passed else "FAIL"
+
+            return {
+                "type": "condition",
+                "node_id": node_dict.get("node_id"),
+                "parameter": param,
+                "parameter_name": param,
+                "operator": operator,
+                "required": required,
+                "required_value": required,
+                "actual": actual,
+                "passed": passed,
+                "is_missing": is_missing,
+                "status": status,
+                "description": desc,
+                "rule_description": desc,
+                "weight": weight,
+            }
+
+        else:  # group
+            operator = str(node_dict.get("operator", "AND")).upper()
+            if operator not in ("AND", "OR"):
+                operator = "AND"
+
+            group_name = node_dict.get("group_name", "Group")
+            raw_children = node_dict.get("children")
+            if raw_children is None:
+                raw_children = node_dict.get("conditions") or []
+
+            child_evals = [
+                self._evaluate_ast_node(child, citizen, facts_dict=facts_dict)
+                for child in raw_children
+            ]
+
+            # Kleene 3-valued combination
+            if not child_evals:
+                if operator == "AND":
+                    status = "PASS"
+                    passed = True
+                else:  # OR
+                    status = "FAIL"
+                    passed = False
+            elif operator == "AND":
+                # Conjunction: Any FAIL -> FAIL; else any UNKNOWN -> UNKNOWN; else PASS
+                if any(c["status"] == "FAIL" for c in child_evals):
+                    status = "FAIL"
+                    passed = False
+                elif any(c["status"] == "UNKNOWN" for c in child_evals):
+                    status = "UNKNOWN"
+                    passed = False
+                else:
+                    status = "PASS"
+                    passed = True
+            else:  # OR
+                # Disjunction: Any PASS -> PASS; else any UNKNOWN -> UNKNOWN; else FAIL
+                if any(c["status"] == "PASS" for c in child_evals):
+                    status = "PASS"
+                    passed = True
+                elif any(c["status"] == "UNKNOWN" for c in child_evals):
+                    status = "UNKNOWN"
+                    passed = False
+                else:
+                    status = "FAIL"
+                    passed = False
+
+            return {
+                "type": "group",
+                "node_id": node_dict.get("node_id"),
+                "group_name": group_name,
+                "operator": operator,
+                "status": status,
+                "passed": passed,
+                "children": child_evals,
+            }
+
+    def _collect_ast_blockers(self, node: dict[str, Any]) -> list[dict[str, Any]]:
+        """
+        Recursively identify condition leaves that actively blocked this node from passing.
+        If a node passed, it contributes 0 blockers.
+        If an OR group failed/unknown, all unfulfilled branches blocked it.
+        If an AND group failed/unknown, only unfulfilled branches blocked it.
+        """
+        if node.get("passed", False):
+            return []
+
+        if node.get("type") == "condition":
+            return [node]
+
+        # Group node with passed == False
+        blockers: list[dict[str, Any]] = []
+        for child in node.get("children", []):
+            if not child.get("passed", False):
+                blockers.extend(self._collect_ast_blockers(child))
+        return blockers
+
+    def _collect_leaf_conditions(self, node: dict[str, Any], acc: list[dict[str, Any]]) -> None:
+        """Collect all condition nodes across the AST in preorder traversal."""
+        if node.get("type") == "condition":
+            acc.append(node)
+        else:
+            for child in node.get("children", []):
+                self._collect_leaf_conditions(child, acc)
+
+    def _build_legacy_compatible_groups(self, ast_result: dict[str, Any]) -> list[dict[str, Any]]:
+        """
+        Synthesize flat groups representation expected by GapAnalysisService and SimulationService.
+        Traverses groups in the AST; each group contains its immediate condition leaves.
+        For OR groups that evaluated to PASS, non-passing conditions are marked passed=True
+        in the synthesized representation so GapAnalysisService does not report false gaps
+        for satisfied alternative branches.
+        """
+        groups: list[dict[str, Any]] = []
+
+        def traverse_group(g_node: dict[str, Any]) -> None:
+            if g_node.get("type") != "group":
+                return
+
+            op = g_node.get("operator", "AND")
+            g_passed = g_node.get("passed", False)
+            rules = []
+
+            for child in g_node.get("children", []):
+                if child.get("type") == "condition":
+                    r_copy = dict(child)
+                    # If this is an OR group that passed, mark unpassed alternatives as passed
+                    # in the flat group view to prevent false gaps in GapAnalysisService
+                    if op == "OR" and g_passed and not r_copy["passed"]:
+                        r_copy["passed"] = True
+                        r_copy["status"] = "PASS"
+                    rules.append(r_copy)
+
+            if rules:
+                groups.append({
+                    "group_name": g_node.get("group_name", "Group"),
+                    "intra_group_operator": op,
+                    "group_passed": g_passed,
+                    "rules": rules,
+                })
+
+            for child in g_node.get("children", []):
+                if child.get("type") == "group":
+                    traverse_group(child)
+
+        traverse_group(ast_result)
+        # If AST was just a single condition with no group wrapper
+        if not groups and ast_result.get("type") == "condition":
+            groups.append({
+                "group_name": "Root",
+                "intra_group_operator": "AND",
+                "group_passed": ast_result.get("passed", False),
+                "rules": [dict(ast_result)],
+            })
+        return groups
 
     def _fact_value(
         self, citizen: CitizenMaster, fact_code: str, facts_dict: dict[str, Any] | None = None

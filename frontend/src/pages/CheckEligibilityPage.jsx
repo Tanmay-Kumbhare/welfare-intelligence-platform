@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import {
   Check,
   CheckCircle2,
@@ -18,8 +18,6 @@ import {
 import Badge from "../components/ui/Badge";
 import Button from "../components/ui/Button";
 import Card from "../components/ui/Card";
-import Input from "../components/ui/Input";
-import Select from "../components/ui/Select";
 import { ErrorState, LoadingState } from "../components/ui/StatusStates";
 import {
   authService,
@@ -29,9 +27,10 @@ import {
   formSubmissionService,
   recommendationService,
 } from "../services/api";
-import { clearStoredCitizenId, getStoredCitizenId, setStoredCitizenId } from "../utils/citizenStorage";
+import { clearStoredCitizenId, setStoredCitizenId } from "../utils/citizenStorage";
 import FormSection from "../components/forms/FormSection";
 import FormProgress from "../components/forms/FormProgress";
+import ReviewStep from "../components/forms/ReviewStep";
 import {
   computeApplicableMap,
   computeProgress,
@@ -41,7 +40,6 @@ import {
 import { categoryLabel } from "../utils/ruleFormat";
 
 const FORM_CODE = "GENERAL_CITIZEN_PROFILE";
-const TODAY = new Date().toISOString().slice(0, 10);
 
 function formatTimestamp(ts) {
   if (!ts) return "Just now";
@@ -59,13 +57,21 @@ function formatTimestamp(ts) {
   }
 }
 
-function answersPayload(answersMap) {
+function answersPayload(answersMap, applicable) {
   return [...answersMap.entries()]
-    // Filter out null, undefined, and empty strings — the backend enum
-    // validators reject "" just as they reject missing values. This stops
-    // profile-prefilled but unanswered enum questions from causing 422s.
-    .filter(([, value]) => value !== null && value !== undefined && value !== "")
-    .map(([question_id, value]) => ({ question_id, value, source: "USER_INPUT" }));
+    .map(([question_id, value]) => ({
+      question_id,
+      // Explicit null clears previously saved answers when a field is hidden or emptied.
+      value:
+        applicable.get(question_id) === false ||
+        value === null ||
+        value === undefined ||
+        value === "" ||
+        (Array.isArray(value) && value.length === 0)
+          ? null
+          : value,
+      source: "USER_INPUT",
+    }));
 }
 
 function SchemeMeta({ scheme }) {
@@ -170,7 +176,6 @@ function MatchScoreBadge({ score, label = "Rule Match Score" }) {
 
 
 export default function CheckEligibilityPage() {
-  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const modeParam = searchParams.get("mode"); // 'form' to view questionnaire mode
 
@@ -178,7 +183,7 @@ export default function CheckEligibilityPage() {
   // ALL HOOKS DEFINED UNCONDITIONALLY AT THE TOP OF THE COMPONENT
   // ---------------------------------------------------------------------------
 
-  // Phase states: loading | no-citizen | ready | results | form | form-error
+  // Phase states: loading | unauthenticated | incomplete-profile | ready | results | form | form-error
   const [phase, setPhase] = useState("loading");
   const [citizen, setCitizen] = useState(null);
   const [evaluating, setEvaluating] = useState(false);
@@ -192,53 +197,79 @@ export default function CheckEligibilityPage() {
   const [currentStep, setCurrentStep] = useState(0);
   const [message, setMessage] = useState("");
   const [saveState, setSaveState] = useState("idle");
+  const [isReviewStep, setIsReviewStep] = useState(false);
   const [fieldErrors, setFieldErrors] = useState(() => new Map());
   const [loadKey, setLoadKey] = useState(0);
 
   const answersRef = useRef(answers);
-  answersRef.current = answers;
   const submissionInFlight = useRef(false);
+
+  useEffect(() => {
+    answersRef.current = answers;
+  }, [answers]);
 
   // 1. Initial Load: Authenticated User, Citizen & Form Definition
   useEffect(() => {
     let cancelled = false;
 
     const loadData = async () => {
-      let resolvedCitizen = null;
-      let isAuthenticated = false;
+      let me;
 
       try {
-        const me = await authService.me();
-        if (me?.data) {
-          isAuthenticated = true;
-          const cid = me.data.citizen_id;
-          if (cid && cid !== "null" && cid !== "undefined") {
-            const res = await citizenService.get(cid);
-            resolvedCitizen = res.data;
-          }
+        me = await authService.me();
+      } catch (err) {
+        if (cancelled) return;
+        if (err.response?.status === 401) {
+          clearStoredCitizenId();
+          setPhase("unauthenticated");
+        } else {
+          console.error("Unable to load the current user:", err);
+          setPhase("form-error");
         }
-      } catch {
-        isAuthenticated = false;
+        return;
       }
 
       if (cancelled) return;
 
-      if (!isAuthenticated) {
+      if (!me?.data) {
+        clearStoredCitizenId();
         setPhase("unauthenticated");
         return;
       }
 
-      if (!resolvedCitizen) {
+      const citizenId = me.data.citizen_id;
+      if (!citizenId || citizenId === "null" || citizenId === "undefined") {
+        clearStoredCitizenId();
         setPhase("incomplete-profile");
         return;
       }
 
-      let formDef = null;
+      setStoredCitizenId(citizenId);
+
+      let resolvedCitizen;
+      try {
+        const res = await citizenService.get(citizenId);
+        resolvedCitizen = res.data;
+      } catch (err) {
+        if (!cancelled) {
+          console.error("Unable to load the citizen profile:", err);
+          setPhase("form-error");
+        }
+        return;
+      }
+
+      let formDef;
       try {
         const formRes = await formService.getActive(FORM_CODE);
         formDef = formRes.data;
       } catch (err) {
-        if (modeParam === "form") throw err;
+        if (modeParam === "form") {
+          if (!cancelled) {
+            console.error("Unable to load the form definition:", err);
+            setPhase("form-error");
+          }
+          return;
+        }
         console.warn("Form definition load notice:", err);
       }
 
@@ -329,12 +360,19 @@ export default function CheckEligibilityPage() {
     if (phase !== "form" || !citizen || !form || submission) return;
     let cancelled = false;
 
-    ensureSubmission().then(async (draft) => {
-      if (cancelled || !draft) return;
-      const stored = storedAnswersByQuestionId(draft);
-      setSubmission(draft);
-      setAnswers(stored);
-    });
+    ensureSubmission()
+      .then((draft) => {
+        if (cancelled || !draft) return;
+        const stored = storedAnswersByQuestionId(draft);
+        setSubmission(draft);
+        setAnswers(stored);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          console.error("Unable to create or resume the profile submission:", err);
+          setPhase("form-error");
+        }
+      });
 
     return () => {
       cancelled = true;
@@ -353,6 +391,21 @@ export default function CheckEligibilityPage() {
   const completion = percentage(progress.answered, progress.total);
   const sectionsCount = form?.sections?.length ?? 0;
   const currentSection = form?.sections?.[currentStep] ?? null;
+  const reviewSections = useMemo(
+    () =>
+      (form?.sections ?? [])
+        .map((section) => ({
+          section,
+          items: section.questions
+            .filter((question) => applicable.get(question.question_id) !== false)
+            .map((question) => ({
+              question,
+              value: answers.get(question.question_id),
+            })),
+        }))
+        .filter(({ items }) => items.length > 0),
+    [form, applicable, answers],
+  );
 
   // Derived Scheme Results (Safe with null fallbacks)
   const eligibleSchemes = useMemo(() => resultsData?.eligible_schemes || [], [resultsData]);
@@ -364,7 +417,56 @@ export default function CheckEligibilityPage() {
       next.set(question.question_id, value);
       return next;
     });
+    setFieldErrors((current) => {
+      if (!current.has(question.question_id)) return current;
+      const next = new Map(current);
+      next.delete(question.question_id);
+      return next;
+    });
+    setMessage("");
   }, []);
+
+  const saveAnswers = useCallback(async () => {
+    if (!citizen?.citizen_id || !submission?.submission_id || !form) {
+      throw new Error("The form draft is not ready to save.");
+    }
+
+    const nowApplicable = computeApplicableMap(form.sections, answersRef.current);
+    const payload = answersPayload(answersRef.current, nowApplicable);
+
+    setSaveState("saving");
+    try {
+      const response = await formSubmissionService.update(submission.submission_id, {
+        citizen_id: citizen.citizen_id,
+        answers: payload,
+      });
+      setSubmission(response.data);
+      return response.data;
+    } finally {
+      setSaveState("idle");
+    }
+  }, [citizen, form, submission]);
+
+  const saveAndNavigate = useCallback(
+    async (targetStep) => {
+      setMessage("");
+      try {
+        await saveAnswers();
+        if (targetStep < 0) {
+          setPhase("ready");
+        } else if (targetStep >= sectionsCount) {
+          setIsReviewStep(true);
+        } else {
+          setCurrentStep(targetStep);
+          setIsReviewStep(false);
+        }
+      } catch (err) {
+        console.error("Unable to save form answers before navigation:", err);
+        setMessage("Unable to save your answers. Please try again.");
+      }
+    },
+    [saveAnswers, sectionsCount],
+  );
 
   const goToStep = useCallback(
     (index) => {
@@ -384,14 +486,7 @@ export default function CheckEligibilityPage() {
     ) return;
     setEvaluating(true);
     try {
-      const nowApplicable = computeApplicableMap(form.sections, answersRef.current);
-      const payload = answersPayload(answersRef.current).filter((answer) =>
-        nowApplicable.get(answer.question_id) !== false
-      );
-      await formSubmissionService.update(submission.submission_id, {
-        citizen_id: citizenId,
-        answers: payload,
-      });
+      await saveAnswers();
       await formSubmissionService.complete(submission.submission_id, { citizen_id: citizenId });
       await formSubmissionService.normalize(submission.submission_id, { citizen_id: citizenId });
 
@@ -403,11 +498,32 @@ export default function CheckEligibilityPage() {
     } catch (err) {
       console.error(err);
       setPhase("form");
-      setMessage("Failed to submit form answers.");
+      const missingRequired = err.response?.data?.detail?.missing_required;
+      if (Array.isArray(missingRequired)) {
+        const missingCodes = new Set(missingRequired);
+        const errors = new Map();
+        let firstMissingStep = null;
+        form.sections.forEach((section, sectionIndex) => {
+          section.questions.forEach((question) => {
+            if (missingCodes.has(question.question_code) || missingCodes.has(question.question_id)) {
+              errors.set(question.question_id, "This answer is required.");
+              if (firstMissingStep === null) firstMissingStep = sectionIndex;
+            }
+          });
+        });
+        setFieldErrors(errors);
+        if (firstMissingStep !== null) {
+          setCurrentStep(firstMissingStep);
+          setIsReviewStep(false);
+        }
+        setMessage("Some required answers are still missing.");
+      } else {
+        setMessage("Failed to submit form answers.");
+      }
     } finally {
       setEvaluating(false);
     }
-  }, [citizen, submission, form, runEligibilityCheck]);
+  }, [citizen, submission, form, saveAnswers, runEligibilityCheck]);
 
   // ---------------------------------------------------------------------------
   // CONDITIONAL VIEW RENDERING AFTER ALL HOOKS
@@ -510,29 +626,33 @@ export default function CheckEligibilityPage() {
   }
 
   // 2. Questionnaire Form View (if mode=form)
-  if (phase === "form" && form && currentSection) {
+  if (phase === "form" && form && !submission) {
+    return <LoadingState label="Preparing your saved answers..." />;
+  }
+
+  if (phase === "form" && form && (currentSection || isReviewStep)) {
     return (
       <div className="max-w-3xl mx-auto py-4">
         <div className="flex items-center justify-between mb-4">
-          <Button variant="ghost" size="sm" onClick={() => setPhase("ready")}>
+          <Button variant="ghost" size="sm" onClick={() => saveAndNavigate(-1)} disabled={saveState === "saving"}>
             <ChevronLeft className="h-4 w-4 mr-1" /> Back to Profile Summary
           </Button>
-          <span className="text-xs text-ink-soft">
-            Section {currentStep + 1} of {sectionsCount}
-          </span>
+          <span className="text-xs text-ink-soft">{isReviewStep ? "Review your answers" : `Section ${currentStep + 1} of ${sectionsCount}`}</span>
         </div>
         <div className="mb-6">
-          <h1 className="text-2xl font-bold text-ink mb-1">{form.form_name}</h1>
-          <p className="text-xs text-ink-soft">{form.description}</p>
-          <div className="mt-4">
-            <FormProgress
-              sections={form.sections}
-              currentStep={currentStep}
-              applicable={applicable}
-              answers={answers}
-              completionPercentage={completion}
-            />
-          </div>
+          <h1 className="text-2xl font-bold text-ink mb-1">{isReviewStep ? "Review your answers" : form.form_name}</h1>
+          <p className="text-xs text-ink-soft">{isReviewStep ? "Confirm your answers before submitting the profile." : form.description}</p>
+          {!isReviewStep && (
+            <div className="mt-4">
+              <FormProgress
+                sections={form.sections}
+                currentStep={currentStep}
+                applicable={applicable}
+                answers={answers}
+                completionPercentage={completion}
+              />
+            </div>
+          )}
         </div>
         {message && (
           <div className="mb-4">
@@ -540,32 +660,52 @@ export default function CheckEligibilityPage() {
           </div>
         )}
         <Card className="p-6">
-          <FormSection
-            section={currentSection}
-            answers={answers}
-            applicable={applicable}
-            onAnswerChange={answerQuestion}
-            fieldErrors={fieldErrors}
-            sectionIndex={currentStep}
-            totalSections={sectionsCount}
-          />
+          {isReviewStep ? (
+            <ReviewStep
+              reviewSections={reviewSections}
+              onEdit={(index) => {
+                goToStep(index);
+                setIsReviewStep(false);
+              }}
+            />
+          ) : (
+            <FormSection
+              section={currentSection}
+              answers={answers}
+              applicable={applicable}
+              onAnswerChange={answerQuestion}
+              fieldErrors={fieldErrors}
+              sectionIndex={currentStep}
+              totalSections={sectionsCount}
+            />
+          )}
           <div className="flex items-center justify-between mt-6 pt-4 border-t border-line">
             <Button
               type="button"
               variant="ghost"
-              onClick={() => goToStep(currentStep - 1)}
-              disabled={currentStep === 0}
+              onClick={() => {
+                if (isReviewStep) {
+                  setIsReviewStep(false);
+                } else if (currentStep > 0) {
+                  saveAndNavigate(currentStep - 1);
+                }
+              }}
+              disabled={saveState === "saving" || (!isReviewStep && currentStep === 0)}
             >
               <ChevronLeft className="h-4 w-4 mr-1" /> Back
             </Button>
             <div className="flex items-center gap-2">
-              {currentStep < sectionsCount - 1 ? (
-                <Button onClick={() => goToStep(currentStep + 1)}>
-                  Next Section <ChevronRight className="h-4 w-4 ml-1" />
+              {isReviewStep ? (
+                <Button onClick={submitFormAndEvaluate} disabled={evaluating || saveState === "saving"}>
+                  {evaluating ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : null} Submit &amp; Evaluate
                 </Button>
               ) : (
-                <Button onClick={submitFormAndEvaluate} disabled={evaluating}>
-                  {evaluating ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : null} Submit &amp; Evaluate
+                <Button
+                  onClick={() => saveAndNavigate(currentStep + 1)}
+                  disabled={saveState === "saving"}
+                >
+                  {saveState === "saving" ? "Saving..." : currentStep < sectionsCount - 1 ? "Next Section" : "Review Answers"}
+                  {saveState === "saving" ? null : <ChevronRight className="h-4 w-4 ml-1" />}
                 </Button>
               )}
             </div>

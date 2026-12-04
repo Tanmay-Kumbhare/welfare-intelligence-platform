@@ -28,7 +28,7 @@ def _extract_bearer_token(authorization: str | None) -> str | None:
 
 
 async def get_current_user(
-    authorization: str = Header(..., description="Bearer <session_token>"),
+    authorization: str | None = Header(None, description="Bearer <session_token>"),
     db: AsyncSession = Depends(get_db),
 ) -> UserAccount:
     """

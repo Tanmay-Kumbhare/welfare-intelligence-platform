@@ -42,13 +42,19 @@ class AuthRepository:
 
     async def get_by_google_id(self, google_id: str) -> UserAccount | None:
         result = await self.db.execute(
-            select(UserAccount).where(UserAccount.google_id == google_id).limit(1)
+            select(UserAccount)
+            .where(UserAccount.google_id == google_id)
+            .options(selectinload(UserAccount.roles))
+            .limit(1)
         )
         return result.scalar_one_or_none()
 
     async def get_by_digilocker_id(self, digilocker_id: str) -> UserAccount | None:
         result = await self.db.execute(
-            select(UserAccount).where(UserAccount.digilocker_id == digilocker_id).limit(1)
+            select(UserAccount)
+            .where(UserAccount.digilocker_id == digilocker_id)
+            .options(selectinload(UserAccount.roles))
+            .limit(1)
         )
         return result.scalar_one_or_none()
 

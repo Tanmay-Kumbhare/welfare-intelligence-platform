@@ -617,3 +617,240 @@ def test_sql_echo_defaults_to_false(monkeypatch):
         assert s.SQL_ECHO is False
     finally:
         get_settings.cache_clear()
+
+
+# ----------------------------------------------------------------------
+# Phase 4B Batch 1A Fix 1: In-place ProfileFact update freshness
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_inplace_and_new_profile_fact_freshness_lifecycle():
+    """Verify in-place ProfileFact updates (updated_at > eval_time) and new fact inserts
+    correctly invalidate assessment freshness without false positives from unchanged
+    or unrelated citizens' facts, while preserving tri-state outcomes."""
+    import asyncio
+    from app.models import ProfileFact, SchemeEligibilityRule, SchemeRuleGroup
+
+    suffix = uuid.uuid4().hex[:8]
+    user_id = uuid.uuid4()
+    other_user_id = uuid.uuid4()
+    citizen_id = uuid.uuid4()
+    other_citizen_id = uuid.uuid4()
+    scheme_el_id = uuid.uuid4()
+    scheme_nel_id = uuid.uuid4()
+    scheme_inf_id = uuid.uuid4()
+    token = issue_raw_token()
+
+    async with _TestSession() as session:
+        user = UserAccount(
+            user_id=user_id,
+            email=f"pf_cit_{suffix}@test.in",
+            password_hash=hash_password("Pass123!"),
+            full_name="Fact Fresh Citizen",
+        )
+        other_user = UserAccount(
+            user_id=other_user_id,
+            email=f"pf_other_{suffix}@test.in",
+            password_hash=hash_password("Pass123!"),
+            full_name="Unrelated Citizen",
+        )
+        session.add_all([user, other_user])
+        await session.flush()
+        session.add_all([UserRole(user_id=user_id, role="CITIZEN"), UserRole(user_id=other_user_id, role="CITIZEN")])
+
+        c_main = CitizenMaster(
+            citizen_id=citizen_id,
+            full_name="Fact Freshness Citizen",
+            date_of_birth=date(2000, 1, 1),
+            gender="MALE",
+            citizen_type="STUDENT",
+            profile_types=["STUDENT"],
+            owning_user_id=user_id,
+        )
+        c_other = CitizenMaster(
+            citizen_id=other_citizen_id,
+            full_name="Unrelated Fact Citizen",
+            date_of_birth=date(2000, 1, 1),
+            gender="FEMALE",
+            citizen_type="STUDENT",
+            profile_types=["STUDENT"],
+            owning_user_id=other_user_id,
+        )
+        session.add_all([c_main, c_other])
+        await session.flush()
+
+        session.add_all([
+            DemographicProfile(citizen_id=citizen_id, social_category="GENERAL", education_level="GRADUATE"),
+            FinancialProfile(citizen_id=citizen_id, annual_income=40000),
+            LocationProfile(citizen_id=citizen_id, state="Maharashtra"),
+            DemographicProfile(citizen_id=other_citizen_id, social_category="GENERAL", education_level="GRADUATE"),
+            FinancialProfile(citizen_id=other_citizen_id, annual_income=40000),
+            LocationProfile(citizen_id=other_citizen_id, state="Maharashtra"),
+        ])
+
+        # Open facts for main citizen and unrelated citizen
+        session.add_all([
+            ProfileFact(
+                citizen_id=citizen_id,
+                fact_code=f"pf_test_open_{suffix}",
+                fact_value="40000",
+                data_type="INTEGER",
+                source="USER_INPUT",
+            ),
+            ProfileFact(
+                citizen_id=other_citizen_id,
+                fact_code=f"pf_other_open_{suffix}",
+                fact_value="10000",
+                data_type="INTEGER",
+                source="USER_INPUT",
+            ),
+        ])
+
+        # Create three synthetic schemes exercising ELIGIBLE, NOT_ELIGIBLE, INSUFFICIENT_INFORMATION
+        for sid, name, param, op, val in [
+            (scheme_el_id, f"PF Eligible {suffix}", "age", ">=", "18"),
+            (scheme_nel_id, f"PF Ineligible {suffix}", "age", ">=", "80"),
+            (scheme_inf_id, f"PF InfoNeeded {suffix}", f"missing_fact_{suffix}", "==", "YES"),
+        ]:
+            s = SchemeMaster(scheme_id=sid, scheme_name=name, scheme_category="EDUCATION", status="ACTIVE")
+            session.add(s)
+            await session.flush()
+            g = SchemeRuleGroup(scheme_id=sid, group_name="G1", intra_group_operator="AND", group_priority=1)
+            session.add(g)
+            await session.flush()
+            session.add(
+                SchemeEligibilityRule(
+                    scheme_id=sid,
+                    group_id=g.group_id,
+                    parameter_name=param,
+                    operator=op,
+                    required_value=val,
+                )
+            )
+
+        await AuthRepository(session).create_session(user_id, token, ttl_hours=1.0)
+        await session.commit()
+
+    try:
+        headers = {"Authorization": f"Bearer {token}"}
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Evaluate citizen -> baseline timestamps & verify all 3 outcomes exist
+            r_eval = await client.post(f"/api/v1/eligibility/evaluate/{citizen_id}", headers=headers)
+            assert r_eval.status_code == 200
+
+            r1 = await client.get(f"/api/v1/recommendations/{citizen_id}", headers=headers)
+            assert r1.status_code == 200
+            d1 = r1.json()
+            assert d1["is_stale"] is False
+            assert d1["requires_reevaluation"] is False
+            assert d1["eligible_count"] >= 1
+            assert d1["ineligible_count"] >= 1
+            assert d1["information_needed_count"] >= 1
+
+            # 2. Unchanged fact flush & unrelated citizen fact mutation -> NO false staleness
+            await asyncio.sleep(0.05)
+            async with _TestSession() as session:
+                own_fact = (
+                    await session.execute(
+                        select(ProfileFact).where(
+                            ProfileFact.citizen_id == citizen_id,
+                            ProfileFact.fact_code == f"pf_test_open_{suffix}",
+                            ProfileFact.effective_until.is_(None),
+                        )
+                    )
+                ).scalar_one()
+                initial_created_at = own_fact.created_at
+                initial_updated_at = own_fact.updated_at
+
+                # Mutate unrelated citizen's open fact
+                other_fact = (
+                    await session.execute(
+                        select(ProfileFact).where(
+                            ProfileFact.citizen_id == other_citizen_id,
+                            ProfileFact.fact_code == f"pf_other_open_{suffix}",
+                            ProfileFact.effective_until.is_(None),
+                        )
+                    )
+                ).scalar_one()
+                other_fact.fact_value = "99999"
+                await session.commit()
+
+            r_unchanged = await client.get(f"/api/v1/recommendations/{citizen_id}", headers=headers)
+            assert r_unchanged.status_code == 200
+            d_un = r_unchanged.json()
+            assert d_un["is_stale"] is False
+            assert d_un["requires_reevaluation"] is False
+
+            # 3. Update existing open ProfileFact in-place WITHOUT changing created_at
+            await asyncio.sleep(0.05)
+            async with _TestSession() as session:
+                own_fact = (
+                    await session.execute(
+                        select(ProfileFact).where(
+                            ProfileFact.citizen_id == citizen_id,
+                            ProfileFact.fact_code == f"pf_test_open_{suffix}",
+                            ProfileFact.effective_until.is_(None),
+                        )
+                    )
+                ).scalar_one()
+                own_fact.fact_value = "65000"
+                await session.commit()
+                await session.refresh(own_fact)
+                assert own_fact.created_at == initial_created_at
+                assert own_fact.updated_at > initial_updated_at
+
+            r_inplace = await client.get(f"/api/v1/recommendations/{citizen_id}", headers=headers)
+            assert r_inplace.status_code == 200
+            d_in = r_inplace.json()
+            assert d_in["is_stale"] is True
+            assert d_in["requires_reevaluation"] is True
+            assert d_in["reevaluation_reason"] == "profile_updated"
+            all_items = d_in["eligible_schemes"] + d_in["ineligible_schemes"] + d_in["information_needed_schemes"]
+            assert len(all_items) >= 3
+            assert all(item["is_stale"] is True for item in all_items)
+
+            # Re-evaluate clears staleness and keeps all three outcomes
+            await asyncio.sleep(0.05)
+            r_eval2 = await client.post(f"/api/v1/eligibility/evaluate/{citizen_id}", headers=headers)
+            assert r_eval2.status_code == 200
+            r_clear = await client.get(f"/api/v1/recommendations/{citizen_id}", headers=headers)
+            d_clear = r_clear.json()
+            assert d_clear["is_stale"] is False
+            assert d_clear["requires_reevaluation"] is False
+            assert d_clear["eligible_count"] >= 1
+            assert d_clear["ineligible_count"] >= 1
+            assert d_clear["information_needed_count"] >= 1
+
+            # 4. Newly inserted ProfileFact still triggers staleness
+            await asyncio.sleep(0.05)
+            async with _TestSession() as session:
+                session.add(
+                    ProfileFact(
+                        citizen_id=citizen_id,
+                        fact_code=f"pf_test_new_{suffix}",
+                        fact_value="YES",
+                        data_type="STRING",
+                        source="USER_INPUT",
+                    )
+                )
+                await session.commit()
+
+            r_new_fact = await client.get(f"/api/v1/recommendations/{citizen_id}", headers=headers)
+            d_nf = r_new_fact.json()
+            assert d_nf["is_stale"] is True
+            assert d_nf["requires_reevaluation"] is True
+            assert d_nf["reevaluation_reason"] == "profile_updated"
+    finally:
+        await cache.delete(citizen_key(citizen_id))
+        await cache.delete(citizen_key(other_citizen_id))
+        async with _TestSession() as session:
+            await session.execute(delete(EligibilityAssessment).where(EligibilityAssessment.citizen_id.in_([citizen_id, other_citizen_id])))
+            await session.execute(delete(ProfileFact).where(ProfileFact.citizen_id.in_([citizen_id, other_citizen_id])))
+            await session.execute(delete(SchemeMaster).where(SchemeMaster.scheme_id.in_([scheme_el_id, scheme_nel_id, scheme_inf_id])))
+            await session.execute(delete(CitizenMaster).where(CitizenMaster.citizen_id.in_([citizen_id, other_citizen_id])))
+            await session.execute(delete(UserSession).where(UserSession.user_id.in_([user_id, other_user_id])))
+            await session.execute(delete(UserRole).where(UserRole.user_id.in_([user_id, other_user_id])))
+            await session.execute(delete(UserAccount).where(UserAccount.user_id.in_([user_id, other_user_id])))
+            await session.commit()

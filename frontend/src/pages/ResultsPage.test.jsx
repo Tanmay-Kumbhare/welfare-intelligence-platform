@@ -1059,4 +1059,122 @@ describe("ResultsPage Phase 4B Batch 1B optimization", () => {
     });
     expect(api.eligibilityService.evaluate).not.toHaveBeenCalled();
   });
+
+  it("7. Fresh results + failed manual reevaluation: keeps fresh cards visible and shows error alert", async () => {
+    const citizenId = "cit-manual-fail-fresh";
+    api.citizenService.get.mockResolvedValue({
+      data: { citizen_id: citizenId, full_name: "Fresh Manual Fail", citizen_type: "General" },
+    });
+    api.recommendationService.getForCitizen.mockResolvedValue({
+      data: {
+        citizen_id: citizenId,
+        total_schemes_evaluated: 3,
+        eligible_count: 1,
+        ineligible_count: 1,
+        information_needed_count: 1,
+        is_stale: false,
+        requires_reevaluation: false,
+        eligible_schemes: [
+          {
+            scheme: { scheme_id: "s-el", scheme_name: "Fresh Eligible Card", status: "ACTIVE" },
+            eligibility_result: true,
+            eligibility_status: "ELIGIBLE",
+          },
+        ],
+        information_needed_schemes: [
+          {
+            scheme: { scheme_id: "s-inf", scheme_name: "Fresh Info Card", status: "ACTIVE" },
+            eligibility_result: false,
+            eligibility_status: "INSUFFICIENT_INFORMATION",
+            missing_critical_facts: ["annual_income"],
+          },
+        ],
+        ineligible_schemes: [
+          {
+            scheme: { scheme_id: "s-nel", scheme_name: "Fresh Ineligible Card", status: "ACTIVE" },
+            eligibility_result: false,
+            eligibility_status: "NOT_ELIGIBLE",
+          },
+        ],
+      },
+    });
+    api.eligibilityService.evaluate.mockRejectedValue({
+      response: { status: 500, data: { detail: "Server error" } },
+    });
+
+    render(
+      <MemoryRouter initialEntries={[`/results/${citizenId}`]}>
+        <Routes>
+          <Route path="/results/:citizenId" element={<ResultsPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Fresh Eligible Card")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /re-evaluate all/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Re-evaluation failed. Please try again.");
+    });
+
+    // Valid fresh cards across all three outcomes remain displayed
+    expect(screen.getByText("Fresh Eligible Card")).toBeInTheDocument();
+    expect(screen.getByText("Fresh Info Card")).toBeInTheDocument();
+    expect(screen.getByText("Fresh Ineligible Card")).toBeInTheDocument();
+  });
+
+  it("8. Stale results + failed manual reevaluation: hides stale cards and shows ErrorState", async () => {
+    const citizenId = "cit-manual-fail-stale";
+    api.citizenService.get.mockResolvedValue({
+      data: { citizen_id: citizenId, full_name: "Stale Manual Fail", citizen_type: "General" },
+    });
+    // First mount: auto-reeval succeeds (resolve #1) but backend still returns stale item (edge state)
+    api.eligibilityService.evaluate
+      .mockResolvedValueOnce({ data: [] })
+      .mockRejectedValueOnce({ response: { status: 500, data: { detail: "Upstream timeout" } } });
+
+    api.recommendationService.getForCitizen.mockResolvedValue({
+      data: {
+        citizen_id: citizenId,
+        total_schemes_evaluated: 1,
+        eligible_count: 1,
+        ineligible_count: 0,
+        is_stale: true,
+        requires_reevaluation: true,
+        eligible_schemes: [
+          {
+            scheme: { scheme_id: "s-st", scheme_name: "Stale Visible Card", status: "ACTIVE" },
+            eligibility_result: true,
+            eligibility_status: "ELIGIBLE",
+            is_stale: true,
+          },
+        ],
+        ineligible_schemes: [],
+        information_needed_schemes: [],
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={[`/results/${citizenId}`]}>
+        <Routes>
+          <Route path="/results/:citizenId" element={<ResultsPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Stale Visible Card")).toBeInTheDocument();
+    });
+
+    // Trigger manual reevaluation which fails with 500
+    fireEvent.click(screen.getByRole("button", { name: /re-evaluate all/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Unable to load your eligibility results.")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("Stale Visible Card")).not.toBeInTheDocument();
+  });
 });

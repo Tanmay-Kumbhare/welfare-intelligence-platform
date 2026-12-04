@@ -184,6 +184,7 @@ export default function ResultsPage() {
 
   const handleReevaluate = async () => {
     if (!citizenId || isReevaluating) return;
+    const currentlyStale = needsBackendEvaluation(data);
     setIsReevaluating(true);
     setReevalError("");
     try {
@@ -193,6 +194,10 @@ export default function ResultsPage() {
       if (err?.response?.status === 422) {
         setIncompleteProfile(err.response.data?.detail || {});
         setStatus("incomplete-profile");
+      } else if (currentlyStale) {
+        // Stale results cannot remain displayed as current if manual refresh fails.
+        setData(null);
+        setStatus("error");
       } else {
         setReevalError("Re-evaluation failed. Please try again.");
       }

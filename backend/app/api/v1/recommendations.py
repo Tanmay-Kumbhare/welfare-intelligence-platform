@@ -24,7 +24,7 @@ router = APIRouter()
 def _to_utc(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None
-    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 @router.get("/{citizen_id}", response_model=RecommendationsResponse)
@@ -55,7 +55,9 @@ async def get_citizen_recommendations(
     ts_row = (
         await db.execute(
             select(
-                select(func.max(ProfileFact.created_at))
+                select(
+                    func.max(func.greatest(ProfileFact.created_at, ProfileFact.updated_at))
+                )
                 .where(
                     ProfileFact.citizen_id == citizen_id,
                     ProfileFact.effective_until.is_(None),

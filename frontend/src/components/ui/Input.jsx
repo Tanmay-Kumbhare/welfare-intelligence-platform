@@ -17,7 +17,7 @@ export default function Input({
       )}
       <input
         id={id}
-        className={`w-full font-sans text-sm px-3 py-2.5 bg-white text-ink border rounded-sm focus:outline-2 focus:outline-accent focus:outline-offset-1 ${
+        className={`w-full h-[42px] font-sans text-sm px-3 py-2 bg-white text-ink border rounded-sm focus:outline-2 focus:outline-accent focus:outline-offset-1 ${
           error ? "border-excl-ink" : "border-line"
         } ${className}`}
         aria-invalid={!!error}

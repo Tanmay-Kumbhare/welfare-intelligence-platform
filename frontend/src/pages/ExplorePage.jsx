@@ -83,14 +83,17 @@ export default function ExplorePage() {
   const [age, setAge] = useState(searchParams.get("age") || "");
   const [category, setCategory] = useState(searchParams.get("category") || "");
 
-  // Validation errors
+  // Validation & mobile filter visibility
   const [errors, setErrors] = useState({});
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
   // API & data state
   const [schemes, setSchemes] = useState([]);
+  const [datasetSchemes, setDatasetSchemes] = useState(null);
   const [status, setStatus] = useState("loading"); // loading | ready | error
   const requestSeqRef = useRef(0);
-  const translatedSchemes = useTranslatedSchemes(schemes);
+  const nonQCacheRef = useRef(new Map());
+  const translatedSchemes = useTranslatedSchemes(datasetSchemes || schemes);
 
   // Sync state with URL search parameters
   useEffect(() => {
@@ -150,6 +153,30 @@ export default function ExplorePage() {
         if (seq === requestSeqRef.current) {
           const data = Array.isArray(res.data) ? res.data : [];
           setSchemes(data);
+          if (!qParam) {
+            const nonQKey = JSON.stringify(params);
+            nonQCacheRef.current.set(nonQKey, data);
+            setDatasetSchemes(data);
+          } else {
+            const nonQParams = { ...params };
+            delete nonQParams.q;
+            const nonQKey = JSON.stringify(nonQParams);
+            const cachedNonQ = nonQCacheRef.current.get(nonQKey);
+            if (cachedNonQ) {
+              setDatasetSchemes(cachedNonQ);
+            } else {
+              schemeService
+                .explore(nonQParams)
+                .then((fullRes) => {
+                  const fullData = Array.isArray(fullRes.data) ? fullRes.data : data;
+                  nonQCacheRef.current.set(nonQKey, fullData);
+                  if (seq === requestSeqRef.current) {
+                    setDatasetSchemes(fullData);
+                  }
+                })
+                .catch(() => {});
+            }
+          }
           setStatus("ready");
         }
       })
@@ -227,44 +254,70 @@ export default function ExplorePage() {
     return list;
   }, [searchParams, t]);
 
-  const searchTerm = (searchParams.get("q") || "").trim().toLocaleLowerCase();
+  // Instant live filtering across the full relevant dataset (both English and translated fields)
+  const liveQuery = searchInput.trim().toLocaleLowerCase();
+  const committedQuery = (searchParams.get("q") || "").trim().toLocaleLowerCase();
+  const searchTerm = liveQuery || committedQuery;
+
   const displaySchemes = useMemo(() => {
-    const source = translatedSchemes || schemes;
-    if (!searchTerm || language === "en") return source;
+    const source = translatedSchemes || datasetSchemes || schemes;
+    if (!searchTerm) return source;
     return source.filter((scheme) =>
-      [scheme.scheme_name, scheme.canonical_scheme_name]
+      [
+        scheme.scheme_name,
+        scheme.canonical_scheme_name,
+        scheme.department_name,
+        scheme.benefit_description,
+        scheme.description,
+      ]
         .filter(Boolean)
-        .some((name) => name.toLocaleLowerCase().includes(searchTerm))
+        .some((field) => field.toLocaleLowerCase().includes(searchTerm))
     );
-  }, [language, schemes, searchTerm, translatedSchemes]);
+  }, [datasetSchemes, schemes, searchTerm, translatedSchemes]);
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+    <div className="max-w-6xl mx-auto">
       {/* Header */}
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold tracking-tight text-ink mb-2">{t("explore.title")}</h1>
-        <p className="text-ink-soft max-w-3xl leading-relaxed">
+      <div className="mb-6">
+        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-ink mb-1.5">{t("explore.title")}</h1>
+        <p className="text-sm sm:text-base text-ink-soft max-w-3xl leading-relaxed">
           {t("explore.subtitle")}
         </p>
       </div>
 
       {/* Filter Control Panel */}
-      <section aria-label={t("explore.filters_title")} className="bg-canvas-subtle border border-line rounded-lg p-5 mb-8">
-        <div className="flex items-center justify-between gap-2 mb-4 pb-3 border-b border-line">
+      <section aria-label={t("explore.filters_title")} className="bg-surface-soft border border-line rounded-md p-4 sm:p-5 mb-6">
+        <div className="flex items-center justify-between gap-2 mb-3 pb-3 border-b border-line">
           <div className="flex items-center gap-2">
-            <SlidersHorizontal className="h-5 w-5 text-accent-ink" aria-hidden="true" />
-            <h2 className="text-lg font-semibold text-ink mb-0">{t("explore.filters_title")}</h2>
+            <SlidersHorizontal className="h-4.5 w-4.5 text-accent-ink" aria-hidden="true" />
+            <h2 className="text-base sm:text-lg font-semibold text-ink mb-0">{t("explore.filters_title")}</h2>
+            {activeFilters.length > 0 && (
+              <span className="inline-flex items-center justify-center rounded-full bg-accent-tint text-accent-ink text-[11px] font-semibold px-2 py-0.5">
+                {activeFilters.length}
+              </span>
+            )}
           </div>
-          {activeFilters.length > 0 && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={handleClearFilters}
-              className="text-xs text-ink-soft hover:text-excl-ink px-2"
+          <div className="flex items-center gap-2">
+            {activeFilters.length > 0 && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={handleClearFilters}
+                className="text-xs text-ink-soft hover:text-excl-ink px-2"
+              >
+                {t("explore.reset_all")}
+              </Button>
+            )}
+            <button
+              type="button"
+              onClick={() => setMobileFiltersOpen((prev) => !prev)}
+              className="sm:hidden inline-flex items-center gap-1 rounded-sm border border-line bg-paper-raised px-2.5 py-1 text-xs font-medium text-ink"
+              aria-expanded={mobileFiltersOpen}
             >
-              {t("explore.reset_all")}
-            </Button>
-          )}
+              <Filter className="h-3.5 w-3.5" aria-hidden="true" />
+              {mobileFiltersOpen ? t("chat.collapse", "Collapse") : t("explore.filters_title")}
+            </button>
+          </div>
         </div>
 
         <form onSubmit={handleApplyFilters}>
@@ -278,17 +331,17 @@ export default function ExplorePage() {
                 onChange={(e) => setSearchInput(e.target.value)}
                 placeholder={t("explore.search_placeholder")}
                 type="search"
-                className="pl-9"
+                className="ps-9"
               />
               <Search
-                className="absolute left-3 top-[37px] h-4 w-4 text-ink-soft pointer-events-none"
+                className="absolute start-3 top-[37px] h-4 w-4 text-ink-soft pointer-events-none"
                 aria-hidden="true"
               />
             </div>
           </div>
 
-          {/* 5-Column Filter Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+          {/* 5-Column Filter Grid (collapsible on small mobile screens) */}
+          <div className={`${mobileFiltersOpen ? "grid" : "hidden sm:grid"} grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4 items-start`}>
             {/* 1. Persona */}
             <Select
               id="explore-persona"
@@ -325,6 +378,7 @@ export default function ExplorePage() {
               label={t("explore.state_label")}
               value={state}
               onChange={(e) => setState(e.target.value)}
+              className="truncate"
             >
               <option value="">{t("explore.all_states")}</option>
               {INDIAN_STATES.map((st) => (
@@ -385,7 +439,7 @@ export default function ExplorePage() {
         {/* Active Filter Indicators */}
         {activeFilters.length > 0 && (
           <div className="mt-4 pt-3 border-t border-line flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-ink-soft mr-1">{t("explore.active_filters")}</span>
+            <span className="text-xs font-medium text-ink-soft me-1">{t("explore.active_filters")}</span>
             {activeFilters.map((f) => (
               <span
                 key={f.key}
@@ -395,7 +449,7 @@ export default function ExplorePage() {
                 <button
                   type="button"
                   onClick={() => removeFilter(f.key)}
-                  className="text-ink-soft hover:text-excl-ink focus:outline-none"
+                  className="p-1 -me-1 text-ink-soft hover:text-excl-ink focus:outline-none rounded-full"
                   aria-label={t("explore.remove_filter", "Remove filter {filter}", { filter: f.label })}
                 >
                   <X className="h-3 w-3" aria-hidden="true" />
@@ -407,10 +461,12 @@ export default function ExplorePage() {
       </section>
 
       {/* Results Header */}
-      <SectionHeader
-        title={t("explore.discovered_schemes")}
-        count={status === "ready" ? displaySchemes.length : undefined}
-      />
+      <div aria-live="polite">
+        <SectionHeader
+          title={t("explore.discovered_schemes")}
+          count={status === "ready" ? displaySchemes.length : undefined}
+        />
+      </div>
 
       {/* Loading State */}
       {status === "loading" && <LoadingState label={t("explore.filtering")} />}
@@ -465,7 +521,7 @@ export default function ExplorePage() {
                 </div>
 
                 {/* Scheme Title */}
-                <h2 className="text-xl font-bold text-ink mb-1.5 leading-snug">
+                <h2 className="text-lg font-bold text-ink mb-1 leading-snug line-clamp-2">
                   <Link
                     to={`/schemes/${scheme.scheme_id}`}
                     className="hover:text-accent-ink focus:outline-none focus:underline"
@@ -476,24 +532,24 @@ export default function ExplorePage() {
 
                 {/* Department / Ministry */}
                 {scheme.department_name && (
-                  <p className="text-xs font-medium text-ink-soft mb-3">
+                  <p className="text-xs font-medium text-ink-soft mb-3 truncate" title={scheme.department_name}>
                     {scheme.department_name}
                   </p>
                 )}
 
                 {/* Benefit Summary */}
                 {scheme.benefit_description && (
-                  <div className="bg-canvas-subtle p-3 rounded-sm border border-line/60 mb-3 text-sm text-ink leading-relaxed">
-                    <span className="font-semibold text-xs block text-ink-soft uppercase tracking-wider mb-0.5">
+                  <div className="bg-surface-soft p-2.5 rounded-sm border border-line/70 mb-3 text-sm text-ink leading-relaxed">
+                    <span className="font-semibold text-[11px] block text-ink-soft uppercase tracking-wider mb-0.5">
                       {t("explore.direct_benefit")}
                     </span>
-                    {scheme.benefit_description}
+                    <span className="line-clamp-2">{scheme.benefit_description}</span>
                   </div>
                 )}
 
                 {/* Description */}
                 {scheme.description && (
-                  <p className="text-sm text-ink-soft mb-4 line-clamp-3 leading-relaxed">
+                  <p className="text-sm text-ink-soft mb-4 line-clamp-2 leading-relaxed">
                     {scheme.description}
                   </p>
                 )}

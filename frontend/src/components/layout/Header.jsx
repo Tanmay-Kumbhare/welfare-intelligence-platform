@@ -1,6 +1,6 @@
 import { NavLink, useNavigate } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
-import { User, LogOut, HelpCircle, ShieldCheck } from "lucide-react";
+import { User, LogOut, HelpCircle, ShieldCheck, Menu, X } from "lucide-react";
 import { getUser, clearAuth } from "../../services/auth";
 import { authService } from "../../services/api";
 import { useLanguage } from "../../i18n/LanguageContext";
@@ -17,10 +17,18 @@ const PRIMARY_LINKS = [
 ];
 
 function navClasses({ isActive }) {
-  return `font-sans text-sm px-3 py-2 border-b-2 transition-colors ${
+  return `font-sans text-[13px] px-2.5 py-1.5 border-b-2 transition-colors whitespace-nowrap ${
     isActive
-      ? "text-ink border-accent font-medium"
+      ? "text-ink border-accent font-semibold"
       : "text-ink-soft border-transparent hover:text-ink"
+  }`;
+}
+
+function mobileNavClasses({ isActive }) {
+  return `flex items-center min-h-[44px] font-sans text-sm px-3 py-2 rounded-sm transition-colors ${
+    isActive
+      ? "bg-accent-tint text-accent-ink font-semibold"
+      : "text-ink hover:bg-surface-soft"
   }`;
 }
 
@@ -66,7 +74,7 @@ function UserMenu({ user, onLogout, t }) {
         <User className="h-4.5 w-4.5" />
       </button>
       {open && (
-        <div className="absolute right-0 mt-2 w-52 bg-paper-raised border border-line rounded-sm shadow-md z-20">
+        <div className="absolute end-0 mt-2 w-52 bg-paper-raised border border-line rounded-sm shadow-md z-30">
           <div className="border-b border-line py-2 px-3">
             <p className="text-xs text-ink-soft truncate notranslate" translate="no" title={user?.email}>
               {user?.email}
@@ -81,10 +89,10 @@ function UserMenu({ user, onLogout, t }) {
           </NavLink>
           <button
             type="button"
-            className="w-full text-left px-3 py-2 text-sm text-excl-ink hover:bg-excl-tint"
+            className="w-full text-start px-3 py-2 text-sm text-excl-ink hover:bg-excl-tint"
             onClick={handleLogout}
           >
-            <LogOut className="h-4 w-4 inline mr-2" /> {t("nav.sign_out")}
+            <LogOut className="h-4 w-4 inline me-2" /> {t("nav.sign_out")}
           </button>
         </div>
       )}
@@ -97,6 +105,7 @@ export default function Header() {
   const [user, setUser] = useState(getUser);
   const [loggingOut, setLoggingOut] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const loginRef = useRef(null);
 
   // Close the login dropdown on outside click or Escape.
@@ -143,52 +152,60 @@ export default function Header() {
   const isAdmin = Boolean(getUser()?.roles?.includes("ADMIN"));
 
   return (
-    <header className="bg-paper-raised border-b-[3px] border-accent">
-      <div className="max-w-[1040px] mx-auto px-5 sm:px-7 py-4 flex items-center justify-between gap-6 flex-wrap">
-        <NavLink to="/" className="flex items-center" aria-label="VidyaSetu Home">
+    <header className="bg-paper-raised border-b-[3px] border-accent sticky top-0 z-30">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex items-center justify-between gap-3">
+        <NavLink to="/" className="flex items-center shrink-0" aria-label="VidyaSetu Home">
           <img
             src="/vidyasetu-logo.svg"
             alt="VidyaSetu - Welfare Intelligence Platform"
-            className="h-10 w-auto object-contain"
+            className="h-8 sm:h-9 w-auto object-contain"
           />
         </NavLink>
 
-        <div className="flex items-center gap-3 flex-wrap">
-          <nav aria-label="Site pages" className="flex items-center gap-1 flex-wrap">
-            {PRIMARY_LINKS.map((link) => (
-              <NavLink key={link.to} to={link.to} end={link.end} className={navClasses}>
-                {t(link.key, link.label)}
-              </NavLink>
-            ))}
-            {isAdmin && (
-              <NavLink
-                to="/admin"
-                className={navClasses}
-                title={t("nav.admin")}
-              >
-                <ShieldCheck className="h-4 w-4 inline mr-1 -mt-0.5" />
-                {t("nav.admin")}
-              </NavLink>
-            )}
-            <NavLink
-              to="/help"
-              className="flex items-center gap-1 font-sans text-sm px-3 py-2 text-ink-soft hover:text-ink"
-            >
-              <HelpCircle className="h-4 w-4" />
-              {t("nav.help")}
+        {/* Desktop single-row navigation */}
+        <nav aria-label="Site pages" className="hidden lg:flex items-center gap-0.5 min-w-0">
+          {PRIMARY_LINKS.map((link) => (
+            <NavLink key={link.to} to={link.to} end={link.end} className={navClasses}>
+              {t(link.key, link.label)}
             </NavLink>
-          </nav>
+          ))}
+          {isAdmin && (
+            <NavLink
+              to="/admin"
+              className={navClasses}
+              title={t("nav.admin")}
+            >
+              <ShieldCheck className="h-3.5 w-3.5 inline me-1 -mt-0.5" />
+              {t("nav.admin")}
+            </NavLink>
+          )}
+          <NavLink
+            to="/help"
+            className={({ isActive }) =>
+              `flex items-center gap-1 font-sans text-[13px] px-2.5 py-1.5 border-b-2 transition-colors whitespace-nowrap ${
+                isActive
+                  ? "text-ink border-accent font-semibold"
+                  : "text-ink-soft border-transparent hover:text-ink"
+              }`
+            }
+          >
+            <HelpCircle className="h-3.5 w-3.5" />
+            {t("nav.help")}
+          </NavLink>
+        </nav>
 
+        {/* Right utility controls */}
+        <div className="flex items-center gap-2 shrink-0">
           <LanguageSelector variant="citizen" />
 
           {user && <UserMenu user={user} onLogout={handleLogout} t={t} />}
 
           {!user && (
-            <div className="flex items-center gap-2">
+            <div className="hidden sm:flex items-center gap-2">
               <div className="relative" ref={loginRef}>
                 <button
                   type="button"
-                  className="font-sans text-sm px-4 py-2 rounded-sm bg-accent text-white hover:bg-accent-ink transition-colors font-medium"
+                  className="font-sans text-xs sm:text-sm px-3.5 py-1.5 rounded-sm bg-accent text-white hover:bg-accent-ink transition-colors font-medium whitespace-nowrap"
                   aria-expanded={loginOpen}
                   aria-haspopup="menu"
                   onClick={() => setLoginOpen((v) => !v)}
@@ -198,7 +215,7 @@ export default function Header() {
                 {loginOpen && (
                   <div
                     role="menu"
-                    className="absolute right-0 mt-2 w-56 bg-paper-raised border border-line rounded-sm shadow-md z-20"
+                    className="absolute end-0 mt-2 w-56 bg-paper-raised border border-line rounded-sm shadow-md z-30"
                   >
                     <NavLink
                       to="/login"
@@ -217,7 +234,7 @@ export default function Header() {
                       className="block px-4 py-3 text-sm text-ink hover:bg-accent-tint border-t border-line"
                       onClick={() => setLoginOpen(false)}
                     >
-                      <ShieldCheck className="h-4 w-4 inline mr-1.5 -mt-0.5" />
+                      <ShieldCheck className="h-4 w-4 inline me-1.5 -mt-0.5" />
                       {t("nav.admin_login")}
                       <span className="block text-xs text-ink-soft mt-0.5">
                         {t("nav.admin_login_desc")}
@@ -228,14 +245,82 @@ export default function Header() {
               </div>
               <NavLink
                 to="/register"
-                className="font-sans text-sm px-4 py-2 rounded-sm border border-accent text-accent-ink hover:bg-accent-tint transition-colors font-medium"
+                className="font-sans text-xs sm:text-sm px-3 py-1.5 rounded-sm border border-accent text-accent-ink hover:bg-accent-tint transition-colors font-medium whitespace-nowrap"
               >
                 {t("nav.register")}
               </NavLink>
             </div>
           )}
+
+          {/* Mobile/tablet hamburger trigger */}
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen((prev) => !prev)}
+            aria-expanded={mobileMenuOpen}
+            aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
+            className="lg:hidden inline-flex items-center justify-center h-11 w-11 rounded-sm border border-line bg-paper-raised text-ink hover:border-accent"
+          >
+            {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+          </button>
         </div>
       </div>
+
+      {/* Collapsible mobile & tablet drawer */}
+      {mobileMenuOpen && (
+        <nav
+          aria-label="Mobile navigation"
+          className="lg:hidden border-t border-line bg-paper-raised px-4 py-3 space-y-1 shadow-sm"
+        >
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
+            {PRIMARY_LINKS.map((link) => (
+              <NavLink
+                key={link.to}
+                to={link.to}
+                end={link.end}
+                className={mobileNavClasses}
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                {t(link.key, link.label)}
+              </NavLink>
+            ))}
+            <NavLink
+              to="/help"
+              className={mobileNavClasses}
+              onClick={() => setMobileMenuOpen(false)}
+            >
+              {t("nav.help")}
+            </NavLink>
+            {isAdmin && (
+              <NavLink
+                to="/admin"
+                className={mobileNavClasses}
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                {t("nav.admin")}
+              </NavLink>
+            )}
+          </div>
+
+          {!user && (
+            <div className="sm:hidden flex items-center gap-2 pt-2 mt-2 border-t border-line">
+              <NavLink
+                to="/login"
+                className="flex-1 text-center font-sans text-xs px-3 py-2 rounded-sm bg-accent text-white font-medium"
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                {t("nav.login")}
+              </NavLink>
+              <NavLink
+                to="/register"
+                className="flex-1 text-center font-sans text-xs px-3 py-2 rounded-sm border border-accent text-accent-ink font-medium"
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                {t("nav.register")}
+              </NavLink>
+            </div>
+          )}
+        </nav>
+      )}
     </header>
   );
 }

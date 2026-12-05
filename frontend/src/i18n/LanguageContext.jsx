@@ -24,6 +24,11 @@ const SCHEME_CACHE_PREFIX = "vidyasetu.i18n_schemes.";
 const FORM_CACHE_PREFIX = "vidyasetu.i18n_form.";
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
+function hasAllCatalogKeys(cached) {
+  if (!cached || typeof cached !== "object") return false;
+  return UI_CATALOG_KEYS.every((k) => Object.prototype.hasOwnProperty.call(cached, k));
+}
+
 function readJsonCache(storageKey) {
   try {
     const raw = window.localStorage.getItem(storageKey);
@@ -99,7 +104,7 @@ export function LanguageProvider({ children, initialLanguage }) {
     const initial = new Map([[DEFAULT_LANGUAGE, DEFAULT_UI_CATALOG]]);
     if (isSupportedLanguage(language) && language !== DEFAULT_LANGUAGE) {
       const cached = readJsonCache(`${CACHE_PREFIX}${language}`);
-      if (cached && typeof cached === "object") initial.set(language, cached);
+      if (hasAllCatalogKeys(cached)) initial.set(language, cached);
     }
     return initial;
   });
@@ -146,13 +151,13 @@ export function LanguageProvider({ children, initialLanguage }) {
       return;
     }
 
-    if (catalogByLang.has(reqLang)) {
+    if (hasAllCatalogKeys(catalogByLang.get(reqLang))) {
       setTranslating(false);
       return;
     }
 
     const cached = readJsonCache(`${CACHE_PREFIX}${reqLang}`);
-    if (cached && typeof cached === "object") {
+    if (hasAllCatalogKeys(cached)) {
       setCatalogByLang((prev) => {
         const next = new Map(prev);
         next.set(reqLang, { ...DEFAULT_UI_CATALOG, ...cached });

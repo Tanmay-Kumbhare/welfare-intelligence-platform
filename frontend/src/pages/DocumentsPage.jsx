@@ -8,6 +8,7 @@ import { LoadingState, ErrorState } from "../components/ui/StatusStates";
 import DocumentAutofillPanel from "../components/profile/DocumentAutofillPanel";
 import { authService, citizenService, documentService } from "../services/api";
 import { getStoredCitizenId, clearStoredCitizenId } from "../utils/citizenStorage";
+import { getOcrAutofillDraft, clearOcrAutofillDraft } from "../utils/ocrAutofillStorage";
 
 const fileToBase64 = (file) => new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -377,6 +378,7 @@ export default function DocumentsPage() {
   const [requirements, setRequirements] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [ocrDraft, setOcrDraft] = useState(() => getOcrAutofillDraft());
 
   const fetchRequirements = async (citizenId) => {
     try {
@@ -419,25 +421,7 @@ export default function DocumentsPage() {
     loadCitizen();
   }, []);
 
-  if (loading) return <LoadingState label="Loading your document requirements..." />;
-  if (!identity) {
-    return (
-      <div className="max-w-[640px] space-y-4">
-        <ErrorState
-          title="Profile not found"
-          message="Create your citizen profile first—you can also auto-fill it directly from Aadhaar or your 10th/12th marksheet."
-        />
-        <div className="flex justify-center">
-          <Link
-            to="/profile"
-            className="rounded-md bg-amber-800 px-4 py-2 text-sm font-medium text-white hover:bg-amber-900 transition-colors"
-          >
-            Go to Profile &amp; Auto-Fill &rarr;
-          </Link>
-        </div>
-      </div>
-    );
-  }
+  if (loading) return <LoadingState label="Loading your documents..." />;
   if (error) return <ErrorState title="Error" message={error} />;
 
   let totalRequired = 0;
@@ -446,42 +430,105 @@ export default function DocumentsPage() {
   let reviewCount = 0;
   let notUploadedCount = 0;
 
-  Object.values(requirements || {}).forEach(reqs => {
-    reqs.forEach(req => {
-      if (req.required) {
-        totalRequired++;
-        if (!req.document) {
-          notUploadedCount++;
-        } else if (req.document.validation_status === "VALID") {
-          validCount++;
-        } else if (req.document.validation_status === "INVALID") {
-          invalidCount++;
-        } else if (req.document.validation_status === "REVIEW_REQUIRED") {
-          reviewCount++;
-        } else {
-          notUploadedCount++;
+  if (identity) {
+    Object.values(requirements || {}).forEach(reqs => {
+      reqs.forEach(req => {
+        if (req.required) {
+          totalRequired++;
+          if (!req.document) {
+            notUploadedCount++;
+          } else if (req.document.validation_status === "VALID") {
+            validCount++;
+          } else if (req.document.validation_status === "INVALID") {
+            invalidCount++;
+          } else if (req.document.validation_status === "REVIEW_REQUIRED") {
+            reviewCount++;
+          } else {
+            notUploadedCount++;
+          }
         }
-      }
+      });
     });
-  });
+  }
 
   return (
-    <div className="max-w-[800px]">
+    <div className="max-w-[840px]">
       <header className="border-b border-line pb-7 mb-8">
-        <h1 className="text-[32px] leading-tight mb-3">Your Documents</h1>
+        <h1 className="text-[32px] leading-tight mb-3">Documents &amp; Smart Auto-Fill</h1>
         <p className="max-w-[68ch] mb-3">
-          Upload documents required for your profile type. 
-          The system will automatically verify whether the correct document type was provided.
+          Upload your Aadhaar, 10th/12th marksheets, or Income/Caste certificates—even before creating a profile.
+          OCR extracts and merges your highest-confidence details so your profile form fills automatically.
         </p>
       </header>
 
       <div className="mb-8">
         <DocumentAutofillPanel
+          defaultOpen={!identity}
           onApplyFields={() => {
-            fetchRequirements(identity.citizenId);
+            setOcrDraft(getOcrAutofillDraft());
+            if (identity?.citizenId) {
+              fetchRequirements(identity.citizenId);
+            }
           }}
         />
       </div>
+
+      {ocrDraft && Object.keys(ocrDraft.fields || {}).length > 0 && (
+        <Card className="mb-8 border-amber-300 bg-amber-50/40">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200 pb-3 mb-3">
+            <div>
+              <h3 className="text-base font-semibold text-ink">
+                Collected Profile Summary ({(ocrDraft.documents || []).length} doc
+                {(ocrDraft.documents || []).length === 1 ? "" : "s"} scanned)
+              </h3>
+              <p className="text-xs text-ink-soft">
+                Merged automatically using highest confidence across your uploaded documents.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  clearOcrAutofillDraft();
+                  setOcrDraft(null);
+                }}
+                className="text-xs text-stone-600 hover:text-stone-900 px-2.5 py-1.5 rounded border border-stone-300 bg-white"
+              >
+                Clear Draft
+              </button>
+              <Link
+                to="/profile"
+                className="rounded-md bg-amber-800 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-amber-900 transition-colors"
+              >
+                Continue to Profile with Auto-Filled Data &rarr;
+              </Link>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+            {Object.entries(ocrDraft.fields).map(([key, val]) => (
+              <div key={key} className="bg-white border border-stone-200 rounded px-2.5 py-1.5">
+                <div className="text-[10px] uppercase text-stone-500 flex justify-between">
+                  <span>{key.replace(/_/g, " ")}</span>
+                  {ocrDraft.fieldConfidence?.[key] && (
+                    <span className="text-emerald-700">
+                      {Math.round(ocrDraft.fieldConfidence[key] * 100)}%
+                    </span>
+                  )}
+                </div>
+                <div className="font-medium text-stone-900 truncate">{String(val)}</div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      {!identity ? (
+        <Card className="bg-surface border-line text-sm text-ink-soft">
+          Once you save your profile on <Link to="/profile" className="underline text-amber-900 font-medium">My Profile</Link>, your permanent document vault and scheme-specific document requirements will appear here.
+        </Card>
+      ) : (
+        <>
 
       {totalRequired > 0 && (
         <Card className="mb-8 bg-surface border-accent">
@@ -529,6 +576,8 @@ export default function DocumentsPage() {
           )}
         </section>
       ))}
+        </>
+      )}
     </div>
   );
 }

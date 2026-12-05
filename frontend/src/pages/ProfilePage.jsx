@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import DocumentAutofillPanel from "../components/profile/DocumentAutofillPanel";
+import { getOcrAutofillDraft } from "../utils/ocrAutofillStorage";
 import Badge from "../components/ui/Badge";
 import Button from "../components/ui/Button";
 import Card from "../components/ui/Card";
@@ -834,15 +835,47 @@ export default function ProfilePage() {
       }
 
       if (!id) {
-        setDraft(
-          initProfileState(
-            {
-              full_name: me.data.full_name || me.data.citizen_name || "",
-              email_id: email,
-            },
-            email
-          )
+        const base = initProfileState(
+          {
+            full_name: me.data.full_name || me.data.citizen_name || "",
+            email_id: email,
+          },
+          email
         );
+        const ocrFields = getOcrAutofillDraft()?.fields;
+        if (ocrFields && Object.keys(ocrFields).length > 0) {
+          setDraft({
+            ...base,
+            firstName: ocrFields.first_name || base.firstName,
+            middleName: ocrFields.middle_name || base.middleName,
+            lastName: ocrFields.last_name || base.lastName,
+            date_of_birth: ocrFields.dob || base.date_of_birth,
+            gender: ocrFields.gender ? String(ocrFields.gender).toUpperCase() : base.gender,
+            mobile_number: ocrFields.mobile || base.mobile_number,
+            demographic: {
+              ...base.demographic,
+              education_level: ocrFields.education_level || base.demographic.education_level,
+              social_category: ocrFields.social_category
+                ? String(ocrFields.social_category).toUpperCase()
+                : base.demographic.social_category,
+            },
+            financial: {
+              ...base.financial,
+              annual_income:
+                ocrFields.annual_income !== null && ocrFields.annual_income !== undefined
+                  ? Number(ocrFields.annual_income)
+                  : base.financial.annual_income,
+            },
+            location: {
+              ...base.location,
+              state: ocrFields.state || base.location.state,
+              district: ocrFields.district || base.location.district,
+              village_city: ocrFields.village_or_city || base.location.village_city,
+            },
+          });
+        } else {
+          setDraft(base);
+        }
         setEditing(true);
         setStatus("needs-profile");
         return;

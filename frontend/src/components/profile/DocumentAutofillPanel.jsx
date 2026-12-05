@@ -1,6 +1,7 @@
 import { useState, useRef } from "react";
 import { documentService } from "../../services/api";
 import { getStoredCitizenId } from "../../utils/citizenStorage";
+import { mergeOcrAutofillDraft, updateOcrAutofillFields } from "../../utils/ocrAutofillStorage";
 
 const DOC_TYPES = [
   { id: "aadhaar", label: "Aadhaar Card", reqType: "AADHAAR" },
@@ -19,8 +20,8 @@ const fileToBase64 = (file) =>
     reader.onerror = (err) => reject(err);
   });
 
-export default function DocumentAutofillPanel({ onApplyFields }) {
-  const [open, setOpen] = useState(false);
+export default function DocumentAutofillPanel({ onApplyFields, defaultOpen = false }) {
+  const [open, setOpen] = useState(defaultOpen);
   const [selectedDocType, setSelectedDocType] = useState("aadhaar");
   const [loading, setLoading] = useState(false);
   const [savingDoc, setSavingDoc] = useState(false);
@@ -55,6 +56,13 @@ export default function DocumentAutofillPanel({ onApplyFields }) {
       const res = await documentService.ocrPreview(file, selectedDocType);
       setResult(res.data);
       setEditableFields(res.data?.profile_fields || {});
+      mergeOcrAutofillDraft({
+        docType: res.data?.detected_doc_type || selectedDocType,
+        filename: file.name,
+        confidence: typeof res.data?.confidence === "number" ? res.data.confidence : 0.78,
+        fields: res.data?.profile_fields || {},
+        marksheetData: res.data?.marksheet_data || null,
+      });
     } catch (err) {
       setError(
         err?.response?.data?.detail ||
@@ -71,7 +79,8 @@ export default function DocumentAutofillPanel({ onApplyFields }) {
 
   const handleApply = async () => {
     if (!result) return;
-    onApplyFields(editableFields, result.marksheet_data);
+    updateOcrAutofillFields(editableFields);
+    onApplyFields?.(editableFields, result.marksheet_data);
 
     // If citizen already exists in DB, persist the uploaded document to tbl_citizen_document
     const citizenId = getStoredCitizenId();

@@ -1,4 +1,5 @@
 import { useState, useRef } from "react";
+import { useLanguage } from "../../i18n/LanguageContext";
 import { documentService } from "../../services/api";
 import { getStoredCitizenId } from "../../utils/citizenStorage";
 import {
@@ -7,12 +8,12 @@ import {
 } from "../../utils/ocrAutofillStorage";
 
 const DOC_ROWS = [
-  { id: "aadhaar", label: "Aadhaar Card", reqType: "AADHAAR", hint: "Name, DOB, Gender, Address" },
-  { id: "marksheet_10", label: "10th Marksheet", reqType: "MARKSHEET_10", hint: "Board, Passing Year, % / Marks" },
-  { id: "marksheet_12", label: "12th Marksheet", reqType: "MARKSHEET_12", hint: "Stream, Board, % / Marks" },
-  { id: "income_certificate", label: "Income Certificate", reqType: "INCOME_CERTIFICATE", hint: "Annual Family Income" },
-  { id: "caste_certificate", label: "Caste / NCL Certificate", reqType: "CASTE_CERTIFICATE", hint: "Social Category (SEBC/OBC/SC/ST)" },
-  { id: "pan", label: "PAN / Voter ID", reqType: "IDENTITY_PROOF", hint: "Identity, Name, DOB" },
+  { id: "aadhaar", labelKey: "docs.ocr_row_aadhaar", hintKey: "docs.ocr_hint_aadhaar", reqType: "AADHAAR" },
+  { id: "marksheet_10", labelKey: "docs.ocr_row_m10", hintKey: "docs.ocr_hint_m10", reqType: "MARKSHEET_10" },
+  { id: "marksheet_12", labelKey: "docs.ocr_row_m12", hintKey: "docs.ocr_hint_m12", reqType: "MARKSHEET_12" },
+  { id: "income_certificate", labelKey: "docs.ocr_row_income", hintKey: "docs.ocr_hint_income", reqType: "INCOME_CERTIFICATE" },
+  { id: "caste_certificate", labelKey: "docs.ocr_row_caste", hintKey: "docs.ocr_hint_caste", reqType: "CASTE_CERTIFICATE" },
+  { id: "pan", labelKey: "docs.ocr_row_pan", hintKey: "docs.ocr_hint_pan", reqType: "IDENTITY_PROOF" },
 ];
 
 const fileToBase64 = (file) =>
@@ -24,6 +25,7 @@ const fileToBase64 = (file) =>
   });
 
 export default function DocumentTableUploader({ onDraftUpdated, onVaultUpdated }) {
+  const { t } = useLanguage();
   const [rowsState, setRowsState] = useState({});
   const [editingRowId, setEditingRowId] = useState(null);
   const [previewItem, setPreviewItem] = useState(null);
@@ -127,10 +129,10 @@ export default function DocumentTableUploader({ onDraftUpdated, onVaultUpdated }
     <div className="rounded-xl border border-amber-200 bg-white shadow-xs overflow-hidden">
       <div className="bg-amber-50/80 border-b border-amber-200 px-4 py-3">
         <h2 className="text-base font-semibold text-ink">
-          Upload &amp; Verify Documents (Multi-Document OCR)
+          {t("docs.ocr_table_title")}
         </h2>
         <p className="text-xs text-ink-soft">
-          Upload your documents row by row. You can preview any file, edit extracted values, and continue to your pre-filled profile.
+          {t("docs.ocr_table_subtitle")}
         </p>
       </div>
 
@@ -138,11 +140,11 @@ export default function DocumentTableUploader({ onDraftUpdated, onVaultUpdated }
         <table className="w-full text-left text-xs border-collapse">
           <thead className="bg-stone-50 border-b border-stone-200 text-stone-600 uppercase text-[11px]">
             <tr>
-              <th className="px-4 py-2.5 font-semibold">Document</th>
-              <th className="px-4 py-2.5 font-semibold">File / Status</th>
-              <th className="px-4 py-2.5 font-semibold">Confidence</th>
-              <th className="px-4 py-2.5 font-semibold">Extracted Details</th>
-              <th className="px-4 py-2.5 font-semibold text-right">Actions</th>
+              <th className="px-4 py-2.5 font-semibold">{t("docs.ocr_col_document")}</th>
+              <th className="px-4 py-2.5 font-semibold">{t("docs.ocr_col_status")}</th>
+              <th className="px-4 py-2.5 font-semibold">{t("docs.ocr_col_confidence")}</th>
+              <th className="px-4 py-2.5 font-semibold">{t("docs.ocr_col_extracted")}</th>
+              <th className="px-4 py-2.5 font-semibold text-right">{t("docs.ocr_col_actions")}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-200">
@@ -156,14 +158,14 @@ export default function DocumentTableUploader({ onDraftUpdated, onVaultUpdated }
               return (
                 <tr key={docRow.id} className="align-top hover:bg-stone-50/50">
                   <td className="px-4 py-3 whitespace-nowrap">
-                    <div className="font-semibold text-stone-900">{docRow.label}</div>
-                    <div className="text-[11px] text-stone-500">{docRow.hint}</div>
+                    <div className="font-semibold text-stone-900">{t(docRow.labelKey)}</div>
+                    <div className="text-[11px] text-stone-500">{t(docRow.hintKey)}</div>
                   </td>
 
                   <td className="px-4 py-3">
                     {st.loading ? (
                       <span className="text-amber-800 font-medium animate-pulse">
-                        Extracting OCR...
+                        {t("docs.ocr_extracting_short")}
                       </span>
                     ) : st.filename ? (
                       <div className="space-y-1">
@@ -177,13 +179,13 @@ export default function DocumentTableUploader({ onDraftUpdated, onVaultUpdated }
                             })
                           }
                           className="text-amber-900 font-medium underline hover:text-amber-950 text-left break-all"
-                          title="Click to preview document"
+                          title={t("docs.ocr_btn_preview")}
                         >
                           {st.filename}
                         </button>
                         {st.savedToDb && (
                           <div className="text-[10px] text-emerald-700 font-medium">
-                            Saved in DB vault
+                            {t("docs.ocr_saved_vault")}
                           </div>
                         )}
                         {st.error && (
@@ -191,7 +193,7 @@ export default function DocumentTableUploader({ onDraftUpdated, onVaultUpdated }
                         )}
                       </div>
                     ) : (
-                      <span className="text-stone-400">Not uploaded</span>
+                      <span className="text-stone-400">{t("docs.not_uploaded_label")}</span>
                     )}
                   </td>
 
@@ -229,13 +231,13 @@ export default function DocumentTableUploader({ onDraftUpdated, onVaultUpdated }
                         ))}
                         {st.marksheetData?.percentage && (
                           <div className="sm:col-span-2 bg-amber-50/70 border border-amber-200 rounded px-2 py-1 text-[11px] text-amber-950">
-                            <strong>Score:</strong> {st.marksheetData.total_marks}/{st.marksheetData.max_marks} ({st.marksheetData.percentage}%)
+                            <strong>{t("docs.ocr_score_label")}</strong> {st.marksheetData.total_marks}/{st.marksheetData.max_marks} ({st.marksheetData.percentage}%)
                           </div>
                         )}
                       </div>
                     ) : (
                       <span className="text-stone-400">
-                        {st.loading ? "Processing..." : "Upload file to extract"}
+                        {st.loading ? t("docs.ocr_processing_short") : t("docs.ocr_upload_to_extract")}
                       </span>
                     )}
                   </td>
@@ -257,7 +259,7 @@ export default function DocumentTableUploader({ onDraftUpdated, onVaultUpdated }
                         onClick={() => fileInputsRef.current[docRow.id]?.click()}
                         className="rounded border border-amber-800 bg-amber-800 text-white hover:bg-amber-900 px-2.5 py-1 text-xs font-medium disabled:opacity-50"
                       >
-                        {st.filename ? "Replace" : "Upload"}
+                        {st.filename ? t("docs.ocr_btn_replace") : t("docs.ocr_btn_upload")}
                       </button>
                       {st.previewUrl && (
                         <button
@@ -271,7 +273,7 @@ export default function DocumentTableUploader({ onDraftUpdated, onVaultUpdated }
                           }
                           className="rounded border border-stone-300 bg-white hover:bg-stone-100 text-stone-700 px-2 py-1 text-xs font-medium"
                         >
-                          Preview
+                          {t("docs.ocr_btn_preview")}
                         </button>
                       )}
                       {st.fields && (
@@ -282,7 +284,7 @@ export default function DocumentTableUploader({ onDraftUpdated, onVaultUpdated }
                           }
                           className="rounded border border-stone-300 bg-white hover:bg-stone-100 text-stone-700 px-2 py-1 text-xs font-medium"
                         >
-                          {isEditing ? "Save" : "Edit"}
+                          {isEditing ? t("docs.ocr_btn_save") : t("docs.ocr_btn_edit")}
                         </button>
                       )}
                     </div>

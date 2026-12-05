@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from "react";
+import { useLanguage } from "../../i18n/LanguageContext";
 import { chatService } from "../../services/api";
 import { getStoredCitizenId } from "../../utils/citizenStorage";
 
@@ -202,6 +203,7 @@ function renderFormattedMessage(text) {
 }
 
 export default function ChatWidget() {
+  const { t } = useLanguage();
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [input, setInput] = useState("");
@@ -374,9 +376,9 @@ export default function ChatWidget() {
         >
           <div className="bg-amber-900 text-amber-50 px-4 py-3 flex items-center justify-between">
             <div>
-              <div className="font-semibold text-sm">VidyaSetu AI Assistant</div>
+              <div className="font-semibold text-sm">{t("chat.title")}</div>
               <div className="text-[11px] text-amber-200">
-                Grounded in verified scheme rules &amp; your profile
+                {t("chat.subtitle")}
               </div>
             </div>
             <div className="flex items-center gap-2">
@@ -384,10 +386,10 @@ export default function ChatWidget() {
                 type="button"
                 onClick={() => setExpanded((prev) => !prev)}
                 className="text-amber-100 hover:text-white text-xs border border-amber-700 hover:border-amber-400 rounded px-2 py-0.5 transition-colors"
-                title={expanded ? "Restore size" : "Expand chat"}
-                aria-label={expanded ? "Restore size" : "Expand chat"}
+                title={expanded ? t("chat.collapse") : t("chat.expand")}
+                aria-label={expanded ? t("chat.collapse") : t("chat.expand")}
               >
-                {expanded ? "Collapse" : "Expand"}
+                {expanded ? t("chat.collapse") : t("chat.expand")}
               </button>
               <button
                 type="button"
@@ -572,10 +574,10 @@ export default function ChatWidget() {
                 onChange={(e) => setInput(e.target.value)}
                 placeholder={
                   listening
-                    ? "Listening... speak now"
+                    ? t("chat.placeholder_listening")
                     : selectedFile
-                    ? "Ask about this file..."
-                    : "Ask in English, Hindi, or Marathi..."
+                    ? t("chat.placeholder_file")
+                    : t("chat.placeholder")
                 }
                 className="flex-1 min-w-0 text-sm border border-stone-300 rounded-lg px-3 py-1.5 focus:outline-none focus:border-amber-700"
               />
@@ -584,7 +586,7 @@ export default function ChatWidget() {
                 disabled={loading || (!input.trim() && !selectedFile)}
                 className="bg-amber-800 text-white text-sm font-medium px-3.5 py-1.5 rounded-lg hover:bg-amber-900 disabled:opacity-50"
               >
-                Send
+                {t("chat.send")}
               </button>
             </form>
           </div>
@@ -595,7 +597,7 @@ export default function ChatWidget() {
           onClick={() => setOpen(true)}
           className="bg-amber-800 hover:bg-amber-900 text-white font-medium text-sm px-4 py-3 rounded-full shadow-lg flex items-center gap-2 transition-transform hover:scale-105"
         >
-          <span>Ask VidyaSetu AI</span>
+          <span>{t("chat.ask_ai")}</span>
         </button>
       )}
 

@@ -23,13 +23,15 @@ services:
       INDICTRANS2_QUANTIZE_INT8: "true"
       INDICTRANS2_CPU_THREADS: "4"
       INDICTRANS2_NUM_BEAMS: "1"
-      INDICTRANS2_MAX_BATCH_SIZE: "16"
+      INDICTRANS2_MAX_BATCH_SIZE: "8"
       INDICTRANS2_MAX_LENGTH: "256"
-      INDICTRANS2_MIN_FREE_RAM_MB: "1000"
+      INDICTRANS2_MIN_FREE_RAM_MB: "1200"
       TRANSLATION_DAILY_CHAR_LIMIT: "2000000"
       TRANSLATION_MONTHLY_CHAR_LIMIT: "10000000"
       TRANSLATION_SQLITE_CACHE_PATH: /app/.cache/indictrans2_cache.sqlite3
       HF_HOME: /app/.cache/hf_home
+      TESSERACT_CMD: /usr/bin/tesseract
       GOOGLE_TRANSLATE_API_KEY: ""
     volumes:
       - ./backend:/app
+      - ./frontend/src/i18n:/frontend/src/i18n:ro

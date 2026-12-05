@@ -10,6 +10,7 @@ import DocumentTableUploader from "../components/profile/DocumentTableUploader";
 import { authService, citizenService, documentService } from "../services/api";
 import { getStoredCitizenId, clearStoredCitizenId } from "../utils/citizenStorage";
 import { getOcrAutofillDraft, clearOcrAutofillDraft } from "../utils/ocrAutofillStorage";
+import { documentLabel } from "../utils/ruleFormat";
 
 const fileToBase64 = (file) => new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -210,18 +211,18 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
                 {/* OCR Status Display */}
                 <div className="mt-3 pt-3 border-t border-line text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-ink-soft">Text Extraction (OCR):</span>
+                    <span className="font-semibold text-ink-soft">{t("docs.ocr_status_label")}</span>
                     {doc.ocr_status === "COMPLETED" && (
-                      <Badge variant="ok">OCR COMPLETED</Badge>
+                      <Badge variant="ok">{t("docs.ocr_completed")}</Badge>
                     )}
                     {doc.ocr_status === "PROCESSING" && (
-                      <Badge variant="neutral">PROCESSING...</Badge>
+                      <Badge variant="neutral">{t("docs.ocr_processing")}</Badge>
                     )}
                     {doc.ocr_status === "FAILED" && (
-                      <Badge variant="excl">OCR FAILED</Badge>
+                      <Badge variant="excl">{t("docs.ocr_failed")}</Badge>
                     )}
                     {(!doc.ocr_status || doc.ocr_status === "NOT_PROCESSED") && (
-                      <Badge variant="neutral">NOT EXTRACTED</Badge>
+                      <Badge variant="neutral">{t("docs.ocr_not_extracted")}</Badge>
                     )}
                   </div>
                   {doc.ocr_status === "FAILED" && doc.ocr_error && (
@@ -263,7 +264,7 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
                   disabled={uploading || deleting || viewing || downloading}
                   className="flex-1"
                 >
-                  <Eye className="h-4 w-4" /> {viewing ? "Opening..." : "View"}
+                  <Eye className="h-4 w-4" /> {viewing ? t("docs.opening") : t("docs.view")}
                 </Button>
                 <Button
                   variant="secondary"
@@ -272,7 +273,7 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
                   disabled={uploading || deleting || viewing || downloading || processingOcr || fetchingOcrText}
                   className="flex-1"
                 >
-                  <Download className="h-4 w-4" /> {downloading ? "Downloading..." : "Download"}
+                  <Download className="h-4 w-4" /> {downloading ? t("docs.downloading") : t("docs.download")}
                 </Button>
               </div>
 
@@ -285,7 +286,7 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
                   disabled={uploading || deleting || viewing || downloading || processingOcr || fetchingOcrText}
                   className="w-full"
                 >
-                  <FileText className="h-4 w-4" /> {fetchingOcrText ? "Loading Text..." : "View Extracted Text"}
+                  <FileText className="h-4 w-4" /> {fetchingOcrText ? t("docs.loading_text") : t("docs.view_extracted_text")}
                 </Button>
               ) : (
                 <Button
@@ -297,10 +298,10 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
                 >
                   <FileText className="h-4 w-4" />{" "}
                   {processingOcr
-                    ? "Extracting..."
+                    ? t("docs.extracting")
                     : doc.ocr_status === "FAILED"
-                    ? "Retry Text Extraction"
-                    : "Extract Text"}
+                    ? t("docs.retry_extraction")
+                    : t("docs.extract_text")}
                 </Button>
               )}
 
@@ -460,8 +461,7 @@ export default function DocumentsPage() {
       <header className="border-b border-line pb-7 mb-8">
         <h1 className="text-[32px] leading-tight mb-3">{t("docs.title", "Your Documents")}</h1>
         <p className="max-w-[68ch] mb-3">
-          Upload your Aadhaar, 10th/12th marksheets, or Income/Caste certificatesâ€”even before creating a profile.
-          OCR extracts and merges your highest-confidence details so your profile form fills automatically.
+          {t("docs.ocr_intro")}
         </p>
       </header>
 
@@ -481,11 +481,10 @@ export default function DocumentsPage() {
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200 pb-3 mb-3">
             <div>
               <h3 className="text-base font-semibold text-ink">
-                Collected Profile Summary ({(ocrDraft.documents || []).length} doc
-                {(ocrDraft.documents || []).length === 1 ? "" : "s"} scanned)
+                {t("docs.collected_summary_title", { count: (ocrDraft.documents || []).length })}
               </h3>
               <p className="text-xs text-ink-soft">
-                Merged automatically using highest confidence across your uploaded documents.
+                {t("docs.collected_summary_sub")}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -497,13 +496,13 @@ export default function DocumentsPage() {
                 }}
                 className="text-xs text-stone-600 hover:text-stone-900 px-2.5 py-1.5 rounded border border-stone-300 bg-white"
               >
-                Clear Draft
+                {t("docs.clear_draft")}
               </button>
               <Link
                 to="/profile"
                 className="rounded-md bg-amber-800 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-amber-900 transition-colors"
               >
-                Continue to Profile with Auto-Filled Data &rarr;
+                {t("docs.continue_profile_autofill")} &rarr;
               </Link>
             </div>
           </div>
@@ -528,7 +527,7 @@ export default function DocumentsPage() {
 
       {!identity ? (
         <Card className="bg-surface border-line text-sm text-ink-soft">
-          Once you save your profile on <Link to="/profile" className="underline text-amber-900 font-medium">My Profile</Link>, your permanent document vault and scheme-specific document requirements will appear here.
+          {t("docs.profile_vault_hint_pre")} <Link to="/profile" className="underline text-amber-900 font-medium">{t("nav.my_profile")}</Link>, {t("docs.profile_vault_hint_post")}
         </Card>
       ) : (
         <>

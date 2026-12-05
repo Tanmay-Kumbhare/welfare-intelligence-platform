@@ -1,15 +1,16 @@
-import { useCallback, useEffect, useState } from "react";
+﻿import { useCallback, useEffect, useState } from "react";
 import Card from "../../components/ui/Card";
 import Button from "../../components/ui/Button";
 import { ErrorState, LoadingState } from "../../components/ui/StatusStates";
 import { adminService } from "../../services/api";
+import { useLanguage } from "../../i18n/LanguageContext";
 
 const COUNT_LABELS = {
-  users: "User accounts",
-  citizens: "Citizen profiles",
-  schemes: "Schemes",
-  submissions: "Form submissions",
-  assessments: "Eligibility assessments",
+  users: { key: "admin.count_users", fallback: "User accounts" },
+  citizens: { key: "admin.count_citizens", fallback: "Citizen profiles" },
+  schemes: { key: "admin.schemes", fallback: "Schemes" },
+  submissions: { key: "admin.count_submissions", fallback: "Form submissions" },
+  assessments: { key: "admin.count_assessments", fallback: "Eligibility assessments" },
 };
 
 function StatCard({ value, label, emphasis }) {
@@ -17,7 +18,7 @@ function StatCard({ value, label, emphasis }) {
     <Card>
       <div className="text-center py-2">
         <p className="text-[26px] font-display font-semibold text-ink leading-none mb-1">
-          {value ?? "—"}
+          {value ?? "â€”"}
         </p>
         <p className={`text-xs ${emphasis ? "text-accent-ink" : "text-ink-soft"}`}>
           {label}
@@ -28,6 +29,7 @@ function StatCard({ value, label, emphasis }) {
 }
 
 export default function AdminOverviewPage() {
+  const { t } = useLanguage();
   const [stats, setStats] = useState(null);
   const [error, setError] = useState("");
 
@@ -54,7 +56,7 @@ export default function AdminOverviewPage() {
     );
   }
   if (!stats) {
-    return <LoadingState label="Loading platform statistics..." />;
+    return <LoadingState label={t("admin.loading_stats", "Loading platform statistics...")} />;
   }
 
   // Every number below comes from /admin/stats, which computes it in SQL from
@@ -68,16 +70,15 @@ export default function AdminOverviewPage() {
   return (
     <div>
       <div className="mb-7">
-        <h1 className="text-[30px] mb-2">Overview</h1>
+        <h1 className="text-[30px] mb-2">{t("admin.overview", "Overview")}</h1>
         <p className="max-w-[60ch]">
-          Platform-wide snapshot. Counts are live from the database — nothing
-          cached or estimated.
+          {t("admin.overview_desc", "Platform-wide snapshot. Counts are live from the database â€” nothing cached or estimated.")}
         </p>
       </div>
 
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-4">
         {Object.entries(COUNT_LABELS).map(([key, label]) => (
-          <StatCard key={key} value={stats.counts?.[key] ?? 0} label={label} />
+          <StatCard key={key} value={stats.counts?.[key] ?? 0} label={t(label.key, label.fallback)} />
         ))}
       </div>
 
@@ -88,7 +89,7 @@ export default function AdminOverviewPage() {
             <p className="text-sm text-ink-soft py-2">
               No schemes in the catalogue yet.{" "}
               <Button to="/admin/schemes" variant="ghost" size="sm">
-                Add the first scheme →
+                Add the first scheme â†’
               </Button>
             </p>
           </Card>
@@ -100,14 +101,14 @@ export default function AdminOverviewPage() {
             <StatCard value={schemes.unverified ?? 0} label="Unverified" />
             <StatCard
               value={schemes.active_without_rules ?? 0}
-              label="Active without rules — need attention"
+              label="Active without rules â€” need attention"
               emphasis={(schemes.active_without_rules ?? 0) > 0}
             />
           </div>
         )}
         <p className="mt-3">
           <Button to="/admin/schemes" variant="ghost" size="sm">
-            Manage schemes →
+            {t("admin.manage_schemes_btn", "Manage schemes â†’")}
           </Button>
         </p>
       </section>
@@ -145,7 +146,7 @@ export default function AdminOverviewPage() {
                   <li key={index} className="py-2.5 text-sm">
                     <div className="flex justify-between gap-3">
                       <span className="text-ink truncate">
-                        {entry.action} · {entry.entity_type}
+                        {entry.action} Â· {entry.entity_type}
                       </span>
                       <span
                         className={`text-xs shrink-0 ${
@@ -156,7 +157,7 @@ export default function AdminOverviewPage() {
                       </span>
                     </div>
                     <p className="text-xs text-ink-soft mt-0.5">
-                      {entry.actor_email} · {new Date(entry.created_at).toLocaleString()}
+                      {entry.actor_email} Â· {new Date(entry.created_at).toLocaleString()}
                     </p>
                   </li>
                 ))}
@@ -169,7 +170,7 @@ export default function AdminOverviewPage() {
           </Card>
           <p className="mt-3">
             <Button to="/admin/audit" variant="ghost" size="sm">
-              View full audit log →
+              View full audit log â†’
             </Button>
           </p>
         </section>

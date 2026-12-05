@@ -1,3 +1,4 @@
+import { useLanguage } from "../../i18n/LanguageContext";
 import { useEffect, useState } from "react";
 import Button from "../../components/ui/Button";
 import Card from "../../components/ui/Card";
@@ -26,6 +27,7 @@ function formatValue(value) {
 }
 
 function SubmissionDetail({ submissionId }) {
+  const { t } = useLanguage();
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState("");
 
@@ -51,9 +53,9 @@ function SubmissionDetail({ submissionId }) {
   }, [submissionId]);
 
   if (error) return <p className="text-sm text-excl-ink mt-2">{error}</p>;
-  if (!detail) return <p className="text-sm text-ink-soft mt-2">Loading answers…</p>;
+  if (!detail) return <p className="text-sm text-ink-soft mt-2">{t("admin.loading_answers", "Loading answers…")}</p>;
   if (detail.answers.length === 0) {
-    return <p className="text-sm text-ink-soft mt-2">No answers saved yet.</p>;
+    return <p className="text-sm text-ink-soft mt-2">{t("admin.no_answers_yet", "No answers saved yet.")}</p>;
   }
 
   return (
@@ -63,10 +65,10 @@ function SubmissionDetail({ submissionId }) {
           {detail.form_code || "form"} · v{detail.form_version} ·{" "}
           {detail.answers.length} answers
         </span>
-        <span>
+        <span className="notranslate" translate="no">
           {detail.completed_at
-            ? `Completed ${new Date(detail.completed_at).toLocaleString()}`
-            : "Not completed"}
+            ? `${t("admin.completed_prefix", "Completed")} ${new Date(detail.completed_at).toLocaleString()}`
+            : t("admin.not_completed", "Not completed")}
         </span>
       </div>
       <ul className="space-y-2.5">
@@ -74,23 +76,23 @@ function SubmissionDetail({ submissionId }) {
           <li key={index} className="text-sm">
             <p className="text-ink">{answer.question_text || answer.question_code}</p>
             <p className="text-xs text-ink-soft mt-0.5">
-              <span className="font-mono text-ink">{formatValue(answer.value)}</span>
+              <span className="font-mono text-ink notranslate" translate="no">{formatValue(answer.value)}</span>
               {answer.source !== "USER_INPUT" && (
-                <span className="ml-2 italic">via {answer.source}</span>
+                <span className="ml-2 italic">{t("admin.via_source", "via")} <span className="notranslate" translate="no">{answer.source}</span></span>
               )}
             </p>
           </li>
         ))}
       </ul>
       <p className="text-xs text-ink-soft italic mt-4">
-        Read-only — citizen answers can only be changed by the citizen through
-        their own submission flow.
+        {t("admin.read_only_answers_note", "Read-only — citizen answers can only be changed by the citizen through their own submission flow.")}
       </p>
     </div>
   );
 }
 
 export default function AdminSubmissionsPage() {
+  const { t } = useLanguage();
   const list = useAdminList("/admin/submissions", {
     initialSortBy: "updated_at",
     initialSortOrder: "desc",
@@ -174,10 +176,9 @@ export default function AdminSubmissionsPage() {
   return (
     <div>
       <div className="mb-6">
-        <h1 className="text-[30px] mb-2">Submissions</h1>
+        <h1 className="text-[30px] mb-2">{t("admin.submissions", "Submissions")}</h1>
         <p className="max-w-[60ch]">
-          Read-only monitoring of citizen form submissions. Answers are shown
-          for inspection only — they are never edited from here.
+          {t("admin.submissions_desc", "Read-only monitoring of citizen form submissions. Answers are shown for inspection only — they are never edited from here.")}
         </p>
       </div>
 

@@ -76,14 +76,16 @@ class FormSubmission(Base):
     # later versioned or retired.
     form_version: Mapped[int] = mapped_column(Integer, nullable=False)
     # DRAFT | IN_PROGRESS | COMPLETED | ABANDONED
-    status: Mapped[str] = mapped_column(String(20), nullable=False, default="DRAFT")
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="DRAFT", server_default="DRAFT"
+    )
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # 0-100, computed from answered questions vs form questions.
     completion_percentage: Mapped[int] = mapped_column(
-        SmallInteger, nullable=False, default=0
+        SmallInteger, nullable=False, default=0, server_default="0"
     )
     created_at: Mapped[datetime] = mapped_column(
         nullable=False, server_default=func.now()

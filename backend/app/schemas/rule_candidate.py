@@ -158,4 +158,3 @@ class RuleExtractionSummary(BaseModel):
     extracted_count: int
     extracted_at: datetime
     candidates: list[RuleCandidateOut] = Field(default_factory=list)
-

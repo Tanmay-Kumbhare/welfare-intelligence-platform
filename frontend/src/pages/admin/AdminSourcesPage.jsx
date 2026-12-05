@@ -1,3 +1,4 @@
+import { useLanguage } from "../../i18n/LanguageContext";
 import { useState } from "react";
 import Button from "../../components/ui/Button";
 import Card from "../../components/ui/Card";
@@ -18,6 +19,7 @@ import {
 const STATUS_FILTERS = ["ALL", ...SOURCE_STATUSES];
 
 function AddSourceForm({ onCreated }) {
+  const { t } = useLanguage();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState({
     source_name: "",
@@ -31,7 +33,7 @@ function AddSourceForm({ onCreated }) {
   if (!open) {
     return (
       <Button variant="secondary" onClick={() => setOpen(true)}>
-        + Register source
+        {t("admin.register_source", "+ Register source")}
       </Button>
     );
   }
@@ -68,7 +70,8 @@ function AddSourceForm({ onCreated }) {
       <div className="grid md:grid-cols-2 gap-x-5">
         <Input
           id="new-source-name"
-          label="Source name"
+          label={t("admin.source_name", "Source name")}
+          translate="no"
           value={draft.source_name}
           onChange={(e) => setDraft({ ...draft, source_name: e.target.value })}
         />
@@ -93,14 +96,15 @@ function AddSourceForm({ onCreated }) {
         />
         <Input
           id="new-source-authority"
-          label="Authority name"
+          label={t("admin.authority_name", "Authority name")}
+          translate="no"
           value={draft.authority_name}
           onChange={(e) => setDraft({ ...draft, authority_name: e.target.value })}
         />
       </div>
       <div className="flex gap-2 mt-4">
         <Button onClick={create} disabled={saving || !draft.source_name || !draft.base_url}>
-          {saving ? "Creating…" : "Create source"}
+          {saving ? t("admin.creating", "Creating…") : t("admin.create_source_btn", "Create source")}
         </Button>
         <Button variant="secondary" onClick={() => setOpen(false)}>
           Cancel
@@ -115,6 +119,7 @@ function AddSourceForm({ onCreated }) {
 }
 
 export default function AdminSourcesPage() {
+  const { t } = useLanguage();
   const list = useAdminList("/admin/sources", {
     initialSortBy: "created_at",
     initialSortOrder: "desc",
@@ -214,7 +219,7 @@ export default function AdminSourcesPage() {
     <div>
       <div className="mb-6 flex items-start justify-between gap-4 flex-wrap">
         <div>
-          <h1 className="text-[30px] mb-2">Sources</h1>
+          <h1 className="text-[30px] mb-2">{t("admin.sources", "Sources")}</h1>
           <p className="max-w-[60ch]">
             Authoritative government sources for scheme information. Open a
             source to manage its resources, run ingestion and browse snapshots.

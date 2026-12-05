@@ -10,30 +10,23 @@ import {
   Home as HomeIcon,
   User,
 } from "lucide-react";
+import { useLanguage } from "../../i18n/LanguageContext";
 import { countSchemesByCitizenType, countSchemesByLens } from "../../utils/schemeInsights";
 
-// "profile" entries map directly to the real backend citizen_type column
-// (FARMER | STUDENT | SENIOR | GENERAL) -- selecting one starts the actual
-// eligibility profile with that type pre-selected.
-//
-// "lens" entries do NOT correspond to any backend citizen_type. They are
-// discovery filters over real eligibility-rule parameters already stored
-// in the database (Part 3/6: "treat it as an exploration/filter category
-// only"). Selecting one takes the citizen to Explore, pre-filtered by
-// that parameter -- never a fabricated eligibility outcome.
 const CITIZEN_TYPES = [
-  { kind: "profile", value: "STUDENT", label: "Student", icon: GraduationCap, blurb: "Education & course-based schemes" },
-  { kind: "profile", value: "FARMER", label: "Farmer", icon: Tractor, blurb: "Land holding & agriculture schemes" },
-  { kind: "profile", value: "SENIOR", label: "Senior Citizen", icon: Users, blurb: "Age & pension-based schemes" },
-  { kind: "lens", value: "employment_status", label: "Worker / Labour", icon: HardHat, blurb: "Schemes that consider employment status" },
-  { kind: "lens", value: "gender", label: "Women", icon: Venus, blurb: "Schemes that consider gender" },
-  { kind: "lens", value: "disability_status", label: "PwD", icon: Accessibility, blurb: "Schemes that consider disability status" },
-  { kind: "lens", value: "social_category", label: "Tribal / Indigenous", icon: Trees, blurb: "Schemes that consider social category" },
-  { kind: "lens", value: "area_type", label: "Rural Household", icon: HomeIcon, blurb: "Schemes that consider area type" },
-  { kind: "profile", value: "GENERAL", label: "General Citizen", icon: User, blurb: "Income & category-based schemes" },
+  { kind: "profile", value: "STUDENT", labelKey: "ctype.student", blurbKey: "ctype.student_blurb", label: "Student", icon: GraduationCap, blurb: "Education & course-based schemes" },
+  { kind: "profile", value: "FARMER", labelKey: "ctype.farmer", blurbKey: "ctype.farmer_blurb", label: "Farmer", icon: Tractor, blurb: "Land holding & agriculture schemes" },
+  { kind: "profile", value: "SENIOR", labelKey: "ctype.senior", blurbKey: "ctype.senior_blurb", label: "Senior Citizen", icon: Users, blurb: "Age & pension-based schemes" },
+  { kind: "lens", value: "employment_status", labelKey: "ctype.worker", blurbKey: "ctype.worker_blurb", label: "Worker / Labour", icon: HardHat, blurb: "Schemes that consider employment status" },
+  { kind: "lens", value: "gender", labelKey: "ctype.women", blurbKey: "ctype.women_blurb", label: "Women", icon: Venus, blurb: "Schemes that consider gender" },
+  { kind: "lens", value: "disability_status", labelKey: "ctype.pwd", blurbKey: "ctype.pwd_blurb", label: "PwD", icon: Accessibility, blurb: "Schemes that consider disability status" },
+  { kind: "lens", value: "social_category", labelKey: "ctype.tribal", blurbKey: "ctype.tribal_blurb", label: "Tribal / Indigenous", icon: Trees, blurb: "Schemes that consider social category" },
+  { kind: "lens", value: "area_type", labelKey: "ctype.rural", blurbKey: "ctype.rural_blurb", label: "Rural Household", icon: HomeIcon, blurb: "Schemes that consider area type" },
+  { kind: "profile", value: "GENERAL", labelKey: "ctype.general", blurbKey: "ctype.general_blurb", label: "General Citizen", icon: User, blurb: "Income & category-based schemes" },
 ];
 
 export default function CitizenTypeSelector({ schemesWithRules }) {
+  const { t } = useLanguage();
   const navigate = useNavigate();
 
   const handleSelect = (type) => {
@@ -61,13 +54,16 @@ export default function CitizenTypeSelector({ schemesWithRules }) {
             className="text-left bg-paper-raised border border-line p-4 hover:border-accent transition-colors focus-visible:outline-none group"
           >
             <Icon className="h-5 w-5 text-accent-ink mb-2" />
-            <h3 className="text-sm mb-1">{type.label}</h3>
-            <p className="text-xs text-ink-soft mb-0 leading-snug">{type.blurb}</p>
+            <h3 className="text-sm mb-1">{t(type.labelKey, type.label)}</h3>
+            <p className="text-xs text-ink-soft mb-0 leading-snug">{t(type.blurbKey, type.blurb)}</p>
             {schemesWithRules && (
               <p className="text-xs mt-2 mb-0 font-mono text-ink-soft">
                 {count > 0
-                  ? `${count} rule-matched scheme${count === 1 ? "" : "s"}`
-                  : "No matching rules"}
+                  ? t(
+                      count === 1 ? "home.rule_matched_singular" : "home.rule_matched_plural",
+                      { count }
+                    )
+                  : t("home.no_matching_rules")}
               </p>
             )}
           </button>

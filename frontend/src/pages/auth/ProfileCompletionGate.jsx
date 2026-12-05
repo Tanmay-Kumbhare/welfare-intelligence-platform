@@ -5,19 +5,21 @@ import Card from "../../components/ui/Card";
 import { LoadingState, ErrorState } from "../../components/ui/StatusStates";
 import { authService, citizenService } from "../../services/api";
 import { getUser } from "../../services/auth";
+import { useLanguage } from "../../i18n/LanguageContext";
 
 const PROFILE_TYPE_OPTIONS = [
-  { value: "STUDENT", label: "Student" },
-  { value: "FARMER", label: "Farmer" },
+  { value: "STUDENT", labelKey: "ctype.student", label: "Student" },
+  { value: "FARMER", labelKey: "ctype.farmer", label: "Farmer" },
   { value: "EMPLOYEE", label: "Employee / Worker" },
   { value: "BUSINESS", label: "Business / Entrepreneur" },
-  { value: "SENIOR_CITIZEN", label: "Senior Citizen" },
+  { value: "SENIOR_CITIZEN", labelKey: "ctype.senior", label: "Senior Citizen" },
   { value: "HOMEMAKER", label: "Homemaker" },
   { value: "PWD", label: "Person with Disability" },
   { value: "OTHER", label: "Other" },
 ];
 
 export default function ProfileCompletionGate() {
+  const { t } = useLanguage();
   const navigate = useNavigate();
   const [status, setStatus] = useState("loading"); // loading | guest | error | needs-profile | needs-onboarding | ready
   const [citizen, setCitizen] = useState(null);
@@ -56,7 +58,7 @@ export default function ProfileCompletionGate() {
 
   const handleSaveOnboarding = async () => {
     if (selectedTypes.length === 0) {
-      setSaveError("Please select at least one profile type.");
+      setSaveError(t("gate.select_one_type"));
       return;
     }
     setSaving(true);
@@ -105,22 +107,18 @@ export default function ProfileCompletionGate() {
     return (
       <div>
         <div className="mb-8 border-b border-line pb-7">
-          <h1 className="text-[30px] mb-3">Complete your profile</h1>
+          <h1 className="text-[30px] mb-3">{t("gate.complete_profile")}</h1>
           <p className="max-w-[60ch]">
-            You have an account, but your profile is not ready yet. Please fill
-            in your details so we can check your eligibility and save your
-            results.
+            {t("gate.complete_profile_desc")}
           </p>
         </div>
         <Card>
           <div className="max-w-[520px] mx-auto text-sm text-ink-soft">
             <p className="mb-4">
-              Your profile lets you check welfare schemes, save your answers,
-              and return later. You can still browse public schemes, but
-              eligibility checks require a completed profile.
+              {t("gate.complete_profile_desc")}
             </p>
             <Button to="/profile" variant="primary" size="lg">
-              Fill in my profile
+              {t("gate.fill_profile")}
             </Button>
           </div>
         </Card>
@@ -132,9 +130,9 @@ export default function ProfileCompletionGate() {
     return (
       <div>
         <div className="mb-8 border-b border-line pb-7">
-          <h1 className="text-[30px] mb-3">What best describes you?</h1>
+          <h1 className="text-[30px] mb-3">{t("gate.what_describes")}</h1>
           <p className="max-w-[60ch]">
-            Select all that apply. This helps us customize the questions and sections relevant to you.
+            {t("gate.what_describes_desc")}
           </p>
         </div>
         <Card>
@@ -148,7 +146,7 @@ export default function ProfileCompletionGate() {
                     checked={selectedTypes.includes(opt.value)}
                     onChange={() => toggleType(opt.value)}
                   />
-                  <span className="text-base text-ink font-medium">{opt.label}</span>
+                  <span className="text-base text-ink font-medium">{opt.labelKey ? t(opt.labelKey, opt.label) : opt.label}</span>
                 </label>
               ))}
             </div>
@@ -160,7 +158,7 @@ export default function ProfileCompletionGate() {
             )}
 
             <Button onClick={handleSaveOnboarding} variant="primary" size="lg" disabled={saving}>
-              {saving ? "Saving..." : "Continue"}
+              {saving ? t("common.saving") : t("gate.continue")}
             </Button>
           </div>
         </Card>

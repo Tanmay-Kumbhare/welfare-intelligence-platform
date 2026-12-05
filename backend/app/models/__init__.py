@@ -137,4 +137,3 @@ __all__ = [
     "SchemeRuleVersion",
     "RULE_VERSION_STATUSES",
 ]
-

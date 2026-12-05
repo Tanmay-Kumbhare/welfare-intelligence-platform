@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 import { authService } from "../../services/api";
 import { getUser, saveUser } from "../../services/auth";
+import { useLanguage } from "../../i18n/LanguageContext";
 
 export default function AuthGate({ children, allowPublic = false }) {
+  const { t } = useLanguage();
   const location = useLocation();
   const [status, setStatus] = useState("loading"); // loading | guest | user | error
   const [me, setMe] = useState(null);
@@ -32,7 +34,7 @@ export default function AuthGate({ children, allowPublic = false }) {
   if (status === "loading") {
     return (
       <div className="flex items-center justify-center min-h-[60vh]">
-        <div className="text-sm text-ink-soft">Loading account…</div>
+        <div className="text-sm text-ink-soft">{t("auth.loading_account")}</div>
       </div>
     );
   }

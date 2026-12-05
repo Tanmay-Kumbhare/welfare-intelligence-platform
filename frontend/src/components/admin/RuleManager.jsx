@@ -17,6 +17,7 @@ import {
   operatorsForParameter,
   requiredValueKind,
 } from "./rulesVocabulary";
+import { useLanguage } from "../../i18n/LanguageContext";
 
 /**
  * Rule admin UI over the backend RuleAdminService endpoints.
@@ -606,6 +607,7 @@ function GroupRow({ group, schemeId, groups, onChanged, onError }) {
 }
 
 export default function RuleManager({ scheme, onSchemeChanged }) {
+  const { t } = useLanguage();
   const schemeId = scheme.scheme_id;
   const [groups, setGroups] = useState(null);
   const [error, setError] = useState("");
@@ -665,10 +667,10 @@ export default function RuleManager({ scheme, onSchemeChanged }) {
   };
 
   if (error && !groups) {
-    return <ErrorState title="Unable to load rules" message={error} onRetry={load} />;
+    return <ErrorState title={t("admin.err_rules_title", "Unable to load rules")} message={error} onRetry={load} />;
   }
   if (!groups) {
-    return <LoadingState label="Loading rule groups..." />;
+    return <LoadingState label={t("admin.loading_rule_groups", "Loading rule groups...")} />;
   }
 
   return (
@@ -679,14 +681,11 @@ export default function RuleManager({ scheme, onSchemeChanged }) {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-base text-ink flex items-center gap-2">
-              Groups combine with
+              {t("admin.groups_combine_with", "Groups combine with")}
               <Badge variant="neutral">{scheme.group_combining_operator}</Badge>
             </h3>
             <p className="text-xs text-ink-soft mt-1 max-w-[65ch]">
-              Scheme-level operator: with AND, every group's conditions must
-              pass; with OR, one passing group is enough. Changing it changes
-              eligibility outcomes for every citizen evaluated against this
-              scheme — never part of ordinary metadata editing.
+              {t("admin.operator_desc", "Scheme-level operator: with AND, every group's conditions must pass; with OR, one passing group is enough. Changing it changes eligibility outcomes for every citizen evaluated against this scheme — never part of ordinary metadata editing.")}
             </p>
           </div>
           <div className="flex gap-2">
@@ -698,7 +697,7 @@ export default function RuleManager({ scheme, onSchemeChanged }) {
                   variant="secondary"
                   onClick={() => setConfirmingOperator(op)}
                 >
-                  Switch to {op}
+                  {t("admin.switch_to_op", "Switch to {op}", { op })}
                 </Button>
               )
             )}
@@ -707,9 +706,9 @@ export default function RuleManager({ scheme, onSchemeChanged }) {
       </Card>
 
       <div className="flex items-center justify-between mb-3">
-        <h2 className="text-lg text-ink">Rule groups</h2>
+        <h2 className="text-lg text-ink">{t("admin.rule_groups", "Rule groups")}</h2>
         <Button size="sm" variant="primary" onClick={() => setCreatingGroup((v) => !v)}>
-          {creatingGroup ? "Close" : "+ Add group"}
+          {creatingGroup ? t("common.close", "Close") : t("admin.add_group", "+ Add group")}
         </Button>
       </div>
 

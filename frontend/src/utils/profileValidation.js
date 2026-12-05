@@ -222,3 +222,31 @@ export function validateProfileFields(fields) {
 export function hasNoErrors(errors) {
   return Object.values(errors).every((v) => v === null || v === undefined);
 }
+
+const VALIDATION_ERROR_KEY_MAP = {
+  "First name is required.": "val.first_name_req",
+  "First name must be at least 2 characters.": "val.first_name_min",
+  "Please enter a valid first name. Numbers and special characters are not allowed.": "val.first_name_alpha",
+  "Middle name must be at least 2 characters.": "val.middle_name_min",
+  "Please enter a valid middle name. Numbers and special characters are not allowed.": "val.middle_name_alpha",
+  "Last name is required.": "val.last_name_req",
+  "Last name must be at least 2 characters.": "val.last_name_min",
+  "Please enter a valid last name. Numbers and special characters are not allowed.": "val.last_name_alpha",
+  "Mobile number is required.": "val.mobile_req",
+  "Please enter a valid 10-digit mobile number.": "val.mobile_valid",
+  "Email address is required.": "val.email_req",
+  "Please enter a valid email address.": "val.email_valid",
+  "Date of birth is required.": "val.dob_req",
+  "Please enter a valid date of birth.": "val.dob_valid",
+  "Date of birth cannot be in the future.": "val.dob_future",
+  "Please enter a valid income amount.": "val.income_valid",
+  "Income cannot be negative.": "val.income_neg",
+  "Please enter a valid 6-digit pincode.": "val.pincode_valid",
+};
+
+/** Localizes a canonical validation message using `t` without changing validator logic. */
+export function translateValidationError(message, t) {
+  if (!message || typeof t !== "function") return message;
+  const key = VALIDATION_ERROR_KEY_MAP[message];
+  return key ? t(key, message) : message;
+}

@@ -678,5 +678,3 @@ Implemented and verified the Admin Audit Log Explorer on top of the existing app
 ### 19.5 Known Limitations
 - Audit logs capture administrative events only; citizen assessment computations remain separate in `tbl_eligibility_assessment` with per-rule evaluation details as designed.
 - Target entity links in the detail modal navigate to existing admin screens (schemes, sources, resources, ingestion runs, snapshots, users); entity types without standalone detail screens (e.g. rules, documents, questions) display their entity ID without dead links.
-
-

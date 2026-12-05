@@ -363,6 +363,11 @@ export const formSubmissionService = {
   },
 };
 
+export const translationService = {
+  getLanguages: () => cachedGet(api, "/translate/languages"),
+  resolve: (payload) => api.post("/translate/resolve", payload),
+};
+
 export const chatService = {
   sendMessage: (message, history = [], citizenId = null) =>
     api.post("/chat", { message, history, citizen_id: citizenId || null }),

@@ -8,8 +8,10 @@ import Input from "../components/ui/Input";
 import SectionHeader from "../components/ui/SectionHeader";
 import Select from "../components/ui/Select";
 import { EmptyState, ErrorState, LoadingState } from "../components/ui/StatusStates";
+import { useLanguage } from "../i18n/LanguageContext";
+import { useTranslatedSchemes } from "../i18n/useTranslatedData";
 import { schemeService } from "../services/api";
-import { categoryLabel, VALUE_LABELS } from "../utils/ruleFormat";
+import { categoryLabel, valueLabel } from "../utils/ruleFormat";
 
 const INDIAN_STATES = [
   "Andhra Pradesh",
@@ -70,6 +72,7 @@ const CATEGORY_OPTIONS = [
 ];
 
 export default function ExplorePage() {
+  const { t, language } = useLanguage();
   const [searchParams, setSearchParams] = useSearchParams();
 
   // Form input state (staged until apply or direct change)
@@ -87,6 +90,7 @@ export default function ExplorePage() {
   const [schemes, setSchemes] = useState([]);
   const [status, setStatus] = useState("loading"); // loading | ready | error
   const requestSeqRef = useRef(0);
+  const translatedSchemes = useTranslatedSchemes(schemes);
 
   // Sync state with URL search parameters
   useEffect(() => {
@@ -104,13 +108,13 @@ export default function ExplorePage() {
     if (age !== "") {
       const numAge = Number(age);
       if (Number.isNaN(numAge) || !Number.isInteger(numAge) || numAge < 0 || numAge > 130) {
-        errs.age = "Age must be an integer between 0 and 130";
+        errs.age = t("explore.err_age");
       }
     }
     if (income !== "") {
       const numIncome = Number(income);
       if (Number.isNaN(numIncome) || numIncome < 0) {
-        errs.income = "Income must be a valid positive amount";
+        errs.income = t("explore.err_income");
       }
     }
     setErrors(errs);
@@ -130,7 +134,9 @@ export default function ExplorePage() {
     const ageParam = searchParams.get("age");
     const catParam = searchParams.get("category");
 
-    if (qParam) params.q = qParam;
+    // The API searches canonical English fields. Match translated names locally
+    // for non-English searches while retaining its other server-side filters.
+    if (qParam && language === "en") params.q = qParam;
     if (personaParam) params.persona = personaParam;
     if (incomeParam !== null && incomeParam !== "") params.income = Number(incomeParam);
     if (stateParam) params.state = stateParam;
@@ -153,7 +159,7 @@ export default function ExplorePage() {
           setStatus("error");
         }
       });
-  }, [searchParams]);
+  }, [language, searchParams]);
 
   useEffect(() => {
     fetchSchemes();
@@ -204,41 +210,50 @@ export default function ExplorePage() {
     const aVal = searchParams.get("age");
     const cVal = searchParams.get("category");
 
-    if (qVal) list.push({ key: "q", label: `Search: "${qVal}"` });
+    if (qVal) list.push({ key: "q", label: `${t("explore.filter_search", "Search")}: "${qVal}"` });
     if (pVal) {
       const match = PERSONA_OPTIONS.find((o) => o.value === pVal);
-      list.push({ key: "persona", label: `Persona: ${match ? match.label : pVal}` });
+      list.push({ key: "persona", label: `${t("explore.filter_persona", "Persona")}: ${match ? t(`explore.persona.${match.value}`, match.label) : pVal}` });
     }
     if (iVal !== null && iVal !== "") {
-      list.push({ key: "income", label: `Income: \u2264 \u20b9${Number(iVal).toLocaleString("en-IN")}` });
+      list.push({ key: "income", label: `${t("explore.filter_income", "Income")}: \u2264 \u20b9${Number(iVal).toLocaleString("en-IN")}` });
     }
-    if (sVal) list.push({ key: "state", label: `State: ${sVal}` });
-    if (aVal !== null && aVal !== "") list.push({ key: "age", label: `Age: ${aVal} yrs` });
+    if (sVal) list.push({ key: "state", label: `${t("explore.filter_state", "State")}: ${sVal}` });
+    if (aVal !== null && aVal !== "") list.push({ key: "age", label: `${t("explore.filter_age", "Age")}: ${aVal} ${t("explore.years_short", "yrs")}` });
     if (cVal) {
       const match = CATEGORY_OPTIONS.find((o) => o.value === cVal);
-      list.push({ key: "category", label: `Category: ${match ? match.label : cVal}` });
+      list.push({ key: "category", label: `${t("explore.filter_category", "Category")}: ${match ? t(`explore.cat.${match.value}`, match.label) : cVal}` });
     }
     return list;
-  }, [searchParams]);
+  }, [searchParams, t]);
+
+  const searchTerm = (searchParams.get("q") || "").trim().toLocaleLowerCase();
+  const displaySchemes = useMemo(() => {
+    const source = translatedSchemes || schemes;
+    if (!searchTerm || language === "en") return source;
+    return source.filter((scheme) =>
+      [scheme.scheme_name, scheme.canonical_scheme_name]
+        .filter(Boolean)
+        .some((name) => name.toLocaleLowerCase().includes(searchTerm))
+    );
+  }, [language, schemes, searchTerm, translatedSchemes]);
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
       {/* Header */}
       <div className="mb-8">
-        <h1 className="text-3xl font-bold tracking-tight text-ink mb-2">Explore Welfare Schemes</h1>
+        <h1 className="text-3xl font-bold tracking-tight text-ink mb-2">{t("explore.title")}</h1>
         <p className="text-ink-soft max-w-3xl leading-relaxed">
-          Discover central and state government schemes tailored to your profile. Filter by persona, income
-          threshold, state, age, and category to explore welfare opportunities before running a formal eligibility
-          evaluation.
+          {t("explore.subtitle")}
         </p>
       </div>
 
       {/* Filter Control Panel */}
-      <section aria-label="Scheme explore filters" className="bg-canvas-subtle border border-line rounded-lg p-5 mb-8">
+      <section aria-label={t("explore.filters_title")} className="bg-canvas-subtle border border-line rounded-lg p-5 mb-8">
         <div className="flex items-center justify-between gap-2 mb-4 pb-3 border-b border-line">
           <div className="flex items-center gap-2">
             <SlidersHorizontal className="h-5 w-5 text-accent-ink" aria-hidden="true" />
-            <h2 className="text-lg font-semibold text-ink mb-0">Search & Filter Criteria</h2>
+            <h2 className="text-lg font-semibold text-ink mb-0">{t("explore.filters_title")}</h2>
           </div>
           {activeFilters.length > 0 && (
             <Button
@@ -247,7 +262,7 @@ export default function ExplorePage() {
               onClick={handleClearFilters}
               className="text-xs text-ink-soft hover:text-excl-ink px-2"
             >
-              Reset all
+              {t("explore.reset_all")}
             </Button>
           )}
         </div>
@@ -258,10 +273,10 @@ export default function ExplorePage() {
             <div className="relative">
               <Input
                 id="explore-search"
-                label="Search Keywords"
+                label={t("explore.search_label")}
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Search scheme name, department, or benefits (e.g. Kisan, Scholarship, Housing)..."
+                placeholder={t("explore.search_placeholder")}
                 type="search"
                 className="pl-9"
               />
@@ -277,14 +292,14 @@ export default function ExplorePage() {
             {/* 1. Persona */}
             <Select
               id="explore-persona"
-              label="Target Persona"
+              label={t("explore.persona_label")}
               value={persona}
               onChange={(e) => setPersona(e.target.value)}
             >
-              <option value="">All Personas</option>
+              <option value="">{t("explore.all_personas")}</option>
               {PERSONA_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
-                  {opt.label}
+                  {t(`explore.persona.${opt.value}`, opt.label)}
                 </option>
               ))}
             </Select>
@@ -292,7 +307,7 @@ export default function ExplorePage() {
             {/* 2. Annual Income */}
             <Input
               id="explore-income"
-              label="Annual Income (₹)"
+              label={t("explore.income_label")}
               type="text"
               inputMode="numeric"
               value={income}
@@ -300,18 +315,18 @@ export default function ExplorePage() {
                 setIncome(e.target.value);
                 if (errors.income) setErrors((prev) => ({ ...prev, income: null }));
               }}
-              placeholder="e.g. 250000"
+              placeholder={t("explore.income_placeholder")}
               error={errors.income}
             />
 
             {/* 3. State */}
             <Select
               id="explore-state"
-              label="State / Domicile"
+              label={t("explore.state_label")}
               value={state}
               onChange={(e) => setState(e.target.value)}
             >
-              <option value="">All States (Nationwide)</option>
+              <option value="">{t("explore.all_states")}</option>
               {INDIAN_STATES.map((st) => (
                 <option key={st} value={st}>
                   {st}
@@ -322,7 +337,7 @@ export default function ExplorePage() {
             {/* 4. Age */}
             <Input
               id="explore-age"
-              label="Applicant Age"
+              label={t("explore.age_label")}
               type="text"
               inputMode="numeric"
               value={age}
@@ -330,21 +345,21 @@ export default function ExplorePage() {
                 setAge(e.target.value);
                 if (errors.age) setErrors((prev) => ({ ...prev, age: null }));
               }}
-              placeholder="e.g. 28"
+              placeholder={t("explore.age_placeholder")}
               error={errors.age}
             />
 
             {/* 5. Category */}
             <Select
               id="explore-category"
-              label="Scheme Category"
+              label={t("explore.category_label")}
               value={category}
               onChange={(e) => setCategory(e.target.value)}
             >
-              <option value="">All Categories</option>
+              <option value="">{t("explore.all_categories")}</option>
               {CATEGORY_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
-                  {opt.label}
+                  {t(`explore.cat.${opt.value}`, opt.label)}
                 </option>
               ))}
             </Select>
@@ -353,15 +368,15 @@ export default function ExplorePage() {
           {/* Action Row */}
           <div className="flex flex-wrap items-center justify-between gap-3 mt-4 pt-3 border-t border-line">
             <span className="text-xs text-ink-soft">
-              * Nationwide central schemes are automatically included when filtering by state.
+              {t("explore.central_note")}
             </span>
             <div className="flex items-center gap-3">
               <Button type="button" variant="ghost" size="sm" onClick={handleClearFilters}>
-                Clear
+                {t("explore.clear")}
               </Button>
               <Button type="submit" variant="primary" size="sm" className="gap-1.5">
                 <Filter className="h-4 w-4" aria-hidden="true" />
-                Apply Filters
+                {t("explore.apply_filters")}
               </Button>
             </div>
           </div>
@@ -370,7 +385,7 @@ export default function ExplorePage() {
         {/* Active Filter Indicators */}
         {activeFilters.length > 0 && (
           <div className="mt-4 pt-3 border-t border-line flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-ink-soft mr-1">Active filters:</span>
+            <span className="text-xs font-medium text-ink-soft mr-1">{t("explore.active_filters")}</span>
             {activeFilters.map((f) => (
               <span
                 key={f.key}
@@ -381,7 +396,7 @@ export default function ExplorePage() {
                   type="button"
                   onClick={() => removeFilter(f.key)}
                   className="text-ink-soft hover:text-excl-ink focus:outline-none"
-                  aria-label={`Remove filter ${f.label}`}
+                  aria-label={t("explore.remove_filter", "Remove filter {filter}", { filter: f.label })}
                 >
                   <X className="h-3 w-3" aria-hidden="true" />
                 </button>
@@ -393,42 +408,43 @@ export default function ExplorePage() {
 
       {/* Results Header */}
       <SectionHeader
-        title="Discovered Schemes"
-        count={status === "ready" ? schemes.length : undefined}
+        title={t("explore.discovered_schemes")}
+        count={status === "ready" ? displaySchemes.length : undefined}
       />
 
       {/* Loading State */}
-      {status === "loading" && <LoadingState label="Filtering scheme catalogue..." />}
+      {status === "loading" && <LoadingState label={t("explore.filtering")} />}
 
       {/* Error State */}
       {status === "error" && (
         <ErrorState
-          title="Unable to load schemes"
-          message="An error occurred while querying schemes. Please verify your connection or retry."
+          title={t("schemes.error_title")}
+          message={t("explore.error_msg")}
           onRetry={fetchSchemes}
         />
       )}
 
       {/* Empty State */}
-      {status === "ready" && schemes.length === 0 && (
+      {status === "ready" && displaySchemes.length === 0 && (
         <EmptyState
-          title="No schemes match your selected criteria"
-          message="No active government welfare schemes matched your combined filters. Try clearing or widening your income, age, or category parameters."
+          title={t("explore.empty_title")}
+          message={t("explore.empty_msg")}
           action={
             <Button variant="secondary" size="sm" onClick={handleClearFilters}>
-              Reset all filters
+              {t("explore.reset_all_filters")}
             </Button>
           }
         />
       )}
 
       {/* Scheme Cards Grid */}
-      {status === "ready" && schemes.length > 0 && (
+      {status === "ready" && displaySchemes.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {schemes.map((scheme) => {
-            const personaLabel =
-              VALUE_LABELS[scheme.target_persona] || scheme.target_persona || "General";
-            const categoryDisplay = categoryLabel(scheme.scheme_category);
+          {displaySchemes.map((scheme) => {
+            const personaLabel = scheme.target_persona
+              ? valueLabel(scheme.target_persona, t)
+              : t("val_label.GENERAL", "General");
+            const categoryDisplay = categoryLabel(scheme.scheme_category, t);
 
             return (
               <Card
@@ -444,7 +460,7 @@ export default function ExplorePage() {
                     </Badge>
                   </div>
                   <Badge variant={scheme.status === "ACTIVE" ? "ok" : "excl"}>
-                    {scheme.status}
+                    {t(`status.${scheme.status}`, scheme.status)}
                   </Badge>
                 </div>
 
@@ -469,7 +485,7 @@ export default function ExplorePage() {
                 {scheme.benefit_description && (
                   <div className="bg-canvas-subtle p-3 rounded-sm border border-line/60 mb-3 text-sm text-ink leading-relaxed">
                     <span className="font-semibold text-xs block text-ink-soft uppercase tracking-wider mb-0.5">
-                      Direct Benefit:
+                      {t("explore.direct_benefit")}
                     </span>
                     {scheme.benefit_description}
                   </div>
@@ -489,7 +505,7 @@ export default function ExplorePage() {
                       to={`/schemes/${scheme.scheme_id}`}
                       className="text-sm font-semibold text-accent-ink hover:underline"
                     >
-                      View details
+                      {t("home.view_details")}
                     </Link>
                     {scheme.official_source_url && (
                       <a
@@ -498,7 +514,7 @@ export default function ExplorePage() {
                         rel="noreferrer"
                         className="text-xs text-ink-soft hover:text-ink inline-flex items-center gap-1"
                       >
-                        Official portal <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                        {t("explore.official_portal")} <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
                       </a>
                     )}
                   </div>
@@ -506,7 +522,7 @@ export default function ExplorePage() {
                   <Link to={`/check-eligibility?scheme_id=${scheme.scheme_id}`}>
                     <Button variant="secondary" size="sm" className="gap-1 text-xs">
                       <CheckCircle2 className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
-                      Check eligibility
+                      {t("explore.check_eligibility")}
                     </Button>
                   </Link>
                 </div>

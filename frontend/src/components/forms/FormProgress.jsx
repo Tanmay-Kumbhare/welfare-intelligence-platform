@@ -1,10 +1,12 @@
 import { Check } from "lucide-react";
+import { useLanguage } from "../../i18n/LanguageContext";
 
 /**
  * Progress header: current step, per-section status dots, and the
  * backend-reported completion percentage (over applicable questions).
  */
 export default function FormProgress({ sections, currentStep, applicable, answers, completionPercentage }) {
+  const { t } = useLanguage();
   const dotState = (section) => {
     const qs = section.questions.filter((q) => applicable.get(q.question_id, true));
     const answered = qs.filter((q) => isAnswered(answers.get(q.question_id))).length;
@@ -16,14 +18,14 @@ export default function FormProgress({ sections, currentStep, applicable, answer
 
   return (
     <div className="mb-7">
-      <div className="flex items-center gap-2 text-xs font-mono text-ink-soft" aria-label={`Step ${currentStep + 1} of ${sections.length}`}>
+      <div className="flex items-center gap-2 text-xs font-mono text-ink-soft" aria-label={t("form.step_of_aria", "Step {current} of {total}", { current: currentStep + 1, total: sections.length })}>
         <span>
-          STEP {currentStep + 1} OF {sections.length}
+          {t("form.step_of", "STEP {current} OF {total}", { current: currentStep + 1, total: sections.length })}
         </span>
         <div className="flex-1 h-1 bg-line max-w-65" aria-hidden="true">
           <div className="h-1 bg-accent transition-all" style={{ width: `${completionPercentage}%` }} />
         </div>
-        <span className="text-ink">{completionPercentage}% complete</span>
+        <span className="text-ink">{t("form.pct_complete", "{pct}% complete", { pct: completionPercentage })}</span>
       </div>
       <ol className="flex flex-wrap gap-x-1 gap-y-1 mt-4" aria-hidden="true">
         {sections.map((section, index) => {

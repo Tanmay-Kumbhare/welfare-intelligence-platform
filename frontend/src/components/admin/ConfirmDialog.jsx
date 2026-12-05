@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { useLanguage } from "../../i18n/LanguageContext";
 
 /**
  * Modal confirmation dialog for destructive/major actions (delete scheme,
@@ -15,14 +16,15 @@ import { useEffect, useRef } from "react";
 export default function ConfirmDialog({
   title,
   body,
-  confirmLabel = "Confirm",
-  cancelLabel = "Cancel",
+  confirmLabel,
+  cancelLabel,
   danger = false,
   busy = false,
   confirmDisabled = false,
   onConfirm,
   onCancel,
 }) {
+  const { t } = useLanguage();
   const cancelRef = useRef(null);
 
   useEffect(() => {
@@ -61,7 +63,7 @@ export default function ConfirmDialog({
             onClick={onCancel}
             disabled={busy}
           >
-            {cancelLabel}
+            {cancelLabel ?? t("common.cancel")}
           </button>
           <button
             type="button"
@@ -73,7 +75,7 @@ export default function ConfirmDialog({
             onClick={onConfirm}
             disabled={busy || confirmDisabled}
           >
-            {busy ? "Working…" : confirmLabel}
+            {busy ? t("common.working") : (confirmLabel ?? t("common.confirm"))}
           </button>
         </div>
       </div>

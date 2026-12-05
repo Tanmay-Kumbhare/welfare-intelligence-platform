@@ -9,6 +9,7 @@ import ConfirmDialog from "./ConfirmDialog";
 import { extractApiErrorMessage } from "../../utils/apiError";
 import { adminService } from "../../services/api";
 import { REQUIRED_DOCUMENT_TYPES } from "./rulesVocabulary";
+import { useLanguage } from "../../i18n/LanguageContext";
 
 /**
  * Required-documents admin over the backend DocumentAdminService endpoints.
@@ -191,6 +192,7 @@ function DocumentRow({ schemeId, documentId, document, onChanged, onError }) {
 }
 
 export default function DocumentManager({ schemeId }) {
+  const { t } = useLanguage();
   const [documents, setDocuments] = useState(null);
   const [error, setError] = useState("");
   const [bannerError, setBannerError] = useState("");
@@ -213,10 +215,10 @@ export default function DocumentManager({ schemeId }) {
   }, [load]);
 
   if (error && documents === null) {
-    return <ErrorState title="Unable to load documents" message={error} onRetry={load} />;
+    return <ErrorState title={t("admin.err_docs_title", "Unable to load documents")} message={error} onRetry={load} />;
   }
   if (documents === null) {
-    return <LoadingState label="Loading required documents..." />;
+    return <LoadingState label={t("admin.loading_req_docs", "Loading required documents...")} />;
   }
 
   return (
@@ -224,11 +226,9 @@ export default function DocumentManager({ schemeId }) {
       {bannerError && <p className="text-sm text-excl-ink mb-3">{bannerError}</p>}
       <div className="flex items-center justify-between mb-3">
         <div>
-          <h2 className="text-lg text-ink">Required documents</h2>
+          <h2 className="text-lg text-ink">{t("admin.tab_documents", "Required documents")}</h2>
           <p className="text-xs text-ink-soft max-w-[70ch] mt-0.5">
-            The checklist citizens are asked for. Mandatory documents
-            missing/invalid block a citizen's recommendation; optional ones
-            never do.
+            {t("admin.req_docs_desc", "The checklist citizens are asked for. Mandatory documents missing/invalid block a citizen's recommendation; optional ones never do.")}
           </p>
         </div>
         <Button
@@ -236,7 +236,7 @@ export default function DocumentManager({ schemeId }) {
           variant="primary"
           onClick={() => setCreating((v) => !v)}
         >
-          {creating ? "Close" : "+ Add requirement"}
+          {creating ? t("common.close", "Close") : t("admin.add_requirement", "+ Add requirement")}
         </Button>
       </div>
 

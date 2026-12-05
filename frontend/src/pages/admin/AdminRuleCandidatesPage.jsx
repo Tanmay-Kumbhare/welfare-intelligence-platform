@@ -382,4 +382,3 @@ export default function AdminRuleCandidatesPage() {
     </div>
   );
 }
-

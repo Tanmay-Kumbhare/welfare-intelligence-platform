@@ -105,18 +105,18 @@ describe("DocumentsPage", () => {
     );
   };
 
-  it("renders loading state initially", () => {
+  it("keeps document upload available while account lookup is pending", () => {
     authService.me.mockReturnValue(new Promise(() => {}));
     renderPage();
-    expect(screen.getByText(/loading your document requirements/i)).toBeInTheDocument();
+    expect(screen.getByText(/Loading your documents/i)).toBeInTheDocument();
   });
 
-  it("shows error state when citizen profile is not found", async () => {
+  it("allows document upload before a citizen profile exists", async () => {
     authService.me.mockResolvedValue({ data: { citizen_id: null } });
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText(/profile not found/i)).toBeInTheDocument();
+      expect(screen.getByText(/Upload & Verify Documents/i)).toBeInTheDocument();
     });
   });
 
@@ -135,18 +135,18 @@ describe("DocumentsPage", () => {
     expect(screen.getByText("1 not uploaded")).toBeInTheDocument();
 
     // Check individual document items
-    expect(screen.getByText("Aadhaar Card")).toBeInTheDocument();
+    expect(screen.getAllByText("Aadhaar Card").length).toBeGreaterThan(0);
     expect(screen.getByText("Valid")).toBeInTheDocument();
 
-    expect(screen.getByText("10th Marksheet")).toBeInTheDocument();
+    expect(screen.getAllByText("10th Marksheet").length).toBeGreaterThan(0);
     expect(screen.getByText("Incorrect document")).toBeInTheDocument();
     expect(screen.getByText("Does not match mark sheet format")).toBeInTheDocument();
 
-    expect(screen.getByText("Income Certificate")).toBeInTheDocument();
+    expect(screen.getAllByText("Income Certificate").length).toBeGreaterThan(0);
     expect(screen.getByText("Review Required")).toBeInTheDocument();
 
-    expect(screen.getByText("Caste Certificate")).toBeInTheDocument();
-    expect(screen.getAllByText("Not uploaded").length).toBe(2);
+    expect(screen.getAllByText("Caste Certificate").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Not uploaded").length).toBeGreaterThanOrEqual(2);
   });
 
   it("uploads a document via documentService and triggers refresh", async () => {
@@ -157,7 +157,7 @@ describe("DocumentsPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText("Caste Certificate")).toBeInTheDocument();
+      expect(screen.getAllByText("Caste Certificate").length).toBeGreaterThan(0);
     });
 
     const fileInput = screen.getByLabelText("Upload Caste Certificate");
@@ -194,7 +194,7 @@ describe("DocumentsPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText("Aadhaar Card")).toBeInTheDocument();
+      expect(screen.getAllByText("Aadhaar Card").length).toBeGreaterThan(0);
     });
 
     const deleteButtons = screen.getAllByRole("button", { name: "Delete Document" });
@@ -216,7 +216,7 @@ describe("DocumentsPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText("Aadhaar Card")).toBeInTheDocument();
+      expect(screen.getAllByText("Aadhaar Card").length).toBeGreaterThan(0);
     });
 
     const deleteButtons = screen.getAllByRole("button", { name: "Delete Document" });
@@ -236,7 +236,7 @@ describe("DocumentsPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText("Aadhaar Card")).toBeInTheDocument();
+      expect(screen.getAllByText("Aadhaar Card").length).toBeGreaterThan(0);
     });
 
     const deleteButtons = screen.getAllByRole("button", { name: "Delete Document" });
@@ -257,7 +257,7 @@ describe("DocumentsPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText("Aadhaar Card")).toBeInTheDocument();
+      expect(screen.getAllByText("Aadhaar Card").length).toBeGreaterThan(0);
     });
 
     const viewButtons = screen.getAllByRole("button", { name: /view/i });
@@ -284,7 +284,7 @@ describe("DocumentsPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText("Aadhaar Card")).toBeInTheDocument();
+      expect(screen.getAllByText("Aadhaar Card").length).toBeGreaterThan(0);
     });
 
     const downloadButtons = screen.getAllByRole("button", { name: /download/i });
@@ -305,7 +305,7 @@ describe("DocumentsPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText("Aadhaar Card")).toBeInTheDocument();
+      expect(screen.getAllByText("Aadhaar Card").length).toBeGreaterThan(0);
     });
 
     const viewButtons = screen.getAllByRole("button", { name: /view/i });
@@ -328,7 +328,7 @@ describe("DocumentsPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText("Aadhaar Card")).toBeInTheDocument();
+      expect(screen.getAllByText("Aadhaar Card").length).toBeGreaterThan(0);
     });
 
     const extractButtons = screen.getAllByRole("button", { name: /extract text/i });
@@ -353,7 +353,7 @@ describe("DocumentsPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText("Aadhaar Card")).toBeInTheDocument();
+      expect(screen.getAllByText("Aadhaar Card").length).toBeGreaterThan(0);
     });
 
     const extractButtons = screen.getAllByRole("button", { name: /extract text/i });

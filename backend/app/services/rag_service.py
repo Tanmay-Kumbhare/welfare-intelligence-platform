@@ -843,7 +843,8 @@ async def extract_structured_profile_fields(
         "Never guess missing values. For dob use YYYY-MM-DD format. "
         "For gender use Male, Female, or Other. "
         "For education_level use one of: Below 10th, 10th Pass, 12th Pass, Diploma, Graduate, Post Graduate. "
-        "For social_category use one of: General, OBC, SC, ST, EWS, VJNT."
+        "For social_category use one of: General, OBC, SEBC, SC, ST, EWS, VJNT, NT, SBC. "
+        "IMPORTANT: If a certificate states 'Socially and Educationally Backward Class' or 'SEBC', return 'SEBC' (do NOT convert SEBC to OBC)."
     )
     prompt = (
         f"Hint document type: {doc_type}\n\n"

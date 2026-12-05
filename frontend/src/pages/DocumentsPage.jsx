@@ -5,7 +5,7 @@ import Button from "../components/ui/Button";
 import Card from "../components/ui/Card";
 import Badge from "../components/ui/Badge";
 import { LoadingState, ErrorState } from "../components/ui/StatusStates";
-import DocumentAutofillPanel from "../components/profile/DocumentAutofillPanel";
+import DocumentTableUploader from "../components/profile/DocumentTableUploader";
 import { authService, citizenService, documentService } from "../services/api";
 import { getStoredCitizenId, clearStoredCitizenId } from "../utils/citizenStorage";
 import { getOcrAutofillDraft, clearOcrAutofillDraft } from "../utils/ocrAutofillStorage";
@@ -452,7 +452,7 @@ export default function DocumentsPage() {
   }
 
   return (
-    <div className="max-w-[840px]">
+    <div className="max-w-[1040px]">
       <header className="border-b border-line pb-7 mb-8">
         <h1 className="text-[32px] leading-tight mb-3">Documents &amp; Smart Auto-Fill</h1>
         <p className="max-w-[68ch] mb-3">
@@ -462,10 +462,9 @@ export default function DocumentsPage() {
       </header>
 
       <div className="mb-8">
-        <DocumentAutofillPanel
-          defaultOpen={!identity}
-          onApplyFields={() => {
-            setOcrDraft(getOcrAutofillDraft());
+        <DocumentTableUploader
+          onDraftUpdated={() => setOcrDraft(getOcrAutofillDraft())}
+          onVaultUpdated={() => {
             if (identity?.citizenId) {
               fetchRequirements(identity.citizenId);
             }

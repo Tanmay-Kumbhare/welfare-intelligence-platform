@@ -11,6 +11,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 
 from app.api.v1.router import api_router
 from app.config import get_settings
+from app.database import get_db_pool_stats
 from app.services.cache_service import cache_service
 
 logger = logging.getLogger(__name__)
@@ -87,6 +88,7 @@ async def health_check():
     redis_health = await cache_service.health()
     return {
         "status": "ok",
+        "database": get_db_pool_stats(),
         "cache": {
             "type": "redis",
             "redis_status": redis_health.get("status"),

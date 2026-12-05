@@ -20,7 +20,7 @@ from app.cache import (
     recommendations_citizen_epoch_key,
     recommendations_key,
 )
-from app.database import get_db, session_has_uncommitted_writes
+from app.database import get_db, release_read_only_session, session_has_uncommitted_writes
 from app.models.assessment import EligibilityAssessment
 from app.models.auth import UserAccount
 from app.models.citizen import CitizenMaster
@@ -568,6 +568,7 @@ async def get_citizen_recommendations(
         computed = await _compute_recommendations_response()
         if request is None:
             return computed
+        await release_read_only_session(db)
         return _build_recommendations_http_response(
             raw_json_bytes=computed.model_dump_json().encode("utf-8"),
             accepts_gzip=accepts_gzip,
@@ -580,6 +581,7 @@ async def get_citizen_recommendations(
             verified_fingerprint = await _compute_recommendations_freshness_fingerprint(
                 db, citizen, ref_date
             )
+        await release_read_only_session(db)
         raw_json_bytes = response.model_dump_json().encode("utf-8")
         gz_bytes = gzip.compress(
             raw_json_bytes, compresslevel=RECOMMENDATIONS_GZIP_COMPRESSLEVEL
@@ -603,6 +605,7 @@ async def get_citizen_recommendations(
         if isinstance(envelope.get("response_gzip_b64"), str):
             try:
                 gz_bytes = base64.b64decode(envelope["response_gzip_b64"])
+                await release_read_only_session(db)
                 if request is None:
                     return RecommendationsResponse.model_validate_json(
                         gzip.decompress(gz_bytes)
@@ -613,6 +616,7 @@ async def get_citizen_recommendations(
             except Exception:
                 pass
         if isinstance(envelope.get("response_json"), str):
+            await release_read_only_session(db)
             if request is None:
                 return RecommendationsResponse.model_validate_json(envelope["response_json"])
             return _build_recommendations_http_response(
@@ -621,6 +625,7 @@ async def get_citizen_recommendations(
             )
         if isinstance(envelope.get("response"), dict):
             fallback_model = RecommendationsResponse.model_validate(envelope["response"])
+            await release_read_only_session(db)
             if request is None:
                 return fallback_model
             return _build_recommendations_http_response(
@@ -629,6 +634,7 @@ async def get_citizen_recommendations(
             )
 
     computed = await _compute_recommendations_response()
+    await release_read_only_session(db)
     if request is None:
         return computed
     return _build_recommendations_http_response(

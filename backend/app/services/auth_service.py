@@ -276,7 +276,11 @@ class AuthService:
                 return [getattr(r, "role", r) for r in roles_attr]
         return await self.users.get_roles(user.user_id)
 
-    async def get_citizen_for_user(self, user: UserAccount) -> CitizenMaster | None:
+    async def get_citizen_for_user(
+        self, user: UserAccount, *, full_profile: bool = False
+    ) -> CitizenMaster | None:
+        if full_profile:
+            return await self.citizens.get_by_owning_user(user.user_id)
         return await self.citizens.get_identity_by_owning_user(user.user_id)
 
 

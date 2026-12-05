@@ -67,7 +67,7 @@ from app.cache import (
     invalidate_form,
     invalidate_schemes,
 )
-from app.database import get_db, session_has_uncommitted_writes
+from app.database import get_db, release_read_only_session, session_has_uncommitted_writes
 from app.models.admin_audit import AdminAuditLog
 from app.models.auth import UserAccount, UserRole
 from app.models.citizen import CitizenMaster
@@ -333,6 +333,7 @@ async def admin_stats(db: AsyncSession = Depends(get_db)) -> Any:
                 }
                 for row in recent_audits.all()
             ]
+            await release_read_only_session(db)
 
             raw_payload = {
                 "counts": {
@@ -372,6 +373,7 @@ async def admin_stats(db: AsyncSession = Depends(get_db)) -> Any:
             validate_cached=_valid_stats_envelope,
             epoch_keys=(KEY_ADMIN_STATS_EPOCH,),
         )
+        await release_read_only_session(db)
         return envelope["payload"]
     except Exception:
         # The real error (SQL, driver, configuration) is logged server-side
@@ -4482,6 +4484,7 @@ async def admin_list_snapshot_candidates(
     )
     items = list((await db.execute(query)).scalars().all())
     enriched_items = await _serialize_rule_candidates_batch(items, db)
+    await release_read_only_session(db)
 
     return Paged(
         items=enriched_items,
@@ -4558,6 +4561,7 @@ async def admin_list_rule_candidates(
     )
     items = list((await db.execute(query)).scalars().all())
     enriched_items = await _serialize_rule_candidates_batch(items, db)
+    await release_read_only_session(db)
 
     return Paged(
         items=enriched_items,

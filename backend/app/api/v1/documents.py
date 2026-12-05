@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_authenticated_user, require_same_citizen
-from app.database import get_db
+from app.database import get_db, release_read_only_session
 from app.models.auth import UserAccount
 from app.models.citizen import CitizenMaster
 from app.repositories.citizen_repository import CitizenRepository
@@ -42,7 +42,9 @@ async def get_document_requirements(
         raise HTTPException(status_code=404, detail="Citizen not found")
 
     doc_service = DocumentService(db)
-    return await doc_service.get_requirements_for_citizen(citizen)
+    requirements = await doc_service.get_requirements_for_citizen(citizen)
+    await release_read_only_session(db)
+    return requirements
 
 
 @router.post("/upload/{citizen_id}")

@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user_optional
 from app.api.v1.deps import get_authenticated_user, require_same_citizen
 from app.cache import defer_admin_stats_invalidation, defer_recommendations_invalidation
-from app.database import get_db
+from app.database import get_db, release_read_only_session
 from app.models.auth import UserAccount
 from app.schemas.citizen import (
     CitizenCreate,
@@ -52,6 +52,7 @@ async def get_citizen(
     citizen = await service.get_citizen(citizen_id)
     if not citizen:
         raise HTTPException(status_code=404, detail="Citizen not found")
+    await release_read_only_session(db)
     return citizen
 
 

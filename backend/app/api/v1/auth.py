@@ -45,7 +45,7 @@ from app.auth.oauth import (
     verify_oauth_state,
 )
 from app.cache import defer_admin_stats_invalidation
-from app.database import get_db
+from app.database import get_db, release_read_only_session
 from app.models.auth import UserAccount
 from app.schemas.citizen import CitizenCreate
 from app.services.auth_service import (
@@ -317,13 +317,15 @@ async def me(
     """Return identity and linked citizen profile of the authenticated user."""
     service = AuthService(db)
     citizen = await service.get_citizen_for_user(current_user)
-    return MeResponse(
+    res = MeResponse(
         user_id=current_user.user_id,
         email=current_user.email,
         full_name=current_user.full_name,
         citizen_id=citizen.citizen_id if citizen is not None else None,
         citizen_name=citizen.full_name if citizen is not None else None,
     )
+    await release_read_only_session(db)
+    return res
 
 
 @router.post("/logout", response_model=None)

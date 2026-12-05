@@ -380,6 +380,94 @@ class RedisCacheService:
             self._handle_redis_error("SET", exc, key=key)
             return False
 
+    async def mget(
+        self,
+        keys: Sequence[str],
+        *,
+        count_stats: bool = True,
+        chunk_size: int = 500,
+    ) -> list[Optional[Any]]:
+        """
+        Fetch multiple deserialized values from Redis via chunked MGET calls.
+        Returns a positional list aligned with `keys` (`None` on miss/error/outage).
+        """
+        key_list = list(keys)
+        if not key_list:
+            return []
+        if not self.enabled:
+            return [None] * len(key_list)
+        try:
+            client = await self.get_client()
+            if client is None:
+                return [None] * len(key_list)
+            step = max(1, int(chunk_size))
+            results: list[Optional[Any]] = []
+            for start in range(0, len(key_list), step):
+                chunk = key_list[start : start + step]
+                raw_vals = await client.mget(*chunk)
+                self._record_success()
+                for raw in raw_vals:
+                    if raw is None:
+                        if count_stats:
+                            self._misses += 1
+                        results.append(None)
+                        continue
+                    try:
+                        val = _deserialize(raw)
+                        if count_stats:
+                            self._hits += 1
+                        results.append(val)
+                    except Exception:
+                        if count_stats:
+                            self._misses += 1
+                        results.append(None)
+            return results
+        except Exception as exc:
+            self._handle_redis_error("MGET", exc)
+            return [None] * len(key_list)
+
+    async def set_many(
+        self,
+        items: dict[str, Any] | Sequence[tuple[str, Any]],
+        ttl: Optional[int] = None,
+        *,
+        chunk_size: int = 500,
+    ) -> int:
+        """
+        Store multiple JSON-serialized key/value pairs using chunked non-transactional pipelines.
+        Returns the count of keys successfully written.
+        """
+        pairs = list(items.items()) if isinstance(items, dict) else list(items)
+        if not pairs or not self.enabled:
+            return 0
+        if ttl is None:
+            try:
+                ttl = int(get_settings().CACHE_TTL_SECONDS)
+            except Exception:
+                ttl = 300
+        if ttl <= 0:
+            return 0
+        try:
+            client = await self.get_client()
+            if client is None:
+                return 0
+            serialized = [(k, _serialize(v)) for k, v in pairs]
+            step = max(1, int(chunk_size))
+            written = 0
+            for start in range(0, len(serialized), step):
+                chunk = serialized[start : start + step]
+                async with client.pipeline(transaction=False) as pipe:
+                    for key, payload in chunk:
+                        pipe.set(key, payload, ex=ttl)
+                    await pipe.execute()
+                self._record_success()
+                self._sets += len(chunk)
+                written += len(chunk)
+            return written
+        except Exception as exc:
+            self._handle_redis_error("SET_MANY", exc)
+            return 0
+
     async def get_epochs(self, *epoch_keys: str) -> Optional[tuple[str, ...]]:
         """Read current generation epochs from Redis. Returns None when cache is disabled/unavailable."""
         if not self.enabled or not epoch_keys:

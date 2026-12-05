@@ -401,7 +401,7 @@ async def test_resolve_public_scheme_with_mocked_repo_and_provider():
     service = TranslationService(db=_DummySession(), settings=settings, provider=provider)
 
     with patch(
-        "app.services.translation_service.SchemeRepository.get_all_active",
+        "app.services.translation_service.SchemeRepository.get_active_by_ids",
         new=AsyncMock(return_value=[fake_scheme]),
     ):
         res = await service.resolve_translations(

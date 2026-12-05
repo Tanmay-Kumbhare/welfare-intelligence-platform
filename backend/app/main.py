@@ -14,6 +14,7 @@ from app.config import get_settings
 from app.database import get_db_pool_stats
 from app.services.cache_service import cache_service
 from app.utils.async_offload import shutdown_cpu_executor
+from app.utils.http_client import close_shared_async_clients
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -43,6 +44,12 @@ async def lifespan(app: FastAPI):
     yield
 
     # 2. Shutdown: cleanly close Redis connection pool and dispose DB engine
+    try:
+        await close_shared_async_clients()
+        logger.info("Shared HTTP client pool closed cleanly.")
+    except Exception as exc:
+        logger.warning("Error closing shared HTTP client pool: %s", exc)
+
     try:
         await cache_service.close()
         logger.info("Redis connection pool closed cleanly.")

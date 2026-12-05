@@ -27,6 +27,7 @@ from app.utils.async_offload import (
     run_cpu_bound,
     run_io_bound,
 )
+from app.utils.http_client import get_shared_async_client
 
 logger = logging.getLogger(__name__)
 
@@ -259,18 +260,19 @@ async def _call_gemini(
             "maxOutputTokens": max_tokens,
         },
     }
-    async with httpx.AsyncClient(timeout=25.0) as client:
-        resp = await client.post(
-            url,
-            headers={
-                "Content-Type": "application/json",
-                "X-goog-api-key": settings.GOOGLE_API_KEY,
-            },
-            json=payload,
-        )
-        if resp.status_code >= 400:
-            raise RuntimeError(f"Gemini {model_name} HTTP {resp.status_code}: {resp.text[:300]}")
-        data = resp.json()
+    client = get_shared_async_client()
+    resp = await client.post(
+        url,
+        headers={
+            "Content-Type": "application/json",
+            "X-goog-api-key": settings.GOOGLE_API_KEY,
+        },
+        json=payload,
+        timeout=25.0,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Gemini {model_name} HTTP {resp.status_code}: {resp.text[:300]}")
+    data = resp.json()
 
     candidates = data.get("candidates") or []
     if not candidates:
@@ -288,26 +290,27 @@ async def _call_groq(
         raise RuntimeError("GROQ_API_KEY is not configured")
 
     model_name = model or settings.GROQ_MODEL
-    async with httpx.AsyncClient(timeout=25.0) as client:
-        resp = await client.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {settings.GROQ_API_KEY}",
-            },
-            json={
-                "model": model_name,
-                "messages": [
-                    {"role": "system", "content": system_instruction},
-                    {"role": "user", "content": prompt},
-                ],
-                "temperature": 0.2,
-                "max_tokens": max_tokens,
-            },
-        )
-        if resp.status_code >= 400:
-            raise RuntimeError(f"Groq {model_name} HTTP {resp.status_code}: {resp.text[:300]}")
-        data = resp.json()
+    client = get_shared_async_client()
+    resp = await client.post(
+        "https://api.groq.com/openai/v1/chat/completions",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {settings.GROQ_API_KEY}",
+        },
+        json={
+            "model": model_name,
+            "messages": [
+                {"role": "system", "content": system_instruction},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.2,
+            "max_tokens": max_tokens,
+        },
+        timeout=25.0,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Groq {model_name} HTTP {resp.status_code}: {resp.text[:300]}")
+    data = resp.json()
 
     return (data["choices"][0]["message"]["content"] or "").strip()
 
@@ -571,19 +574,20 @@ async def _extract_image_with_gemini_vision(image_bytes: bytes, mime_type: str) 
         "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1000},
     }
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(
-                url,
-                headers={
-                    "Content-Type": "application/json",
-                    "X-goog-api-key": settings.GOOGLE_API_KEY,
-                },
-                json=payload,
-            )
-            if resp.status_code >= 400:
-                logger.warning("Gemini Vision HTTP %s: %s", resp.status_code, resp.text[:200])
-                return ""
-            data = resp.json()
+        client = get_shared_async_client()
+        resp = await client.post(
+            url,
+            headers={
+                "Content-Type": "application/json",
+                "X-goog-api-key": settings.GOOGLE_API_KEY,
+            },
+            json=payload,
+            timeout=30.0,
+        )
+        if resp.status_code >= 400:
+            logger.warning("Gemini Vision HTTP %s: %s", resp.status_code, resp.text[:200])
+            return ""
+        data = resp.json()
         candidates = data.get("candidates") or []
         if not candidates:
             return ""
@@ -693,19 +697,20 @@ async def _extract_image_with_groq_vision(image_bytes: bytes, mime_type: str) ->
         "max_tokens": 1100,
     }
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {settings.GROQ_API_KEY}",
-                },
-                json=payload,
-            )
-            if resp.status_code >= 400:
-                logger.warning("Groq Vision HTTP %s: %s", resp.status_code, resp.text[:250])
-                return ""
-            data = resp.json()
+        client = get_shared_async_client()
+        resp = await client.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {settings.GROQ_API_KEY}",
+            },
+            json=payload,
+            timeout=30.0,
+        )
+        if resp.status_code >= 400:
+            logger.warning("Groq Vision HTTP %s: %s", resp.status_code, resp.text[:250])
+            return ""
+        data = resp.json()
         return (data["choices"][0]["message"]["content"] or "").strip()
     except Exception as exc:
         logger.warning("Groq Vision failed: %s", exc)

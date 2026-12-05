@@ -6,6 +6,7 @@ hard-quota enforcement for VidyaSetu's controlled multilingual foundation.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import gc
 import hashlib
 import html
@@ -33,6 +34,7 @@ from app.repositories.form_repository import FormRepository
 from app.repositories.scheme_repository import SchemeRepository
 from app.schemas.form import FormDetail
 from app.schemas.scheme import SchemeDetailResponse
+from app.utils.http_client import get_shared_async_client
 from app.services.form_service import FormService
 from app.services.translation_catalog import (
     ALLOWED_PUBLIC_FORM_CODES,
@@ -160,13 +162,20 @@ class GoogleCloudTranslationProvider(TranslationProvider):
             "X-Goog-Api-Key": self._api_key,
         }
 
-        client_kwargs: Dict[str, Any] = {"timeout": self._timeout_seconds}
-        if self._transport is not None:
-            client_kwargs["transport"] = self._transport
-
         try:
-            async with httpx.AsyncClient(**client_kwargs) as client:
-                response = await client.post(self._endpoint, json=payload, headers=headers)
+            if self._transport is not None:
+                async with httpx.AsyncClient(
+                    timeout=self._timeout_seconds, transport=self._transport
+                ) as client:
+                    response = await client.post(self._endpoint, json=payload, headers=headers)
+            else:
+                client = get_shared_async_client()
+                response = await client.post(
+                    self._endpoint,
+                    json=payload,
+                    headers=headers,
+                    timeout=self._timeout_seconds,
+                )
         except httpx.HTTPError as exc:
             raise TranslationProviderError(f"Translation HTTP error: {exc}") from exc
 
@@ -637,22 +646,64 @@ def _cache_key(provider_name: str, target_lang: str, text: str) -> str:
     return f"vidyasetu:i18n:v1:{provider_name}:{target_lang}:{_text_hash(text)}"
 
 
+_memory_cache_lock = threading.Lock()
+
+
 def _memory_cache_get(key: str) -> Optional[str]:
-    val = _memory_translation_cache.get(key)
-    if val is not None:
-        _memory_translation_cache.move_to_end(key)
-    return val
+    with _memory_cache_lock:
+        val = _memory_translation_cache.get(key)
+        if val is not None:
+            _memory_translation_cache.move_to_end(key)
+        return val
 
 
 def _memory_cache_set(key: str, value: str) -> None:
-    _memory_translation_cache[key] = value
-    _memory_translation_cache.move_to_end(key)
-    while len(_memory_translation_cache) > _MEMORY_CACHE_MAX_ENTRIES:
-        _memory_translation_cache.popitem(last=False)
+    with _memory_cache_lock:
+        _memory_translation_cache[key] = value
+        _memory_translation_cache.move_to_end(key)
+        while len(_memory_translation_cache) > _MEMORY_CACHE_MAX_ENTRIES:
+            _memory_translation_cache.popitem(last=False)
+
+
+def _memory_cache_get_many(keys: Sequence[str]) -> Dict[str, str]:
+    hits: Dict[str, str] = {}
+    with _memory_cache_lock:
+        for key in keys:
+            val = _memory_translation_cache.get(key)
+            if val is not None:
+                _memory_translation_cache.move_to_end(key)
+                hits[key] = val
+    return hits
+
+
+def _memory_cache_set_many(entries: Sequence[Tuple[str, str]]) -> None:
+    with _memory_cache_lock:
+        for key, value in entries:
+            _memory_translation_cache[key] = value
+            _memory_translation_cache.move_to_end(key)
+            while len(_memory_translation_cache) > _MEMORY_CACHE_MAX_ENTRIES:
+                _memory_translation_cache.popitem(last=False)
 
 
 _sqlite_lock = threading.Lock()
 _sqlite_initialized_paths: set[str] = set()
+_SQLITE_IN_CHUNK_SIZE = 450
+
+
+def _ensure_sqlite_table(conn: sqlite3.Connection, path_str: str) -> None:
+    if path_str not in _sqlite_initialized_paths:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS translation_cache (
+                cache_key TEXT PRIMARY KEY,
+                target_lang TEXT NOT NULL,
+                source_hash TEXT NOT NULL,
+                translated_text TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """
+        )
+        _sqlite_initialized_paths.add(path_str)
 
 
 def _sqlite_cache_get(db_path: str, cache_key: str) -> Optional[str]:
@@ -663,7 +714,7 @@ def _sqlite_cache_get(db_path: str, cache_key: str) -> Optional[str]:
         if not path.is_file():
             return None
         with _sqlite_lock:
-            with sqlite3.connect(str(path), timeout=2.0) as conn:
+            with contextlib.closing(sqlite3.connect(str(path), timeout=2.0)) as conn:
                 row = conn.execute(
                     "SELECT translated_text FROM translation_cache WHERE cache_key = ?",
                     (cache_key,),
@@ -683,37 +734,84 @@ def _sqlite_cache_set(
         path = pathlib.Path(db_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         with _sqlite_lock:
-            with sqlite3.connect(str(path), timeout=2.0) as conn:
-                if str(path) not in _sqlite_initialized_paths:
+            with contextlib.closing(sqlite3.connect(str(path), timeout=2.0)) as conn:
+                with conn:
+                    _ensure_sqlite_table(conn, str(path))
                     conn.execute(
                         """
-                        CREATE TABLE IF NOT EXISTS translation_cache (
-                            cache_key TEXT PRIMARY KEY,
-                            target_lang TEXT NOT NULL,
-                            source_hash TEXT NOT NULL,
-                            translated_text TEXT NOT NULL,
-                            updated_at INTEGER NOT NULL
-                        )
-                        """
+                        INSERT OR REPLACE INTO translation_cache
+                        (cache_key, target_lang, source_hash, translated_text, updated_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        (
+                            cache_key,
+                            target_lang,
+                            _text_hash(source_text),
+                            translated_text,
+                            int(time.time()),
+                        ),
                     )
-                    _sqlite_initialized_paths.add(str(path))
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO translation_cache
-                    (cache_key, target_lang, source_hash, translated_text, updated_at)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (
-                        cache_key,
-                        target_lang,
-                        _text_hash(source_text),
-                        translated_text,
-                        int(time.time()),
-                    ),
-                )
-                conn.commit()
     except Exception as exc:
         logger.warning("SQLite translation cache write skipped: %s", exc)
+
+
+def _sqlite_cache_get_many(db_path: str, cache_keys: Sequence[str]) -> Dict[str, str]:
+    """Fetch multiple cached translations from SQLite in chunked IN(...) queries."""
+    if not db_path or not cache_keys:
+        return {}
+    unique_keys = list(dict.fromkeys(cache_keys))
+    try:
+        path = pathlib.Path(db_path)
+        if not path.is_file():
+            return {}
+        results: Dict[str, str] = {}
+        with _sqlite_lock:
+            with contextlib.closing(sqlite3.connect(str(path), timeout=2.0)) as conn:
+                for start in range(0, len(unique_keys), _SQLITE_IN_CHUNK_SIZE):
+                    chunk = unique_keys[start : start + _SQLITE_IN_CHUNK_SIZE]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"SELECT cache_key, translated_text FROM translation_cache WHERE cache_key IN ({placeholders})",
+                        chunk,
+                    ).fetchall()
+                    for k, v in rows:
+                        results[k] = v
+        return results
+    except Exception as exc:
+        logger.debug("SQLite batched translation cache read skipped: %s", exc)
+        return {}
+
+
+def _sqlite_cache_set_many(
+    db_path: str,
+    target_lang: str,
+    entries: Sequence[Tuple[str, str, str]],
+) -> None:
+    """Persist multiple `(cache_key, source_text, translated_text)` rows in one transaction."""
+    if not db_path or not entries:
+        return
+    try:
+        path = pathlib.Path(db_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        now_ts = int(time.time())
+        rows = [
+            (cache_key, target_lang, _text_hash(source_text), translated_text, now_ts)
+            for cache_key, source_text, translated_text in entries
+        ]
+        with _sqlite_lock:
+            with contextlib.closing(sqlite3.connect(str(path), timeout=2.0)) as conn:
+                with conn:
+                    _ensure_sqlite_table(conn, str(path))
+                    conn.executemany(
+                        """
+                        INSERT OR REPLACE INTO translation_cache
+                        (cache_key, target_lang, source_hash, translated_text, updated_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        rows,
+                    )
+    except Exception as exc:
+        logger.warning("SQLite batched translation cache write skipped: %s", exc)
 
 
 class TranslationService:
@@ -839,27 +937,85 @@ class TranslationService:
                 translated_text,
             )
 
+    async def _get_cached_translations_batch(
+        self, target_lang: str, unique_texts: Sequence[str]
+    ) -> Dict[str, str]:
+        """Resolve cached translations across Memory LRU -> Redis MGET -> SQLite IN(...)."""
+        if not unique_texts:
+            return {}
+        key_for_text = {
+            text: _cache_key(self.provider.name, target_lang, text)
+            for text in unique_texts
+        }
+        all_keys = list(key_for_text.values())
+        resolved_by_key = _memory_cache_get_many(all_keys)
+
+        redis_miss_keys = [k for k in all_keys if k not in resolved_by_key]
+        if redis_miss_keys:
+            redis_vals = await cache_service.mget(redis_miss_keys, count_stats=True)
+            mem_backfill: List[Tuple[str, str]] = []
+            for key, val in zip(redis_miss_keys, redis_vals):
+                if isinstance(val, str):
+                    resolved_by_key[key] = val
+                    mem_backfill.append((key, val))
+            if mem_backfill:
+                _memory_cache_set_many(mem_backfill)
+
+        sqlite_path = getattr(self.settings, "TRANSLATION_SQLITE_CACHE_PATH", "")
+        sqlite_miss_keys = [k for k in all_keys if k not in resolved_by_key]
+        if sqlite_path and sqlite_miss_keys:
+            disk_hits = await asyncio.to_thread(
+                _sqlite_cache_get_many, sqlite_path, sqlite_miss_keys
+            )
+            if disk_hits:
+                resolved_by_key.update(disk_hits)
+                _memory_cache_set_many(list(disk_hits.items()))
+                ttl = max(60, int(self.settings.TRANSLATION_CACHE_TTL_SECONDS))
+                await cache_service.set_many(disk_hits, ttl=ttl)
+
+        return {
+            text: resolved_by_key[key]
+            for text, key in key_for_text.items()
+            if key in resolved_by_key
+        }
+
+    async def _set_cached_translations_batch(
+        self, target_lang: str, pairs: Sequence[Tuple[str, str]]
+    ) -> None:
+        if not pairs:
+            return
+        mem_entries: List[Tuple[str, str]] = []
+        sqlite_entries: List[Tuple[str, str, str]] = []
+        for source_text, translated_text in pairs:
+            key = _cache_key(self.provider.name, target_lang, source_text)
+            mem_entries.append((key, translated_text))
+            sqlite_entries.append((key, source_text, translated_text))
+
+        _memory_cache_set_many(mem_entries)
+        ttl = max(60, int(self.settings.TRANSLATION_CACHE_TTL_SECONDS))
+        await cache_service.set_many(mem_entries, ttl=ttl)
+        sqlite_path = getattr(self.settings, "TRANSLATION_SQLITE_CACHE_PATH", "")
+        if sqlite_path:
+            await asyncio.to_thread(
+                _sqlite_cache_set_many,
+                sqlite_path,
+                target_lang,
+                sqlite_entries,
+            )
+
     async def _translate_unique_strings(
         self, unique_texts: List[str], target_lang: str
     ) -> Tuple[Dict[str, str], bool, Optional[str], int, int]:
         """
-        Resolve translations for `unique_texts` with caching, batching, quotas,
-        and safe English fallback.
+        Resolve translations for `unique_texts` with batched caching, batching,
+        quotas, and safe English fallback.
         """
         if target_lang == "en" or not unique_texts:
             return ({t: t for t in unique_texts}, False, None, 0, 0)
 
-        resolved: Dict[str, str] = {}
-        missing: List[str] = []
-        cache_hits = 0
-
-        for text in unique_texts:
-            cached = await self._get_cached_translation(target_lang, text)
-            if cached is not None:
-                resolved[text] = cached
-                cache_hits += 1
-            else:
-                missing.append(text)
+        resolved = await self._get_cached_translations_batch(target_lang, unique_texts)
+        missing = [t for t in unique_texts if t not in resolved]
+        cache_hits = len(resolved)
 
         if not missing:
             return resolved, False, None, cache_hits, 0
@@ -893,6 +1049,7 @@ class TranslationService:
         fallback_used = False
         fallback_reason: Optional[str] = None
         translated_chars = 0
+        translated_pairs: List[Tuple[str, str]] = []
 
         for start in range(0, len(missing), batch_size):
             batch = missing[start : start + batch_size]
@@ -903,13 +1060,16 @@ class TranslationService:
                 translated_chars += sum(len(t) for t in batch)
                 for src, dst in zip(batch, translated_batch):
                     resolved[src] = dst
-                    await self._set_cached_translation(target_lang, src, dst)
+                    translated_pairs.append((src, dst))
             except Exception as exc:
                 logger.warning("Translation provider error for %s: %s", target_lang, exc)
                 fallback_used = True
                 fallback_reason = "provider_error"
                 for src in batch:
                     resolved[src] = src
+
+        if translated_pairs:
+            await self._set_cached_translations_batch(target_lang, translated_pairs)
 
         if translated_chars > 0:
             await self._increment_usage(translated_chars)
@@ -958,12 +1118,7 @@ class TranslationService:
             if include_all_active_schemes:
                 active_schemes = await scheme_repo.get_all_active()
             else:
-                requested_ids = set(scheme_ids)
-                active_schemes = [
-                    s
-                    for s in await scheme_repo.get_all_active()
-                    if s.scheme_id in requested_ids
-                ]
+                active_schemes = await scheme_repo.get_active_by_ids(scheme_ids)
             for scheme in active_schemes:
                 serialized = SchemeDetailResponse.model_validate(scheme).model_dump(mode="json")
                 scheme_extracts[str(scheme.scheme_id)] = extract_scheme_translatable_fields(

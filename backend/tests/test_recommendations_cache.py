@@ -1051,3 +1051,117 @@ async def test_failed_transaction_does_not_invalidate_and_redis_outage_falls_bac
             citizen_ids=[cit_a_id, env["cit_b_id"]],
             user_ids=[env["user_a_id"], env["user_b_id"], env["admin_id"]],
         )
+
+
+@pytest.mark.asyncio
+async def test_repeated_profile_get_does_not_invalidate_recommendations_cache_while_mutations_and_freshness_do():
+    """
+    P2-C1 Phase 3 regression:
+    1. Repeated GET /citizens/{id} must NOT invalidate recommendations cache or bump citizen epoch.
+    2. Profile mutation (PUT /citizens/{id}) invalidates only the owning citizen's cache.
+    3. Rolled-back mutation does NOT invalidate cached recommendations.
+    4. Citizen isolation holds across profile GETs and mutations.
+    5. In-place ProfileFact freshness updates continue to trigger recomputation.
+    """
+    from app.services.cache_service import recommendations_citizen_epoch_key
+
+    env = await _seed_two_citizens_and_admin()
+    cit_a_id = env["cit_a_id"]
+    cit_b_id = env["cit_b_id"]
+    key_a = recommendations_key(cit_a_id)
+    key_b = recommendations_key(cit_b_id)
+    epoch_a_key = recommendations_citizen_epoch_key(cit_a_id)
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.post(f"/api/v1/eligibility/evaluate/{cit_a_id}", headers=env["headers_a"])).status_code == 200
+            assert (await client.post(f"/api/v1/eligibility/evaluate/{cit_b_id}", headers=env["headers_b"])).status_code == 200
+
+            r_warm_a = await client.get(f"/api/v1/recommendations/{cit_a_id}", headers=env["headers_a"])
+            r_warm_b = await client.get(f"/api/v1/recommendations/{cit_b_id}", headers=env["headers_b"])
+            assert r_warm_a.status_code == 200
+            assert r_warm_b.status_code == 200
+            assert await cache.get(key_a) is not None
+            assert await cache.get(key_b) is not None
+            epoch_before = await cache.get_epoch(epoch_a_key)
+            inv_before = cache._invalidations
+
+            # 1. Repeated read-only GET /citizens/{id} must leave recommendations cache & epoch untouched
+            for _ in range(5):
+                r_prof = await client.get(f"/api/v1/citizens/{cit_a_id}", headers=env["headers_a"])
+                assert r_prof.status_code == 200
+                assert r_prof.json()["citizen_id"] == str(cit_a_id)
+
+            assert cache._invalidations == inv_before
+            assert await cache.get_epoch(epoch_a_key) == epoch_before
+            assert await cache.get(key_a) is not None
+            assert await cache.get(key_b) is not None
+
+            # Subsequent /recommendations/{id} is a pure cache hit (zero extra recommendation compute SQL)
+            hits_before = cache._hits
+            misses_before = cache._misses
+            r_hit_a = await client.get(f"/api/v1/recommendations/{cit_a_id}", headers=env["headers_a"])
+            assert r_hit_a.status_code == 200
+            assert r_hit_a.json() == r_warm_a.json()
+            assert cache._hits == hits_before + 1
+            assert cache._misses == misses_before
+
+            # 2. Mutating PUT /citizens/{id} invalidates Citizen A only; Citizen B stays intact
+            r_upd = await client.put(
+                f"/api/v1/citizens/{cit_a_id}",
+                json={"full_name": "Updated Citizen Alpha"},
+                headers=env["headers_a"],
+            )
+            assert r_upd.status_code == 200
+            assert await cache.get(key_a) is None
+            assert int(await cache.get_epoch(epoch_a_key)) > int(epoch_before)
+            assert await cache.get(key_b) is not None
+
+            # Re-warm Citizen A and verify isolation
+            r_rewarm_a = await client.get(f"/api/v1/recommendations/{cit_a_id}", headers=env["headers_a"])
+            assert r_rewarm_a.status_code == 200
+            assert r_rewarm_a.json()["citizen_id"] == str(cit_a_id)
+            assert (await client.get(f"/api/v1/recommendations/{cit_b_id}", headers=env["headers_b"])).json()["citizen_id"] == str(cit_b_id)
+
+            # 3. Rolled-back mutation does NOT invalidate cached recommendations
+            epoch_warm = await cache.get_epoch(epoch_a_key)
+            with patch(
+                "app.database.AsyncSession.commit",
+                AsyncMock(side_effect=RuntimeError("rollback put test")),
+            ), pytest.raises(RuntimeError, match="rollback put test"):
+                await client.put(
+                    f"/api/v1/citizens/{cit_a_id}",
+                    json={"full_name": "Must Rollback"},
+                    headers=env["headers_a"],
+                )
+            assert await cache.get(key_a) is not None
+            assert await cache.get_epoch(epoch_a_key) == epoch_warm
+
+            # 4. In-place ProfileFact timestamp advance without cache delete still triggers stale recompute
+            from sqlalchemy import update as sa_update
+
+            async with _TestSession() as session:
+                future_ts = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=5)
+                await session.execute(
+                    sa_update(ProfileFact)
+                    .where(
+                        ProfileFact.citizen_id == cit_a_id,
+                        ProfileFact.fact_code == "ANNUAL_INCOME",
+                        ProfileFact.effective_until.is_(None),
+                    )
+                    .values(fact_value="35000", updated_at=future_ts)
+                )
+                await session.commit()
+
+            r_fresh_a = await client.get(f"/api/v1/recommendations/{cit_a_id}", headers=env["headers_a"])
+            assert r_fresh_a.status_code == 200
+            fresh_body = r_fresh_a.json()
+            assert fresh_body["citizen_id"] == str(cit_a_id)
+            assert fresh_body["is_stale"] is True
+            assert fresh_body["requires_reevaluation"] is True
+            assert fresh_body["reevaluation_reason"] == "profile_updated"
+    finally:
+        await _cleanup_entities(
+            citizen_ids=[cit_a_id, cit_b_id],
+            user_ids=[env["user_a_id"], env["user_b_id"], env["admin_id"]],
+        )

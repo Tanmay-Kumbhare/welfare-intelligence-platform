@@ -52,7 +52,6 @@ async def get_citizen(
     citizen = await service.get_citizen(citizen_id)
     if not citizen:
         raise HTTPException(status_code=404, detail="Citizen not found")
-    defer_recommendations_invalidation(db, citizen_id)
     return citizen
 
 

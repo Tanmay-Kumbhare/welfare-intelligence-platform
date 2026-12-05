@@ -24,6 +24,10 @@ from typing import Any, Awaitable, Callable, Optional, Sequence
 from urllib.parse import urlparse
 
 import redis.asyncio as aioredis
+from redis.exceptions import (
+    ConnectionError as RedisConnectionError,
+    MaxConnectionsError,
+)
 from pydantic import BaseModel
 
 from app.config import get_settings
@@ -116,6 +120,13 @@ def _deserialize(payload: str) -> Any:
     return json.loads(payload)
 
 
+def _is_pool_exhaustion_error(exc: Exception) -> bool:
+    """Return True when failure came from local Redis pool saturation, not transport outage."""
+    if isinstance(exc, MaxConnectionsError):
+        return True
+    return isinstance(exc, RedisConnectionError) and "No connection available" in str(exc)
+
+
 class RedisCacheService:
     """Async Redis cache service with graceful degradation and metric tracking."""
 
@@ -136,6 +147,7 @@ class RedisCacheService:
         self._misses = 0
         self._sets = 0
         self._errors = 0
+        self._pool_exhaustions = 0
         self._invalidations = 0
         self._stale_write_skips = 0
         self._lock_acquires = 0
@@ -152,9 +164,18 @@ class RedisCacheService:
 
     def _handle_redis_error(self, op: str, exc: Exception, key: str = "") -> None:
         self._errors += 1
+        target_info = f" key={key}" if key else ""
+        if _is_pool_exhaustion_error(exc):
+            self._pool_exhaustions += 1
+            logger.warning(
+                "Redis connection pool saturated on %s%s: %s (bypassing cache without tripping circuit breaker)",
+                op,
+                target_info,
+                type(exc).__name__,
+            )
+            return
         if isinstance(exc, (aioredis.RedisError, TimeoutError, OSError)) and self._outage_cooldown_seconds > 0:
             self._outage_until = _time.monotonic() + self._outage_cooldown_seconds
-        target_info = f" key={key}" if key else ""
         logger.warning("Redis cache error on %s%s: %s (bypassing cache)", op, target_info, type(exc).__name__)
 
     def _get_client_lock(self, loop: Optional[asyncio.AbstractEventLoop]) -> Optional[asyncio.Lock]:
@@ -224,21 +245,63 @@ class RedisCacheService:
                 return self._create_client_unlocked(current_loop, target_url)
         return self._create_client_unlocked(current_loop, target_url)
 
+    def _pool_config(self) -> tuple[int, bool, float, float, float]:
+        try:
+            settings = get_settings()
+            max_conn = max(1, int(getattr(settings, "REDIS_POOL_MAX_CONNECTIONS", 64)))
+            blocking = bool(getattr(settings, "REDIS_POOL_BLOCKING", True))
+            pool_timeout = max(0.01, float(getattr(settings, "REDIS_POOL_TIMEOUT_SECONDS", 0.25)))
+            sock_connect = max(0.05, float(getattr(settings, "REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS", 0.5)))
+            sock_timeout = max(0.1, float(getattr(settings, "REDIS_SOCKET_TIMEOUT_SECONDS", 1.5)))
+            return max_conn, blocking, pool_timeout, sock_connect, sock_timeout
+        except Exception:
+            return 64, True, 0.25, 0.5, 1.5
+
+    def _pool_metrics(self) -> dict[str, Any]:
+        pool = self._pool
+        if pool is None:
+            return {
+                "pool_type": None,
+                "pool_max_connections": None,
+                "pool_in_use_connections": 0,
+                "pool_available_connections": 0,
+            }
+        in_use = len(getattr(pool, "_in_use_connections", ()) or ())
+        avail = len(getattr(pool, "_available_connections", ()) or ())
+        return {
+            "pool_type": type(pool).__name__,
+            "pool_max_connections": getattr(pool, "max_connections", None),
+            "pool_in_use_connections": in_use,
+            "pool_available_connections": avail,
+        }
+
     def _create_client_unlocked(
         self,
         current_loop: Optional[asyncio.AbstractEventLoop],
         target_url: Optional[str] = None,
     ) -> Optional[aioredis.Redis]:
         url = target_url or self.redis_url
+        max_conn, blocking, pool_timeout, sock_connect, sock_timeout = self._pool_config()
         try:
-            self._pool = aioredis.ConnectionPool.from_url(
-                url,
-                encoding="utf-8",
-                decode_responses=True,
-                max_connections=20,
-                socket_connect_timeout=0.5,
-                socket_timeout=1.5,
-            )
+            if blocking:
+                self._pool = aioredis.BlockingConnectionPool.from_url(
+                    url,
+                    encoding="utf-8",
+                    decode_responses=True,
+                    max_connections=max_conn,
+                    timeout=pool_timeout,
+                    socket_connect_timeout=sock_connect,
+                    socket_timeout=sock_timeout,
+                )
+            else:
+                self._pool = aioredis.ConnectionPool.from_url(
+                    url,
+                    encoding="utf-8",
+                    decode_responses=True,
+                    max_connections=max_conn,
+                    socket_connect_timeout=sock_connect,
+                    socket_timeout=sock_timeout,
+                )
             self._client = aioredis.Redis(connection_pool=self._pool)
             self._loop = current_loop
             self._client_url = url
@@ -501,12 +564,14 @@ class RedisCacheService:
                     "misses": self._misses,
                     "sets": self._sets,
                     "errors": self._errors,
+                    "pool_exhaustions": self._pool_exhaustions,
                     "invalidations": self._invalidations,
                     "stale_write_skips": self._stale_write_skips,
                     "lock_acquires": self._lock_acquires,
                     "lock_contentions": self._lock_contentions,
                     "lock_timeouts": self._lock_timeouts,
                     "circuit_open_bypasses": self._circuit_open_bypasses,
+                    **self._pool_metrics(),
                 }
             pong = await client.ping()
             if pong:
@@ -522,12 +587,14 @@ class RedisCacheService:
                 "misses": self._misses,
                 "sets": self._sets,
                 "errors": self._errors,
+                "pool_exhaustions": self._pool_exhaustions,
                 "invalidations": self._invalidations,
                 "stale_write_skips": self._stale_write_skips,
                 "lock_acquires": self._lock_acquires,
                 "lock_contentions": self._lock_contentions,
                 "lock_timeouts": self._lock_timeouts,
                 "circuit_open_bypasses": self._circuit_open_bypasses,
+                **self._pool_metrics(),
             }
         except Exception as exc:
             self._handle_redis_error("HEALTH", exc)
@@ -542,12 +609,14 @@ class RedisCacheService:
                 "misses": self._misses,
                 "sets": self._sets,
                 "errors": self._errors,
+                "pool_exhaustions": self._pool_exhaustions,
                 "invalidations": self._invalidations,
                 "stale_write_skips": self._stale_write_skips,
                 "lock_acquires": self._lock_acquires,
                 "lock_contentions": self._lock_contentions,
                 "lock_timeouts": self._lock_timeouts,
                 "circuit_open_bypasses": self._circuit_open_bypasses,
+                **self._pool_metrics(),
             }
 
     async def stats(self) -> dict[str, Any]:
@@ -565,6 +634,7 @@ class RedisCacheService:
             "misses": self._misses,
             "sets": self._sets,
             "errors": self._errors,
+            "pool_exhaustions": self._pool_exhaustions,
             "invalidations": self._invalidations,
             "stale_write_skips": self._stale_write_skips,
             "lock_acquires": self._lock_acquires,
@@ -572,6 +642,7 @@ class RedisCacheService:
             "lock_timeouts": self._lock_timeouts,
             "circuit_open_bypasses": self._circuit_open_bypasses,
             "circuit_open": self._is_circuit_open(),
+            **self._pool_metrics(),
             "entries": len(keys),
             "keys": sorted(keys),
         }

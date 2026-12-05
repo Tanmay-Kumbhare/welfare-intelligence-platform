@@ -31,6 +31,7 @@ from app.cache import (
     recommendations_key,
     schemes_all_key,
 )
+from app.config import get_settings
 from app.database import engine as app_engine
 from app.main import app
 from app.services.admin_audit_service import AdminAuditService
@@ -42,6 +43,7 @@ def _reset_counters(target: RedisCacheService) -> None:
     target._misses = 0
     target._sets = 0
     target._errors = 0
+    target._pool_exhaustions = 0
     target._invalidations = 0
     target._stale_write_skips = 0
     target._lock_acquires = 0
@@ -467,5 +469,132 @@ async def test_redis_outage_circuit_breaker_fallback_and_recovery():
         await cache.close()
         await _cleanup_entities(
             citizen_ids=[seeded["cit_a_id"], seeded["cit_b_id"]],
+            user_ids=[seeded["user_a_id"], seeded["user_b_id"], seeded["admin_id"]],
+        )
+
+
+@pytest.mark.asyncio
+async def test_redis_pool_configurable_sizing_and_exhaustion_does_not_trip_circuit_breaker(monkeypatch):
+    """
+    Pool defaults use BlockingConnectionPool(max_connections=64, timeout=0.25s).
+    Local pool saturation (MaxConnectionsError or BlockingConnectionPool timeout)
+    increments `pool_exhaustions` and falls back cleanly WITHOUT tripping `_outage_until`.
+    """
+    from redis.exceptions import ConnectionError as RedisConnectionError, MaxConnectionsError
+
+    svc_default = RedisCacheService()
+    try:
+        client = await svc_default.get_client()
+        assert client is not None
+        assert isinstance(svc_default._pool, aioredis.BlockingConnectionPool)
+        assert svc_default._pool.max_connections == get_settings().REDIS_POOL_MAX_CONNECTIONS
+        assert svc_default._pool.max_connections >= 50
+        health = await svc_default.health()
+        assert health["pool_type"] == "BlockingConnectionPool"
+        assert health["pool_max_connections"] == svc_default._pool.max_connections
+        assert health["pool_exhaustions"] == 0
+    finally:
+        await svc_default.close()
+
+    # Simulate direct MaxConnectionsError and BlockingConnectionPool timeout errors
+    svc_sat = RedisCacheService(outage_cooldown_seconds=2.0)
+    svc_sat._handle_redis_error("GET", MaxConnectionsError("Too many connections"), key="k1")
+    svc_sat._handle_redis_error("GET", RedisConnectionError("No connection available."), key="k2")
+    assert svc_sat._pool_exhaustions == 2
+    assert svc_sat._errors == 2
+    assert svc_sat._is_circuit_open() is False
+    assert svc_sat._circuit_open_bypasses == 0
+
+    # Real BlockingConnectionPool saturation (max_connections=1, timeout=0.05s) while busy
+    monkeypatch.setenv("REDIS_POOL_MAX_CONNECTIONS", "1")
+    monkeypatch.setenv("REDIS_POOL_BLOCKING", "true")
+    monkeypatch.setenv("REDIS_POOL_TIMEOUT_SECONDS", "0.05")
+    get_settings.cache_clear()
+    svc_tiny = RedisCacheService(outage_cooldown_seconds=2.0)
+    key = f"vidyasetu:test:pool_sat:{uuid.uuid4().hex}"
+    held_conn = None
+    try:
+        tiny_client = await svc_tiny.get_client()
+        assert tiny_client is not None
+        assert tiny_client.connection_pool.max_connections == 1
+        assert await svc_tiny.set(key, {"ok": True}, ttl=30) is True
+
+        # Hold the single connection checked out so concurrent get() hits pool timeout
+        held_conn = await tiny_client.connection_pool.get_connection()
+        assert await svc_tiny.get(key) is None
+        assert svc_tiny._pool_exhaustions == 1
+        assert svc_tiny._is_circuit_open() is False
+        assert svc_tiny._circuit_open_bypasses == 0
+
+        # Release connection -> immediate recovery without waiting for outage cooldown
+        await tiny_client.connection_pool.release(held_conn)
+        held_conn = None
+        assert await svc_tiny.get(key) == {"ok": True}
+        assert svc_tiny._circuit_open_bypasses == 0
+    finally:
+        if held_conn is not None and svc_tiny._pool is not None:
+            await svc_tiny._pool.release(held_conn)
+        await svc_tiny.delete(key)
+        await svc_tiny.close()
+        monkeypatch.delenv("REDIS_POOL_MAX_CONNECTIONS", raising=False)
+        monkeypatch.delenv("REDIS_POOL_BLOCKING", raising=False)
+        monkeypatch.delenv("REDIS_POOL_TIMEOUT_SECONDS", raising=False)
+        get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_high_concurrency_10_25_50_requests_stampede_and_recommendations_zero_pool_errors():
+    """
+    Validate 10, 25, and 50 concurrent requests on /admin/stats stampede and
+    concurrent /recommendations/{id} misses complete cleanly with zero pool exhaustions,
+    zero circuit-open bypasses, and strict citizen isolation.
+    """
+    seeded = await _seed_two_citizens_and_admin()
+    cit_a = seeded["cit_a_id"]
+    cit_b = seeded["cit_b_id"]
+    headers_a = seeded["headers_a"]
+    headers_b = seeded["headers_b"]
+    headers_admin = seeded["headers_admin"]
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.post(f"/api/v1/eligibility/evaluate/{cit_a}", headers=headers_a)).status_code == 200
+            assert (await client.post(f"/api/v1/eligibility/evaluate/{cit_b}", headers=headers_b)).status_code == 200
+
+            for conc in (10, 25, 50):
+                await _reset_cache()
+                resps = await asyncio.gather(
+                    *[client.get("/api/v1/admin/stats", headers=headers_admin) for _ in range(conc)]
+                )
+                assert all(r.status_code == 200 for r in resps)
+                first = resps[0].json()
+                assert all(r.json() == first for r in resps)
+                assert cache._errors == 0
+                assert cache._pool_exhaustions == 0
+                assert cache._circuit_open_bypasses == 0
+                assert cache._lock_acquires == 1
+                assert cache._hits == conc - 1
+                assert cache._lock_contentions >= 1
+
+            # 50 concurrent recommendations cold misses split across Citizen A and Citizen B
+            await _reset_cache()
+            reqs = [
+                client.get(
+                    f"/api/v1/recommendations/{cit_a if i % 2 == 0 else cit_b}",
+                    headers=headers_a if i % 2 == 0 else headers_b,
+                )
+                for i in range(50)
+            ]
+            rec_resps = await asyncio.gather(*reqs)
+            assert all(r.status_code == 200 for r in rec_resps)
+            for idx, r in enumerate(rec_resps):
+                expected_cid = str(cit_a if idx % 2 == 0 else cit_b)
+                assert r.json()["citizen_id"] == expected_cid
+            assert cache._errors == 0
+            assert cache._pool_exhaustions == 0
+            assert cache._circuit_open_bypasses == 0
+    finally:
+        await _cleanup_entities(
+            citizen_ids=[cit_a, cit_b],
             user_ids=[seeded["user_a_id"], seeded["user_b_id"], seeded["admin_id"]],
         )

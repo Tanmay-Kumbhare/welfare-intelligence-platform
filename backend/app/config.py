@@ -94,6 +94,14 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379/0"
     TEST_REDIS_URL: str = "redis://localhost:6379/15"
     REDIS_CACHE_ENABLED: bool = True
+    # Sized per worker at ~2x DB capacity (DB_POOL_SIZE + DB_MAX_OVERFLOW = 30
+    # in .env) and above the P2-B 50-concurrent-request single-worker ceiling.
+    # For 4-8 workers, total sockets (256-512) stay <6% of Redis maxclients=10000.
+    REDIS_POOL_MAX_CONNECTIONS: int = 64
+    REDIS_POOL_BLOCKING: bool = True
+    REDIS_POOL_TIMEOUT_SECONDS: float = 0.25
+    REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS: float = 0.5
+    REDIS_SOCKET_TIMEOUT_SECONDS: float = 1.5
 
     # ------------------------------------------------------------------
     # Google OAuth (configured via environment variables)

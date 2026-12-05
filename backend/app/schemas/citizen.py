@@ -10,6 +10,7 @@ from typing import Any, Optional
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.schemas.education import EducationRecordResponse
+from app.services.profile_mapping import ALLOWED_SOCIAL_CATEGORIES
 
 # Identity fields shared by CitizenCreate/CitizenUpdate; the citizen
 # repository uses this tuple to distinguish direct citizen columns from
@@ -34,13 +35,27 @@ _FACT_SYNC_KEYS = frozenset(_CORE_FIELDS) | frozenset(_PROFILE_SECTIONS)
 # ------------------------------------------------------------------
 
 class DemographicProfileCreate(BaseModel):
-    education_level: Optional[str] = None
+    education_level: Optional[str] = Field(None, max_length=50)
     occupation: Optional[str] = None
     family_size: Optional[int] = Field(None, ge=1, le=50)
     marital_status: Optional[str] = None
     social_category: Optional[str] = None
     disability_status: str = "NONE"
     type_specific_metadata: Optional[dict[str, Any]] = None
+
+    @field_validator("social_category")
+    @classmethod
+    def validate_social_category(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        normalized = v.strip().upper().replace("-", "_").replace(" ", "_")
+        if not normalized:
+            return None
+        if normalized not in ALLOWED_SOCIAL_CATEGORIES:
+            raise ValueError(
+                f"Invalid social_category '{v}'. Must be one of: {sorted(ALLOWED_SOCIAL_CATEGORIES)}"
+            )
+        return normalized
 
 
 class FinancialProfileCreate(BaseModel):

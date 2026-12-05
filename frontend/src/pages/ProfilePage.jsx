@@ -972,14 +972,13 @@ export default function ProfilePage() {
           const res = await citizenService.updateEducation(
             citizenId,
             editingEduRecord.record_id,
-            recordData,
-            SKIP_SYNC_CONFIG
+            recordData
           );
           setEducationRecords((prev) =>
             prev.map((r) => (r.record_id === editingEduRecord.record_id ? res.data : r))
           );
         } else {
-          const res = await citizenService.addEducation(citizenId, recordData, SKIP_SYNC_CONFIG);
+          const res = await citizenService.addEducation(citizenId, recordData);
           setEducationRecords((prev) => [...prev, res.data]);
         }
       } else {
@@ -1010,7 +1009,7 @@ export default function ProfilePage() {
     setError("");
     try {
       if (citizenId && rec.record_id) {
-        await citizenService.deleteEducation(citizenId, rec.record_id, SKIP_SYNC_CONFIG);
+        await citizenService.deleteEducation(citizenId, rec.record_id);
         setEducationRecords((prev) => prev.filter((r) => r.record_id !== rec.record_id));
       } else {
         setEducationRecords((prev) =>

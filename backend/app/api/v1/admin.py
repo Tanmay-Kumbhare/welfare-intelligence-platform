@@ -44,7 +44,7 @@ Groups:
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -148,6 +148,7 @@ from app.schemas.rule_version import (
     RuleTreeDiffOut,
     RuleVersionListItem,
     RuleVersionOut,
+    RuleVersionRollbackRequest,
 )
 from app.services.rule_diff_service import (
     RuleDiffError,
@@ -4258,6 +4259,18 @@ _RULE_CANDIDATE_SORT_FIELDS = {
 }
 
 
+async def _ensure_candidate_loaded(candidate: SchemeRuleCandidate, db: AsyncSession) -> None:
+    """Refresh server-computed attributes (e.g. updated_at after flush) inside async IO."""
+    if not isinstance(db, AsyncSession):
+        return
+    try:
+        insp = sa_inspect(candidate)
+        if insp.persistent and insp.expired_attributes:
+            await db.refresh(candidate)
+    except Exception:
+        pass
+
+
 async def _serialize_rule_candidate(
     candidate: SchemeRuleCandidate,
     db: AsyncSession,
@@ -4268,6 +4281,7 @@ async def _serialize_rule_candidate(
     extraction_service: RuleExtractionService | None = None,
 ) -> RuleCandidateOut:
     """Enrich candidate with associated document, scheme, and resource names."""
+    await _ensure_candidate_loaded(candidate, db)
     doc_name = None
     doc_url = None
     if candidate.source_document_id:
@@ -4847,4 +4861,38 @@ async def admin_get_scheme_rule_version(
     version = await service.get_version_by_id(scheme_id, version_id)
     if version is None:
         raise HTTPException(status_code=404, detail="Rule version not found")
+    return await _serialize_rule_version(version, db)
+
+
+@router.post(
+    "/schemes/{scheme_id}/rule-versions/{version_id}/rollback",
+    response_model=RuleVersionOut,
+)
+async def admin_rollback_scheme_rule_version(
+    scheme_id: uuid.UUID,
+    version_id: uuid.UUID,
+    body: RuleVersionRollbackRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Safely roll back a scheme to a previous immutable SchemeRuleVersion.
+    Marks the current active version as ROLLED_BACK (never deleting history)
+    and appends a new ACTIVE version restoring the target version's canonical AST.
+    """
+    service = RulePublishingService(db)
+    try:
+        version = await service.rollback_to_version(
+            scheme_id=scheme_id,
+            target_version_id=version_id,
+            actor=admin,
+            reason=body.reason,
+            expected_active_version_id=body.expected_active_version_id,
+        )
+    except RulePublishingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    defer_schemes_invalidation(db)
+    defer_all_recommendations_invalidation(db)
+
     return await _serialize_rule_version(version, db)

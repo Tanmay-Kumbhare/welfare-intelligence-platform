@@ -37,6 +37,7 @@ from sqlalchemy.orm import selectinload
 from app.models.auth import UserAccount
 from app.models.scheme import SchemeMaster
 from app.models.scheme_rule_candidate import SchemeRuleCandidate
+from app.models.scheme_rule_version import SchemeRuleVersion
 from app.models.scheme_source import SchemeSourceContent, SchemeSourceDocument
 from app.schemas.rule_candidate import (
     CandidateCondition,
@@ -516,7 +517,10 @@ class RuleExtractionService:
         raw_text = raw_content.raw_content if raw_content and raw_content.raw_content else ""
 
         # Retrieve segmented sentences (creating EXTRACTED_TEXT if not present)
-        sentences = await sentences_for_document(self.db, source_document_id)
+        try:
+            sentences = await sentences_for_document(self.db, source_document_id)
+        except ProvenanceError as exc:
+            raise ExtractionError(str(exc), 400) from exc
         if not raw_text and sentences:
             raw_text = "\n".join(sentences)
 
@@ -697,11 +701,13 @@ class RuleExtractionService:
                     created_or_updated.append(existing)
                     continue
                 # Refresh confidence / extraction metadata for unreviewed candidate
+                now_ts = datetime.now(timezone.utc)
                 existing.confidence = c_dict["confidence"]
                 existing.extraction_method = method_used
                 existing.model_provider = model_provider
                 existing.model_version = model_version
-                existing.extracted_at = datetime.now(timezone.utc)
+                existing.extracted_at = now_ts
+                existing.updated_at = now_ts
                 created_or_updated.append(existing)
             else:
                 candidate = SchemeRuleCandidate(
@@ -735,8 +741,9 @@ class RuleExtractionService:
 
         await self.db.flush()
 
-        # Audit logging
-        if admin_user:
+        if isinstance(self.db, AsyncSession):
+            for cand in created_or_updated:
+                await self.db.refresh(cand)
             await AdminAuditService(self.db).record(
                 actor=admin_user,
                 action="RULE_EXTRACTION_COMPLETED",
@@ -773,6 +780,19 @@ class RuleExtractionService:
     # Candidate Review Workflow
     # ------------------------------------------------------------------
 
+    async def _is_candidate_published(self, candidate_id: uuid.UUID) -> bool:
+        """Return True when candidate has already been published into an immutable SchemeRuleVersion."""
+        if not isinstance(self.db, AsyncSession):
+            return False
+        existing = (
+            await self.db.execute(
+                select(SchemeRuleVersion.version_id)
+                .where(SchemeRuleVersion.candidate_id == candidate_id)
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        return existing is not None
+
     async def review_candidate(
         self,
         candidate_id: uuid.UUID,
@@ -792,12 +812,28 @@ class RuleExtractionService:
         if candidate is None:
             raise ExtractionError("Rule candidate not found", 404)
 
+        if await self._is_candidate_published(candidate_id):
+            raise ExtractionError(
+                "Candidate has already been published into an immutable rule version and cannot be re-reviewed.",
+                409,
+            )
+
         before_status = candidate.status
+        if before_status == "REJECTED" and decision == "APPROVED":
+            raise ExtractionError(
+                "A REJECTED candidate cannot be approved directly. Re-open it to IN_REVIEW or CHANGES_REQUESTED first.",
+                400,
+            )
+
+        now_ts = datetime.now(timezone.utc)
         candidate.status = decision
         candidate.reviewed_by_user_id = admin_user.user_id
-        candidate.reviewed_at = datetime.now(timezone.utc)
+        candidate.reviewed_at = now_ts
+        candidate.updated_at = now_ts
         candidate.review_notes = review_notes
         await self.db.flush()
+        if isinstance(self.db, AsyncSession):
+            await self.db.refresh(candidate)
 
         # Audit decision
         action_name = f"RULE_CANDIDATE_{decision}"
@@ -1092,6 +1128,12 @@ class RuleExtractionService:
         if candidate is None:
             raise ExtractionError("Rule candidate not found", 404)
 
+        if await self._is_candidate_published(candidate_id):
+            raise ExtractionError(
+                "Candidate has already been published into an immutable rule version and cannot be modified.",
+                409,
+            )
+
         validated_tree = self.validate_rule_tree(tree)
 
         before_tree = self.build_candidate_tree(candidate).model_dump()
@@ -1124,13 +1166,17 @@ class RuleExtractionService:
 
         # Review workflow state transition:
         # An approved candidate that is edited must not silently remain approved!
+        now_ts = datetime.now(timezone.utc)
         previous_status = candidate.status
         candidate.status = "CHANGES_REQUESTED"
         candidate.reviewed_by_user_id = admin_user.user_id
-        candidate.reviewed_at = datetime.now(timezone.utc)
+        candidate.reviewed_at = now_ts
+        candidate.updated_at = now_ts
         candidate.review_notes = f"Rule tree modified by admin ({admin_user.email})"
 
         await self.db.flush()
+        if isinstance(self.db, AsyncSession):
+            await self.db.refresh(candidate)
 
         # Record audit log
         await AdminAuditService(self.db).record(
@@ -1161,15 +1207,18 @@ class RuleExtractionService:
         admin_user: UserAccount,
     ) -> SchemeRuleCandidate:
         """Admin modifications to candidate parameters or full decision tree prior to review decision."""
-        # If full rule_tree is supplied, delegate to update_candidate_tree
-        if "rule_tree" in data and data["rule_tree"] is not None:
-            return await self.update_candidate_tree(candidate_id, data["rule_tree"], admin_user)
-
         candidate = await self.db.get(SchemeRuleCandidate, candidate_id)
         if candidate is None:
             raise ExtractionError("Rule candidate not found", 404)
 
+        if await self._is_candidate_published(candidate_id):
+            raise ExtractionError(
+                "Candidate has already been published into an immutable rule version and cannot be modified.",
+                409,
+            )
+
         before_state = {
+            "scheme_id": str(candidate.scheme_id) if candidate.scheme_id else None,
             "parameter_name": candidate.parameter_name,
             "operator": candidate.operator,
             "required_value": candidate.required_value,
@@ -1180,6 +1229,15 @@ class RuleExtractionService:
             "failure_stage_code": candidate.failure_stage_code,
         }
 
+        if "scheme_id" in data and data["scheme_id"] is not None:
+            target_scheme = await self.db.get(SchemeMaster, data["scheme_id"])
+            if target_scheme is None:
+                raise ExtractionError("Target scheme not found", 404)
+            candidate.scheme_id = data["scheme_id"]
+
+        # If full rule_tree is supplied, delegate to update_candidate_tree (preserving any scheme_id link above)
+        if "rule_tree" in data and data["rule_tree"] is not None:
+            return await self.update_candidate_tree(candidate_id, data["rule_tree"], admin_user)
         if "parameter_name" in data and data["parameter_name"] is not None:
             candidate.parameter_name = canonicalize_parameter(data["parameter_name"])
         if "operator" in data and data["operator"] is not None:
@@ -1200,8 +1258,13 @@ class RuleExtractionService:
             candidate.group_operator = data["group_operator"]
         if "failure_stage_code" in data:
             candidate.failure_stage_code = data["failure_stage_code"]
+        if candidate.status == "REJECTED":
+            candidate.status = "CHANGES_REQUESTED"
+        candidate.updated_at = datetime.now(timezone.utc)
 
         await self.db.flush()
+        if isinstance(self.db, AsyncSession):
+            await self.db.refresh(candidate)
 
         await AdminAuditService(self.db).record(
             actor=admin_user,

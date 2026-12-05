@@ -128,6 +128,7 @@ class RuleCandidateOut(BaseModel):
 class RuleCandidateUpdate(BaseModel):
     """Admin updates to a candidate rule before approval."""
 
+    scheme_id: uuid.UUID | None = None
     parameter_name: str | None = None
     operator: str | None = None
     required_value: str | None = None

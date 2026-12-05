@@ -26,15 +26,20 @@ export default function ConfirmDialog({
 }) {
   const { t } = useLanguage();
   const cancelRef = useRef(null);
+  const onCancelRef = useRef(onCancel);
+  onCancelRef.current = onCancel;
 
   useEffect(() => {
     cancelRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
     const onKeyDown = (event) => {
-      if (event.key === "Escape" && !busy) onCancel();
+      if (event.key === "Escape" && !busy) onCancelRef.current?.();
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [busy, onCancel]);
+  }, [busy]);
 
   return (
     <div

@@ -301,7 +301,8 @@ export default function AdminSchemeDetailPage() {
     adminService
       .listSchemeRuleVersions(id)
       .then((res) => {
-        const activeVer = (res.data || []).find((v) => v.status === "ACTIVE");
+        const items = Array.isArray(res.data) ? res.data : res.data?.items || [];
+        const activeVer = items.find((v) => v.status === "ACTIVE");
         setActiveRuleVersion(activeVer || null);
       })
       .catch(() => {

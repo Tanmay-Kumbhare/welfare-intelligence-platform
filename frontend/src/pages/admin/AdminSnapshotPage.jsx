@@ -45,6 +45,7 @@ export default function AdminSnapshotPage() {
 
   // Review & Edit state
   const [activeReviewCandidate, setActiveReviewCandidate] = useState(null);
+  const [reviewError, setReviewError] = useState("");
   const [activeTreeCandidate, setActiveTreeCandidate] = useState(null);
   const [reviewDecision, setReviewDecision] = useState("APPROVED");
   const [reviewNotes, setReviewNotes] = useState("");
@@ -126,11 +127,13 @@ export default function AdminSnapshotPage() {
     setActiveReviewCandidate(candidate);
     setReviewDecision(decision);
     setReviewNotes("");
+    setReviewError("");
   };
 
   const handleConfirmReview = async () => {
     if (!activeReviewCandidate) return;
     setReviewBusy(true);
+    setReviewError("");
     try {
       await adminService.reviewRuleCandidate(activeReviewCandidate.candidate_id, {
         decision: reviewDecision,
@@ -139,7 +142,7 @@ export default function AdminSnapshotPage() {
       setActiveReviewCandidate(null);
       loadCandidates();
     } catch (err) {
-      alert(extractApiErrorMessage(err, "Review submission failed."));
+      setReviewError(extractApiErrorMessage(err, "Review submission failed."));
     } finally {
       setReviewBusy(false);
     }
@@ -589,9 +592,17 @@ export default function AdminSnapshotPage() {
           danger={reviewDecision === "REJECTED"}
           busy={reviewBusy}
           onConfirm={handleConfirmReview}
-          onCancel={() => setActiveReviewCandidate(null)}
+          onCancel={() => {
+            setActiveReviewCandidate(null);
+            setReviewError("");
+          }}
           body={
             <div className="space-y-3">
+              {reviewError && (
+                <p role="alert" className="text-xs text-excl-ink bg-excl-tint/30 p-2 rounded border border-excl/40">
+                  {reviewError}
+                </p>
+              )}
               <p>
                 You are transitioning rule candidate for{" "}
                 <strong className="font-mono">{activeReviewCandidate.parameter_name} {activeReviewCandidate.operator} {activeReviewCandidate.required_value}</strong>{" "}

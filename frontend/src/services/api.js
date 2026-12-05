@@ -280,6 +280,8 @@ export const adminService = {
     api.get(`/admin/schemes/${schemeId}/rule-versions`, { params }),
   getSchemeRuleVersion: (schemeId, versionId) =>
     api.get(`/admin/schemes/${schemeId}/rule-versions/${versionId}`),
+  rollbackSchemeRuleVersion: (schemeId, versionId, data) =>
+    api.post(`/admin/schemes/${schemeId}/rule-versions/${versionId}/rollback`, data),
 };
 
 export const authService = {

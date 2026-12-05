@@ -109,9 +109,11 @@ export default function LoginPage() {
 
     try {
       sessionStorage.setItem("oauth_provider", "GOOGLE");
-      sessionStorage.setItem("oauth_redirect_path", returnTo);
+      sessionStorage.setItem("oauth_redirect_path", adminMode ? "/admin" : returnTo);
+      sessionStorage.setItem("oauth_admin_mode", String(adminMode));
 
-      const response = await authService.getGoogleAuthUrl(returnTo);
+      const redirectPath = adminMode ? "/admin" : returnTo;
+      const response = await authService.getGoogleAuthUrl(redirectPath);
       const { url, state, code_verifier } = response.data;
 
       sessionStorage.setItem("oauth_state", state);
@@ -132,33 +134,11 @@ export default function LoginPage() {
   };
 
   // 3. Continue with DigiLocker
-  const handleDigiLockerLogin = async () => {
+  const handleDigiLockerLogin = () => {
     setError("");
-    setInfoMessage("");
-    setLoadingDigiLocker(true);
-
-    try {
-      sessionStorage.setItem("oauth_provider", "DIGILOCKER");
-      sessionStorage.setItem("oauth_redirect_path", returnTo);
-
-      const response = await authService.getDigiLockerAuthUrl(returnTo);
-      const { url, state, code_verifier } = response.data;
-
-      sessionStorage.setItem("oauth_state", state);
-      if (code_verifier) {
-        sessionStorage.setItem("oauth_code_verifier", code_verifier);
-      }
-
-      window.location.href = url;
-    } catch (requestError) {
-      setLoadingDigiLocker(false);
-      setError(
-        extractApiErrorMessage(
-          requestError,
-          "DigiLocker sign-in is not configured yet. Please use email and password."
-        )
-      );
-    }
+    setInfoMessage(
+      "DigiLocker sign-in is currently in development. Please use Google or Email & Password to continue."
+    );
   };
 
   const handleForgotPassword = (e) => {

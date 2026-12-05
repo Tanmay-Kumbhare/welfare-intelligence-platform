@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { LanguageProvider } from "./i18n/LanguageContext";
 import Layout from "./components/layout/Layout";
 import AuthLayout from "./components/auth/AuthLayout";
+import ChatWidget from "./components/chat/ChatWidget";
 import HomePage from "./pages/HomePage";
 import SchemesPage from "./pages/SchemesPage";
 import DashboardPage from "./pages/DashboardPage";
@@ -28,7 +29,17 @@ const AdminUsersPage = lazy(() => import("./pages/admin/AdminUsersPage"));
 const AdminSchemesPage = lazy(() => import("./pages/admin/AdminSchemesPage"));
 const AdminSubmissionsPage = lazy(() => import("./pages/admin/AdminSubmissionsPage"));
 const AdminSourcesPage = lazy(() => import("./pages/admin/AdminSourcesPage"));
+const AdminSourceDetailPage = lazy(() => import("./pages/admin/AdminSourceDetailPage"));
+const AdminResourcesPage = lazy(() => import("./pages/admin/AdminResourcesPage"));
+const AdminResourceDetailPage = lazy(() => import("./pages/admin/AdminResourceDetailPage"));
+const AdminIngestionRunsPage = lazy(() => import("./pages/admin/AdminIngestionRunsPage"));
+const AdminIngestionRunDetailPage = lazy(
+  () => import("./pages/admin/AdminIngestionRunDetailPage")
+);
+const AdminSnapshotPage = lazy(() => import("./pages/admin/AdminSnapshotPage"));
 const AdminSchemeDetailPage = lazy(() => import("./pages/admin/AdminSchemeDetailPage"));
+const AdminAuditPage = lazy(() => import("./pages/admin/AdminAuditPage"));
+const AdminRuleCandidatesPage = lazy(() => import("./pages/admin/AdminRuleCandidatesPage"));
 
 function RouteLoader() {
   return (
@@ -69,19 +80,28 @@ function App() {
               <Route path="/check-eligibility" element={<CheckEligibilityPage />} />
             </Route>
 
-            {/* Admin area: completely separate shell */}
-            <Route path="/admin" element={<AdminLayout />}>
-              <Route index element={<AdminOverviewPage />} />
-              <Route path="users" element={<AdminUsersPage />} />
-              <Route path="schemes" element={<AdminSchemesPage />} />
-              <Route path="schemes/:id" element={<AdminSchemeDetailPage />} />
-              <Route path="submissions" element={<AdminSubmissionsPage />} />
-              <Route path="sources" element={<AdminSourcesPage />} />
-            </Route>
+          {/* Admin area: completely separate shell */}
+          <Route path="/admin" element={<AdminLayout />}>
+            <Route index element={<AdminOverviewPage />} />
+            <Route path="users" element={<AdminUsersPage />} />
+            <Route path="schemes" element={<AdminSchemesPage />} />
+            <Route path="schemes/:id" element={<AdminSchemeDetailPage />} />
+            <Route path="submissions" element={<AdminSubmissionsPage />} />
+            <Route path="sources" element={<AdminSourcesPage />} />
+            <Route path="sources/:id" element={<AdminSourceDetailPage />} />
+            <Route path="resources" element={<AdminResourcesPage />} />
+            <Route path="resources/:id" element={<AdminResourceDetailPage />} />
+            <Route path="ingestion-runs" element={<AdminIngestionRunsPage />} />
+            <Route path="ingestion-runs/:id" element={<AdminIngestionRunDetailPage />} />
+            <Route path="snapshots/:id" element={<AdminSnapshotPage />} />
+            <Route path="rule-candidates" element={<AdminRuleCandidatesPage />} />
+            <Route path="audit" element={<AdminAuditPage />} />
+          </Route>
 
-            <Route path="*" element={<NotFoundPage />} />
-          </Routes>
-        </Suspense>
+          <Route path="*" element={<NotFoundPage />} />
+        </Routes>
+      </Suspense>
+      <ChatWidget />
       </BrowserRouter>
     </LanguageProvider>
   );

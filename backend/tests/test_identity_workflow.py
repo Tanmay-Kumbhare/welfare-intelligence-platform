@@ -43,6 +43,8 @@ _TestSession = async_sessionmaker(
 )
 
 SUFFIX = uuid.uuid4().hex[:8]
+# Alphabetic-only tag so names pass the alphabetic-only validation rule.
+TAG = SUFFIX.translate(str.maketrans("0123456789", "ghijklmnopq"[:10]))
 
 FORM = "GENERAL_CITIZEN_PROFILE"
 
@@ -65,7 +67,7 @@ def client():
 
 @pytest.fixture(scope="module")
 def tracked():
-    registry = {"citizen_ids": []}
+    registry = {"citizen_ids": [], "user_ids": []}
     yield registry
 
     async def _cleanup():
@@ -74,6 +76,11 @@ def tracked():
                 await session.execute(
                     text("DELETE FROM tbl_citizen_master WHERE citizen_id = ANY(:ids)"),
                     {"ids": registry["citizen_ids"]},
+                )
+            if registry["user_ids"]:
+                await session.execute(
+                    text("DELETE FROM tbl_user_account WHERE user_id = ANY(:ids)"),
+                    {"ids": registry["user_ids"]},
                 )
             await session.commit()
 
@@ -91,7 +98,7 @@ def _register(client, tracked, **overrides) -> dict:
     # Translate hex digits to letters so the name passes alphabetic-only validation.
     suffix = uuid.uuid4().hex[:8].translate(str.maketrans("0123456789", "ghijklmnopq"[:10]))
     payload = {
-        "full_name": f"Identity Test {suffix}",
+        "full_name": f"Identity Test {TAG} {suffix}",
         "date_of_birth": "2001-03-15",
         "gender": "FEMALE",
         "citizen_type": "GENERAL",
@@ -115,6 +122,50 @@ def _register(client, tracked, **overrides) -> dict:
     body = resp.json()
     tracked["citizen_ids"].append(body["citizen_id"])
     return body
+
+
+def _register_authenticated(client, tracked, **overrides) -> tuple[dict, str]:
+    """Register an owned, complete profile and return its bearer token."""
+    suffix = uuid.uuid4().hex
+    payload = {
+        "full_name": f"Identity Test Run {TAG}",
+        "date_of_birth": "2001-03-15",
+        "gender": "FEMALE",
+        "citizen_type": "GENERAL",
+        "demographic": {
+            "disability_status": "NONE",
+            "education_level": "UNDERGRADUATE",
+            "social_category": "GENERAL",
+        },
+        "financial": {
+            "annual_income": 180000,
+            "is_bpl_card_holder": False,
+            "is_income_tax_payer": False,
+        },
+        "location": {"state": "Maharashtra"},
+    }
+    payload.update(overrides)
+    response = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": f"identity-{suffix}@example.com",
+            "password": "TestPassword-2026!",
+            "citizen": payload,
+        },
+    )
+    assert response.status_code == 201, response.text
+    token = response.json()["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    me = client.get("/api/v1/auth/me", headers=headers)
+    assert me.status_code == 200, me.text
+    citizen_id = me.json()["citizen_id"]
+    tracked["citizen_ids"].append(citizen_id)
+    tracked["user_ids"].append(response.json()["user_id"])
+
+    citizen = client.get(f"/api/v1/citizens/{citizen_id}", headers=headers)
+    assert citizen.status_code == 200, citizen.text
+    return citizen.json(), token
 
 
 def _qid(client, code: str, form_version: int | None = None) -> str:
@@ -163,8 +214,11 @@ def _normalize(client, citizen_id, submission_id):
     )
 
 
-def _evaluate(client, citizen_id):
-    resp = client.post(f"/api/v1/eligibility/evaluate/{citizen_id}")
+def _evaluate(client, citizen_id, token):
+    resp = client.post(
+        f"/api/v1/eligibility/evaluate/{citizen_id}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
     assert resp.status_code == 200, resp.text
     return resp.json()
 
@@ -196,6 +250,7 @@ def _welfare_answers(client) -> list[dict]:
         {"question_id": _qid(client, "AREA_TYPE"), "value": "URBAN"},
         {"question_id": _qid(client, "ANNUAL_INCOME"), "value": 180000},
         {"question_id": _qid(client, "POVERTY_CATEGORY"), "value": "BPL"},
+        {"question_id": _qid(client, "CURRENTLY_STUDYING"), "value": False},
         {"question_id": _qid(client, "HAS_AADHAAR"), "value": True},
     ]
 
@@ -210,7 +265,7 @@ class TestReportedBugRegression:
         """The exact reported scenario: register → keep citizen_id → load
         form → submission → save → complete → normalize → evaluate — all
         under ONE citizen_id with no 'different user' error anywhere."""
-        citizen = _register(client, tracked)
+        citizen, token = _register_authenticated(client, tracked)
         citizen_id = citizen["citizen_id"]
 
         # The frontend stores this id (localStorage) and sends it everywhere.
@@ -228,7 +283,7 @@ class TestReportedBugRegression:
         summary = _normalize(client, citizen_id, draft["submission_id"])
         assert summary.status_code == 200, summary.text
 
-        assessments = _evaluate(client, citizen_id)
+        assessments = _evaluate(client, citizen_id, token)
         assert len(assessments) >= 7  # all seeded schemes evaluated
 
     def test_welfare_form_has_no_identity_questions(self, client):
@@ -242,7 +297,9 @@ class TestReportedBugRegression:
     def test_identity_facts_compete_the_chain(self, client, tracked):
         """After a v3-only flow, normalization still produces FULL_NAME,
         DATE_OF_BIRTH and the derived AGE — sourced from registration."""
-        citizen = _register(client, tracked, date_of_birth="2001-03-15")
+        citizen, token = _register_authenticated(
+            client, tracked, date_of_birth="2001-03-15"
+        )
         citizen_id = citizen["citizen_id"]
         draft = _create_submission(client, citizen_id)
         _update(client, citizen_id, draft["submission_id"], _welfare_answers(client))
@@ -265,13 +322,15 @@ class TestReportedBugRegression:
 
         from app.utils.date_calc import calculate_age
 
-        citizen = _register(client, tracked, date_of_birth="2001-03-15")
+        citizen, token = _register_authenticated(
+            client, tracked, date_of_birth="2001-03-15"
+        )
         citizen_id = citizen["citizen_id"]
         draft = _create_submission(client, citizen_id)
         _update(client, citizen_id, draft["submission_id"], _welfare_answers(client))
         _complete(client, citizen_id, draft["submission_id"])
         _normalize(client, citizen_id, draft["submission_id"])
-        assessments = _evaluate(client, citizen_id)
+        assessments = _evaluate(client, citizen_id, token)
 
         expected = str(calculate_age(date(2001, 3, 15)))
         for assessment in assessments:
@@ -295,9 +354,17 @@ class TestReportedBugRegression:
 
 
 async def _count_citizens_query() -> int:
+    # Count only citizens tagged with this run's unique SUFFIX. A global
+    # citizen count races with any concurrent writer on the shared Supabase
+    # database (progress was observed moving while no local process ran),
+    # which previously made the duplicate-creation assertion fail spuriously.
     async with _TestSession() as session:
         return (await session.execute(
-            text("SELECT COUNT(*) FROM tbl_citizen_master")
+            text(
+                "SELECT COUNT(*) FROM tbl_citizen_master "
+                "WHERE full_name LIKE :pattern"
+            ),
+            {"pattern": f"Identity Test {TAG}%"},
         )).scalar_one()
 
 
@@ -502,6 +569,7 @@ class TestVersionCompatibility:
                     "STATE": "Maharashtra",
                     "DISTRICT": "Pune",
                     "ANNUAL_INCOME": Decimal("180000"),
+                    "CURRENTLY_STUDYING": False,
                     "HAS_AADHAAR": True,
                     "MARITAL_STATUS": "SINGLE",
                 }

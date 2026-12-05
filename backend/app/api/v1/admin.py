@@ -14,8 +14,16 @@ Groups:
   GET   /admin/submissions/{id}           read-only detail with answers
   PATCH /admin/citizens/{citizen_id}/verification   PENDING/VERIFIED
   GET/POST/PATCH /admin/sources[...]      source registry CRUD
-  POST  /admin/sources/{id}/fetch         manual ingestion (raw snapshot)
-  GET   /admin/ingestion-runs[/{id}]      run monitoring + snapshot viewer
+  GET   /admin/sources/{id}               source detail summary
+  GET   /admin/sources/{id}/snapshots     paged snapshots for a source
+  POST  /admin/sources/{id}/fetch         manual ingestion (one item per resource)
+  GET/POST/PATCH /admin/resources[...]    resource registry CRUD (paged list)
+  POST  /admin/resources/{id}/retire      deactivate a resource (audited)
+  GET   /admin/resources/{id}/snapshots   paged snapshots for a resource
+  GET   /admin/ingestion-runs             paged run history
+  GET   /admin/ingestion-runs/{id}        run detail (run-scoped evidence)
+  GET   /admin/ingestion-runs/{id}/items  paged per-resource items
+  GET   /admin/snapshots/{id}[/content]   snapshot metadata + raw content
   GET   /admin/schemes/{id}/rules-with-provenance   rules + citations
   GET   /admin/schemes/{id}/rule-groups[...]       scheme rule groups (read)
   POST/PATCH/DELETE /admin/schemes/{id}/rule-groups[...]  group management
@@ -36,21 +44,23 @@ Groups:
 from __future__ import annotations
 
 import uuid
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, EmailStr
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import require_admin
 from app.cache import cache, invalidate_schemes, invalidate_form
 from app.database import get_db
+from app.models.admin_audit import AdminAuditLog
 from app.models.auth import UserAccount, UserRole
 from app.models.citizen import CitizenMaster
 from app.models.assessment import EligibilityAssessment
-from app.models.form import FormDefinition, FormQuestion
+from app.models.form import FormDefinition, FormQuestion, FormSection
 from app.models.scheme import (
     SchemeDocumentMaster,
     SchemeEligibilityRule,
@@ -61,8 +71,11 @@ from app.models.submission import FormAnswer, FormSubmission
 from app.models.scheme_source import (
     RESOURCE_STATUSES,
     RESOURCE_TYPES,
+    INGESTION_ITEM_STATUSES,
     SCHEME_SOURCE_TYPES,
+    SchemeIngestionItem,
     SchemeIngestionRun,
+    SchemeRuleProvenance,
     SchemeSource,
     SchemeSourceContent,
     SchemeSourceDocument,
@@ -70,6 +83,24 @@ from app.models.scheme_source import (
 )
 from app.repositories.auth_repository import KNOWN_ROLES
 from app.services.auth_service import AuthService
+from app.services.admin_audit_service import (
+    OUTCOME_DENIED,
+    OUTCOME_FAILED,
+    OUTCOME_SUCCESS,
+    AdminAuditService,
+    citizen_verification_state,
+    document_state,
+    form_question_state,
+    provenance_state,
+    resource_state,
+    roles_state,
+    rule_group_state,
+    rule_state,
+    scheme_state,
+    source_document_state,
+    source_state,
+)
+from app.utils.query_helpers import ilike_pattern
 from app.services.document_admin_service import (
     DocumentAdminError,
     DocumentAdminService,
@@ -83,8 +114,104 @@ from app.services.scheme_source_link_service import (
     SchemeSourceLinkError,
     SchemeSourceLinkService,
 )
+from app.models.scheme_rule_candidate import (
+    CANDIDATE_STATUSES,
+    EXTRACTION_METHODS,
+    SchemeRuleCandidate,
+)
+from app.schemas.rule_candidate import (
+    RuleCandidateOut,
+    RuleCandidateReviewDecision,
+    RuleCandidateUpdate,
+    RuleExtractionRequest,
+    RuleExtractionSummary,
+)
+from app.services.rule_extraction_service import (
+    ExtractionError,
+    RuleExtractionService,
+)
+from app.models.scheme_rule_version import SchemeRuleVersion
+from app.schemas.rule_version import (
+    RuleCandidatePublishRequest,
+    RuleTreeDiffOut,
+    RuleVersionListItem,
+    RuleVersionOut,
+)
+from app.services.rule_diff_service import (
+    RuleDiffError,
+    RuleDiffService,
+    _collect_leaf_conditions,
+)
+from app.services.rule_publishing_service import (
+    RulePublishingError,
+    RulePublishingService,
+)
 
 router = APIRouter(dependencies=[Depends(require_admin)])
+
+
+# ------------------------------------------------------------------
+# Shared list-page contract (server-side pagination for admin lists)
+# ------------------------------------------------------------------
+
+MAX_PAGE_SIZE = 100
+DEFAULT_PAGE_SIZE = 25
+
+
+class Paged(BaseModel):
+    """Uniform list envelope for admin list endpoints: one page of items
+    plus enough metadata for the frontend to render a pager."""
+
+    items: list[Any]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+def _resolve_paging(page: Any, page_size: Any) -> tuple[int, int]:
+    """Validate page/page_size query params (backend-enforced maximum)."""
+    try:
+        page = int(page)
+        page_size = int(page_size)
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=400, detail="page and page_size must be integers"
+        )
+    if page < 1:
+        raise HTTPException(status_code=400, detail="page must be >= 1")
+    if page_size < 1 or page_size > MAX_PAGE_SIZE:
+        raise HTTPException(
+            status_code=400,
+            detail=f"page_size must be between 1 and {MAX_PAGE_SIZE}",
+        )
+    return page, page_size
+
+
+def _total_pages(total: int, page_size: int) -> int:
+    return (total + page_size - 1) // page_size
+
+
+def _resolve_order(
+    sort_by: str | None,
+    sort_order: str | None,
+    mapping: dict[str, Any],
+    default_key: str,
+    default_order: str,
+) -> Any:
+    """Whitelist check for sort params. Arbitrary column names from the
+    query string are refused with a clean 400, never passed through."""
+    order = (sort_order or default_order).lower()
+    if order not in ("asc", "desc"):
+        raise HTTPException(status_code=400, detail="sort_order must be 'asc' or 'desc'")
+    key = sort_by or default_key
+    if key not in mapping:
+        raise HTTPException(
+            status_code=400,
+            detail=f"sort_by must be one of: {', '.join(mapping)}",
+        )
+    column = mapping[key]
+    return column.desc() if order == "desc" else column.asc()
 
 
 # ------------------------------------------------------------------
@@ -94,7 +221,13 @@ router = APIRouter(dependencies=[Depends(require_admin)])
 
 @router.get("/stats")
 async def admin_stats(db: AsyncSession = Depends(get_db)) -> Any:
-    """Headline counts + short recent-activity feed for the overview page."""
+    """Headline counts + scheme status/verification breakdown + short
+    recent-activity feeds for the overview page.
+
+    Everything derives from stored data (tbl_scheme_master, the audit
+    foundation); nothing is estimated client-side. The breakdown lives here
+    so the overview cannot mislabel or over-fetch a whole table range.
+    """
     import logging
     logger = logging.getLogger(__name__)
     try:
@@ -108,6 +241,34 @@ async def admin_stats(db: AsyncSession = Depends(get_db)) -> Any:
         submissions = await count(FormSubmission)
         assessments = await count(EligibilityAssessment)
 
+        # One grouped query for the status split + derived verification
+        # split; the without-rules row needs its own EXISTS comparison.
+        status_rows = await db.execute(
+            select(SchemeMaster.status, func.count()).group_by(SchemeMaster.status)
+        )
+        by_status = dict(status_rows.all())
+
+        verified_schemes = (
+            await db.execute(
+                select(func.count())
+                .select_from(SchemeMaster)
+                .where(SchemeMaster.last_verified_at.is_not(None))
+            )
+        ).scalar_one()
+
+        active_without_rules = (
+            await db.execute(
+                select(func.count())
+                .select_from(SchemeMaster)
+                .where(
+                    SchemeMaster.status == "ACTIVE",
+                    ~select(1).exists().where(
+                        SchemeEligibilityRule.scheme_id == SchemeMaster.scheme_id
+                    ),
+                )
+            )
+        ).scalar_one()
+
         recent_users = await db.execute(
             select(UserAccount.email, UserAccount.created_at)
             .order_by(UserAccount.created_at.desc())
@@ -118,6 +279,28 @@ async def admin_stats(db: AsyncSession = Depends(get_db)) -> Any:
             for row in recent_users.all()
         ]
 
+        recent_audits = await db.execute(
+            select(
+                AdminAuditLog.action,
+                AdminAuditLog.entity_type,
+                AdminAuditLog.outcome,
+                AdminAuditLog.actor_email,
+                AdminAuditLog.created_at,
+            )
+            .order_by(AdminAuditLog.created_at.desc())
+            .limit(8)
+        )
+        recent_activity = [
+            {
+                "action": row.action,
+                "entity_type": row.entity_type,
+                "outcome": row.outcome,
+                "actor_email": row.actor_email,
+                "created_at": row.created_at,
+            }
+            for row in recent_audits.all()
+        ]
+
         return {
             "counts": {
                 "users": users,
@@ -126,11 +309,25 @@ async def admin_stats(db: AsyncSession = Depends(get_db)) -> Any:
                 "submissions": submissions,
                 "assessments": assessments,
             },
+            "schemes": {
+                "total": schemes,
+                "active": by_status.get("ACTIVE", 0),
+                "inactive": by_status.get("INACTIVE", 0) + by_status.get("EXPIRED", 0),
+                "verified": verified_schemes,
+                "unverified": max(schemes - verified_schemes, 0),
+                "active_without_rules": active_without_rules,
+            },
             "recent_registrations": recent_registrations,
+            "recent_activity": recent_activity,
         }
-    except Exception as exc:
+    except Exception:
+        # The real error (SQL, driver, configuration) is logged server-side
+        # only; the response must never expose internal exception text.
         logger.exception("admin_stats failed")
-        raise HTTPException(status_code=500, detail=f"admin_stats error: {exc}")
+        raise HTTPException(
+            status_code=500,
+            detail="Platform statistics could not be loaded.",
+        ) from None
 
 
 # ------------------------------------------------------------------
@@ -150,62 +347,154 @@ class RolesUpdate(BaseModel):
     roles: list[str]
 
 
-@router.get("/users", response_model=list[UserOut])
+def admin_revocation_denial(
+    actor_user_id: uuid.UUID,
+    target_user_id: uuid.UUID,
+    admin_count: int,
+) -> str | None:
+    """Return a denial reason code when ADMIN may not be revoked, else None.
+
+    Pure and deliberately testable in isolation (the live database always has
+    more than one administrator, so the last-admin branch cannot be reached
+    through HTTP without deleting real accounts):
+
+      - ``SELF_DEMOTION`` — an admin may never strip their own ADMIN role;
+      - ``LAST_ADMIN``    — the final administrator may never be revoked.
+    """
+    if actor_user_id == target_user_id:
+        return "SELF_DEMOTION"
+    if admin_count <= 1:
+        return "LAST_ADMIN"
+    return None
+
+
+_REVOCATION_DENIALS = {
+    "SELF_DEMOTION": (
+        400,
+        "You cannot remove your own administrator role.",
+    ),
+    "LAST_ADMIN": (
+        409,
+        "The last administrator cannot be revoked. Grant ADMIN to another "
+        "account first.",
+    ),
+}
+
+
+@router.get("/users", response_model=Paged)
 async def admin_list_users(
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
     search: str | None = None,
     role: str | None = None,
+    sort_by: str | None = None,
+    sort_order: str | None = None,
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """List user accounts with roles. Never exposes password hashes or tokens."""
-    query = (
-        select(UserAccount, UserRole.role)
-        .outerjoin(UserRole, UserRole.user_id == UserAccount.user_id)
-        .order_by(UserAccount.created_at.desc())
-        .limit(200)
-    )
-    if search:
-        query = query.where(UserAccount.email.ilike(f"%{search}%"))
+    """One page of user accounts with roles and linked citizen profiles.
 
-    result = await db.execute(query)
-    rows = result.all()
+    Backed by SQL pagination (page/page_size, max page size enforced), a
+    trimmed email search, a validated role filter, and a whitelisted sort
+    (created_at | email). Three queries total, no per-user N+1. Never
+    exposes password hashes or tokens.
+    """
+    from sqlalchemy import case, exists
 
-    by_user: dict[uuid.UUID, UserOut] = {}
-    for user, role in rows:
-        entry = by_user.setdefault(
-            user.user_id,
-            UserOut(
-                user_id=user.user_id,
-                email=user.email,
-                roles=[],
-                created_at=user.created_at,
-            ),
-        )
-        if role:
-            entry.roles.append(role)
+    page, size = _resolve_paging(page, page_size)
 
-    if role:
-        by_user = {uid: u for uid, u in by_user.items() if role in u.roles}
-
-    # Link citizen profiles where they exist.
-    for entry in by_user.values():
-        citizen_result = await db.execute(
-            select(CitizenMaster.citizen_id).where(
-                CitizenMaster.owning_user_id == entry.user_id
+    filters = []
+    if search is not None:
+        pattern = ilike_pattern(str(search))
+        if pattern:
+            filters.append(UserAccount.email.ilike(pattern, escape="\\"))
+    if role is not None:
+        if role not in KNOWN_ROLES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"role filter must be one of: {', '.join(KNOWN_ROLES)}",
+            )
+        filters.append(
+            exists().where(
+                UserRole.user_id == UserAccount.user_id, UserRole.role == role
             )
         )
-        entry.citizen_id = citizen_result.scalar_one_or_none()
 
-    return list(by_user.values())
+    total = (
+        await db.execute(select(func.count()).select_from(UserAccount).where(*filters))
+    ).scalar_one()
+
+    order = _resolve_order(
+        sort_by,
+        sort_order,
+        {"created_at": UserAccount.created_at, "email": UserAccount.email},
+        "created_at",
+        "desc",
+    )
+    user_rows = (
+        await db.execute(
+            select(UserAccount)
+            .where(*filters)
+            .order_by(order, UserAccount.email)
+            .offset((page - 1) * size)
+            .limit(size)
+        )
+    ).scalars().all()
+
+    user_ids = [user.user_id for user in user_rows]
+    roles_map: dict[uuid.UUID, list[str]] = {}
+    citizens_map: dict[uuid.UUID, uuid.UUID] = {}
+    if user_ids:
+        role_rows = await db.execute(
+            select(UserRole.user_id, UserRole.role)
+            .where(UserRole.user_id.in_(user_ids))
+            .order_by(case((UserRole.role == "ADMIN", 0), else_=1), UserRole.role)
+        )
+        for owner, role_name in role_rows.all():
+            roles_map.setdefault(owner, []).append(role_name)
+        citizen_rows = await db.execute(
+            select(CitizenMaster.owning_user_id, CitizenMaster.citizen_id).where(
+                CitizenMaster.owning_user_id.in_(user_ids)
+            )
+        )
+        citizens_map = {owner: cid for owner, cid in citizen_rows.all()}
+
+    items = [
+        UserOut(
+            user_id=user.user_id,
+            email=user.email,
+            roles=roles_map.get(user.user_id, []),
+            created_at=user.created_at,
+            citizen_id=citizens_map.get(user.user_id),
+        )
+        for user in user_rows
+    ]
+    return Paged(
+        items=items,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
 
 
 @router.patch("/users/{user_id}/roles")
 async def admin_update_roles(
     user_id: uuid.UUID,
     body: RolesUpdate,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Replace the user's role set with the supplied list (e.g. grant/revoke ADMIN)."""
-    unknown = [r for r in body.roles if r not in KNOWN_ROLES]
+    """Replace the user's role set with the supplied list (grant/revoke ADMIN).
+
+    Backend-enforced safeguards (never the UI's):
+      - an admin cannot remove their own ADMIN role;
+      - the last remaining administrator cannot be revoked;
+      - role lists are de-duplicated and validated against KNOWN_ROLES;
+      - ADMIN grants/revokes and denied attempts are written to the audit trail.
+    """
+    audit = AdminAuditService(db)
+    requested = list(dict.fromkeys(body.roles))
+    unknown = [r for r in requested if r not in KNOWN_ROLES]
     if unknown:
         raise HTTPException(status_code=400, detail=f"Unknown roles: {unknown}")
 
@@ -215,16 +504,66 @@ async def admin_update_roles(
 
     current = await db.execute(select(UserRole).where(UserRole.user_id == user_id))
     existing = {row.role: row for row in current.scalars().all()}
+    had_admin = "ADMIN" in existing
+    wants_admin = "ADMIN" in requested
+    before = roles_state(target, existing.keys())
+
+    if had_admin and not wants_admin:
+        admin_count = (
+            await db.execute(
+                select(func.count())
+                .select_from(UserRole)
+                .where(UserRole.role == "ADMIN")
+            )
+        ).scalar_one()
+        reason = admin_revocation_denial(admin.user_id, user_id, admin_count)
+        if reason is not None:
+            status_code, detail = _REVOCATION_DENIALS[reason]
+            # A denied attempt is a security event worth keeping even though
+            # the request fails: record it and commit before raising.
+            await audit.record(
+                actor=admin,
+                action="ADMIN_ROLE_CHANGE_DENIED",
+                entity_type="USER_ROLE",
+                entity_id=user_id,
+                before=before,
+                after=roles_state(target, requested),
+                context={"reason": reason, "requested_roles": requested},
+                outcome=OUTCOME_DENIED,
+            )
+            await db.commit()
+            raise HTTPException(status_code=status_code, detail=detail)
 
     for role_name, membership in existing.items():
-        if role_name not in body.roles:
+        if role_name not in requested:
             await db.delete(membership)
-    for role_name in body.roles:
+    for role_name in requested:
         if role_name not in existing:
             db.add(UserRole(user_id=user_id, role=role_name))
 
     await db.flush()
-    return {"user_id": user_id, "roles": body.roles}
+
+    after = roles_state(target, requested)
+    if wants_admin != had_admin:
+        await audit.record(
+            actor=admin,
+            action="ADMIN_GRANTED" if wants_admin else "ADMIN_REVOKED",
+            entity_type="USER_ROLE",
+            entity_id=user_id,
+            before=before,
+            after=after,
+        )
+    elif set(existing) != set(requested):
+        await audit.record(
+            actor=admin,
+            action="USER_ROLES_UPDATED",
+            entity_type="USER_ROLE",
+            entity_id=user_id,
+            before=before,
+            after=after,
+        )
+
+    return {"user_id": user_id, "roles": requested}
 
 
 # ------------------------------------------------------------------
@@ -276,12 +615,59 @@ class SchemeUpdate(BaseModel):
     last_verified_at: str | None = None
 
 
-@router.get("/schemes", response_model=list[SchemeOut])
-async def admin_list_schemes(db: AsyncSession = Depends(get_db)) -> Any:
-    """Full scheme catalogue (active AND inactive) for the admin table, with
-    rule and document counts per scheme. Rule contents stay read-only here
-    (admin rule view: GET /schemes/{id}/rules-with-provenance)."""
-    return await SchemeAdminService(db).list()
+@router.get("/schemes", response_model=Paged)
+async def admin_list_schemes(
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    search: str | None = None,
+    status: str | None = None,
+    category: str | None = None,
+    verified: str | None = None,
+    sort_by: str | None = None,
+    sort_order: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """One page of the full scheme catalogue (active AND inactive) for the
+    admin table, with rule and document counts per scheme.
+
+    Server-side search (name / department / category), validated status and
+    category filters, an honest verified/unverified filter, whitelisted
+    sorting and SQL pagination. Rule contents stay read-only here (admin
+    rule view: GET /schemes/{id}/rules-with-provenance).
+    """
+    page, size = _resolve_paging(page, page_size)
+    verified_flag: bool | None = None
+    if verified is not None and verified != "":
+        v = verified.lower()
+        if v in ("true", "1", "yes"):
+            verified_flag = True
+        elif v in ("false", "0", "no"):
+            verified_flag = False
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="verified filter must be true or false",
+            )
+    try:
+        items, total = await SchemeAdminService(db).list_paged(
+            page=page,
+            page_size=size,
+            search=search,
+            status=status.upper() if isinstance(status, str) and status else None,
+            category=category,
+            verified=verified_flag,
+            sort_by=sort_by or "name",
+            sort_order=sort_order or "asc",
+        )
+    except SchemeAdminError as exc:
+        raise _scheme_admin_error(exc) from exc
+    return Paged(
+        items=items,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
 
 
 class SchemeCreate(BaseModel):
@@ -322,12 +708,14 @@ class AdminSchemeDetailOut(SchemeOut):
     last_updated_at: Any | None = None
     rule_group_count: int = 0
     document_count: int = 0
+    active_rule_version_id: uuid.UUID | None = None
 
 
 @router.patch("/schemes/{scheme_id}", response_model=SchemeOut)
 async def admin_update_scheme(
     scheme_id: uuid.UUID,
     body: SchemeUpdate,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Update permitted scheme metadata. Rule tables are never touched here.
@@ -336,12 +724,28 @@ async def admin_update_scheme(
     http(s) URLs, name, date consistency). group_combining_operator is
     intentionally NOT editable through this endpoint — changing it changes
     eligibility outcomes and belongs to the reviewed rule-management flow.
-    Invalidates the scheme reference-data cache so citizens immediately see
-    the updated metadata.
+
+    Verification integrity: `last_verified_at` is NOT writable here. Recording
+    a verification is a deliberate, dated claim owned solely by
+    POST /admin/schemes/{id}/verify (which also sets last_verified_at_ts).
+    A request supplying it is rejected rather than silently ignored.
+
+    Invalidates the scheme reference-data cache and writes a SCHEME_UPDATED
+    audit record in the same transaction as the mutation.
     """
+    if "last_verified_at" in body.model_fields_set:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "last_verified_at cannot be set through a metadata update; "
+                "record a verification via POST /admin/schemes/{scheme_id}/verify."
+            ),
+        )
+
     service = SchemeAdminService(db)
     try:
-        await service.update(
+        before = scheme_state(await service.get(scheme_id))
+        scheme = await service.update(
             scheme_id,
             scheme_name=body.scheme_name,
             department_name=body.department_name,
@@ -359,13 +763,20 @@ async def admin_update_scheme(
             source_name=body.source_name,
             source_url=body.source_url,
             application_window_type=body.application_window_type,
-            last_verified_at=_to_date("last_verified_at", body.last_verified_at),
         )
     except SchemeAdminError as exc:
         raise _scheme_admin_error(exc) from exc
 
     # The scheme catalogue/detail served to citizens changed.
     await invalidate_schemes()
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="SCHEME_UPDATED",
+        entity_type="SCHEME",
+        entity_id=scheme_id,
+        before=before,
+        after=scheme_state(scheme),
+    )
 
     rule_count_result = await db.execute(
         select(func.count())
@@ -420,6 +831,7 @@ async def _scheme_out(
 @router.post("/schemes", response_model=SchemeOut, status_code=201)
 async def admin_create_scheme(
     body: SchemeCreate,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Create a scheme. Catalogue/metadata only — the scheme is created
@@ -451,6 +863,13 @@ async def admin_create_scheme(
         raise _scheme_admin_error(exc) from exc
 
     await invalidate_schemes()
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="SCHEME_CREATED",
+        entity_type="SCHEME",
+        entity_id=scheme.scheme_id,
+        after=scheme_state(scheme),
+    )
     return await _scheme_out(db, scheme.scheme_id, 0)
 
 
@@ -498,12 +917,14 @@ async def admin_get_scheme(
         last_updated_at=scheme.last_updated_at,
         rule_group_count=rule_group_count,
         document_count=document_count,
+        active_rule_version_id=scheme.active_rule_version_id,
     )
 
 
 @router.post("/schemes/{scheme_id}/archive", response_model=SchemeOut)
 async def admin_archive_scheme(
     scheme_id: uuid.UUID,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Deactivate the scheme (status -> INACTIVE). Idempotent. History,
@@ -511,43 +932,73 @@ async def admin_archive_scheme(
     scheme cache (an INACTIVE scheme vanishes from citizen lists)."""
     service = SchemeAdminService(db)
     try:
+        before = scheme_state(await service.get(scheme_id))
         scheme = await service.archive(scheme_id)
     except SchemeAdminError as exc:
         raise _scheme_admin_error(exc) from exc
     await invalidate_schemes()
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="SCHEME_ARCHIVED",
+        entity_type="SCHEME",
+        entity_id=scheme_id,
+        before=before,
+        after=scheme_state(scheme),
+    )
     return await _scheme_out(db, scheme.scheme_id)
 
 
 @router.post("/schemes/{scheme_id}/restore", response_model=SchemeOut)
 async def admin_restore_scheme(
     scheme_id: uuid.UUID,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Reactivate an archived scheme (status -> ACTIVE). Idempotent."""
     service = SchemeAdminService(db)
     try:
+        before = scheme_state(await service.get(scheme_id))
         scheme = await service.restore(scheme_id)
     except SchemeAdminError as exc:
         raise _scheme_admin_error(exc) from exc
     await invalidate_schemes()
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="SCHEME_RESTORED",
+        entity_type="SCHEME",
+        entity_id=scheme_id,
+        before=before,
+        after=scheme_state(scheme),
+    )
     return await _scheme_out(db, scheme.scheme_id)
 
 
 @router.delete("/schemes/{scheme_id}")
 async def admin_delete_scheme(
     scheme_id: uuid.UUID,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Hard-delete a scheme ONLY when it is not referenced by assessments,
     source documents, or rule provenance (409 otherwise — archive instead).
     Invalidates the citizen scheme cache; a stale cached entry could offer a
-    deleted scheme to citizens."""
+    deleted scheme to citizens. The pre-delete record is preserved in the
+    audit trail because the row itself is gone afterwards."""
     service = SchemeAdminService(db)
     try:
+        before = scheme_state(await service.get(scheme_id))
         await service.delete(scheme_id)
     except SchemeAdminError as exc:
         raise _scheme_admin_error(exc) from exc
     await invalidate_schemes()
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="SCHEME_DELETED",
+        entity_type="SCHEME",
+        entity_id=scheme_id,
+        before=before,
+        context={"deleted": True},
+    )
     return {"deleted": True, "scheme_id": str(scheme_id)}
 
 
@@ -562,21 +1013,32 @@ class SchemeVerify(BaseModel):
 async def admin_verify_scheme(
     scheme_id: uuid.UUID,
     body: SchemeVerify,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Record that an admin verified the scheme's rules/metadata against
     official sources on `verified_on` (validated ISO date, not in the
     future). Sets BOTH last_verified_at and last_verified_at_ts; ordinary
     metadata edits never touch either field. Invalidates the citizen scheme
-    cache (last_verified_at is shown on scheme detail)."""
+    cache (last_verified_at is shown on scheme detail) and audits the claim."""
     service = SchemeAdminService(db)
     try:
+        before = scheme_state(await service.get(scheme_id))
         scheme = await service.verify(
             scheme_id, verified_on=_to_date("verified_on", body.verified_on)
         )
     except SchemeAdminError as exc:
         raise _scheme_admin_error(exc) from exc
     await invalidate_schemes()
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="SCHEME_VERIFIED",
+        entity_type="SCHEME",
+        entity_id=scheme_id,
+        before=before,
+        after=scheme_state(scheme),
+        context={"verified_on": body.verified_on},
+    )
     return await _scheme_out(db, scheme.scheme_id)
 
 
@@ -713,6 +1175,7 @@ async def admin_get_rule_group(
 async def admin_create_rule_group(
     scheme_id: uuid.UUID,
     body: RuleGroupCreate,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     service = RuleAdminService(db)
@@ -726,6 +1189,13 @@ async def admin_create_rule_group(
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
     await invalidate_schemes()
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="RULE_GROUP_CREATED",
+        entity_type="RULE_GROUP",
+        entity_id=group.group_id,
+        after=rule_group_state(group),
+    )
     return _group_out(group)
 
 
@@ -734,6 +1204,7 @@ async def admin_update_rule_group(
     scheme_id: uuid.UUID,
     group_id: uuid.UUID,
     body: RuleGroupUpdate,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Edit a group. Changing intra_group_operator is an explicit
@@ -741,6 +1212,7 @@ async def admin_update_rule_group(
     validated against the frozen AND|OR vocabulary."""
     service = RuleAdminService(db)
     try:
+        before = rule_group_state(await service.get_group(scheme_id, group_id))
         group = await service.update_group(
             scheme_id,
             group_id,
@@ -751,6 +1223,14 @@ async def admin_update_rule_group(
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
     await invalidate_schemes()
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="RULE_GROUP_UPDATED",
+        entity_type="RULE_GROUP",
+        entity_id=group_id,
+        before=before,
+        after=rule_group_state(group),
+    )
     return _group_out(group)
 
 
@@ -758,16 +1238,26 @@ async def admin_update_rule_group(
 async def admin_delete_rule_group(
     scheme_id: uuid.UUID,
     group_id: uuid.UUID,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Hard-delete a group + its rules ONLY when none of its rules carries
     source provenance (409 otherwise — the citation chain must survive)."""
     service = RuleAdminService(db)
     try:
+        before = rule_group_state(await service.get_group(scheme_id, group_id))
         await service.delete_group(scheme_id, group_id)
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
     await invalidate_schemes()
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="RULE_GROUP_DELETED",
+        entity_type="RULE_GROUP",
+        entity_id=group_id,
+        before=before,
+        context={"scheme_id": str(scheme_id)},
+    )
     return {"deleted": True, "group_id": str(group_id)}
 
 
@@ -775,12 +1265,19 @@ async def admin_delete_rule_group(
 async def admin_set_group_combining_operator(
     scheme_id: uuid.UUID,
     body: GroupCombiningOperatorUpdate,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Switch how the scheme's groups combine (AND | OR). This is a MATERIAL
     eligibility change (every group vs any group) and lives here — never in
     the generic scheme PATCH — so it is always deliberate and vocabulary-
     validated. Invalidates the citizen scheme cache immediately."""
+    existing = await db.get(SchemeMaster, scheme_id)
+    before = (
+        {"group_combining_operator": existing.group_combining_operator}
+        if existing is not None
+        else None
+    )
     service = RuleAdminService(db)
     try:
         scheme = await service.set_group_combining_operator(
@@ -789,6 +1286,14 @@ async def admin_set_group_combining_operator(
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
     await invalidate_schemes()
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="SCHEME_GROUP_OPERATOR_CHANGED",
+        entity_type="SCHEME",
+        entity_id=scheme_id,
+        before=before,
+        after={"group_combining_operator": scheme.group_combining_operator},
+    )
     return await _scheme_out(db, scheme.scheme_id)
 
 
@@ -809,6 +1314,7 @@ async def admin_list_rules(
 async def admin_create_rule(
     scheme_id: uuid.UUID,
     body: RuleCreate,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Create one mandatory eligibility rule inside the scheme. The rule
@@ -829,6 +1335,13 @@ async def admin_create_rule(
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
     await invalidate_schemes()
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="RULE_CREATED",
+        entity_type="RULE",
+        entity_id=rule.rule_id,
+        after=rule_state(rule),
+    )
     return _rule_out(rule)
 
 
@@ -851,6 +1364,7 @@ async def admin_update_rule(
     scheme_id: uuid.UUID,
     rule_id: uuid.UUID,
     body: RuleUpdate,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Edit a rule. Validation runs against the EFFECTIVE (new-or-existing)
@@ -858,6 +1372,7 @@ async def admin_update_rule(
     invalid rule behind. Provenance routes are never touched."""
     service = RuleAdminService(db)
     try:
+        before = rule_state(await service.get_rule(scheme_id, rule_id))
         rule = await service.update_rule(
             scheme_id,
             rule_id,
@@ -873,6 +1388,14 @@ async def admin_update_rule(
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
     await invalidate_schemes()
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="RULE_UPDATED",
+        entity_type="RULE",
+        entity_id=rule_id,
+        before=before,
+        after=rule_state(rule),
+    )
     return _rule_out(rule)
 
 
@@ -880,6 +1403,7 @@ async def admin_update_rule(
 async def admin_delete_rule(
     scheme_id: uuid.UUID,
     rule_id: uuid.UUID,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Hard-delete a rule ONLY when it has no source provenance (409
@@ -887,10 +1411,19 @@ async def admin_delete_rule(
     their evidence against the scheme."""
     service = RuleAdminService(db)
     try:
+        before = rule_state(await service.get_rule(scheme_id, rule_id))
         await service.delete_rule(scheme_id, rule_id)
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
     await invalidate_schemes()
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="RULE_DELETED",
+        entity_type="RULE",
+        entity_id=rule_id,
+        before=before,
+        context={"scheme_id": str(scheme_id)},
+    )
     return {"deleted": True, "rule_id": str(rule_id)}
 
 
@@ -970,6 +1503,7 @@ async def admin_get_document(
 async def admin_create_document(
     scheme_id: uuid.UUID,
     body: DocumentCreate,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Add a required-document requirement to the scheme. document_type is
@@ -987,6 +1521,13 @@ async def admin_create_document(
     except DocumentAdminError as exc:
         raise _document_admin_error(exc) from exc
     await invalidate_schemes()
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="DOCUMENT_CREATED",
+        entity_type="DOCUMENT",
+        entity_id=document.document_id,
+        after=document_state(document),
+    )
     return _document_out(document)
 
 
@@ -997,10 +1538,14 @@ async def admin_update_document(
     scheme_id: uuid.UUID,
     document_id: uuid.UUID,
     body: DocumentUpdate,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     service = DocumentAdminService(db)
     try:
+        before = document_state(
+            await service.get_document(scheme_id, document_id)
+        )
         document = await service.update_document(
             scheme_id,
             document_id,
@@ -1011,6 +1556,14 @@ async def admin_update_document(
     except DocumentAdminError as exc:
         raise _document_admin_error(exc) from exc
     await invalidate_schemes()
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="DOCUMENT_UPDATED",
+        entity_type="DOCUMENT",
+        entity_id=document_id,
+        before=before,
+        after=document_state(document),
+    )
     return _document_out(document)
 
 
@@ -1018,6 +1571,7 @@ async def admin_update_document(
 async def admin_delete_document(
     scheme_id: uuid.UUID,
     document_id: uuid.UUID,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Remove a required-document requirement (hard delete — the service
@@ -1026,10 +1580,21 @@ async def admin_delete_document(
     document the scheme no longer requires."""
     service = DocumentAdminService(db)
     try:
+        before = document_state(
+            await service.get_document(scheme_id, document_id)
+        )
         await service.delete_document(scheme_id, document_id)
     except DocumentAdminError as exc:
         raise _document_admin_error(exc) from exc
     await invalidate_schemes()
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="DOCUMENT_DELETED",
+        entity_type="DOCUMENT",
+        entity_id=document_id,
+        before=before,
+        context={"scheme_id": str(scheme_id)},
+    )
     return {"deleted": True, "document_id": str(document_id)}
 
 
@@ -1099,6 +1664,7 @@ async def admin_list_scheme_source_documents(
 async def admin_link_source_document(
     scheme_id: uuid.UUID,
     source_document_id: uuid.UUID,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Link an existing source snapshot document to the scheme (idempotent).
@@ -1107,9 +1673,24 @@ async def admin_link_source_document(
     part of the citizen scheme catalogue, so no cache invalidation here."""
     service = SchemeSourceLinkService(db)
     try:
+        before = source_document_state(
+            await db.get(SchemeSourceDocument, source_document_id)
+        )
         document = await service.link(scheme_id, source_document_id)
     except SchemeSourceLinkError as exc:
         raise _scheme_source_link_error(exc) from exc
+    after = source_document_state(document)
+    # Idempotent re-link of the same scheme is not a state change.
+    if before is None or before.get("scheme_id") != after.get("scheme_id"):
+        await AdminAuditService(db).record(
+            actor=admin,
+            action="SNAPSHOT_LINKED",
+            entity_type="SCHEME_SOURCE_DOCUMENT",
+            entity_id=source_document_id,
+            before=before,
+            after=after,
+            context={"scheme_id": str(scheme_id)},
+        )
     return SourceDocumentOut.from_model(document)
 
 
@@ -1120,6 +1701,7 @@ async def admin_link_source_document(
 async def admin_unlink_source_document(
     scheme_id: uuid.UUID,
     source_document_id: uuid.UUID,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Detach a source snapshot document from the scheme. The snapshot and
@@ -1128,9 +1710,21 @@ async def admin_unlink_source_document(
     scheme (another scheme's evidence cannot be detached through here)."""
     service = SchemeSourceLinkService(db)
     try:
+        before = source_document_state(
+            await db.get(SchemeSourceDocument, source_document_id)
+        )
         document = await service.unlink(scheme_id, source_document_id)
     except SchemeSourceLinkError as exc:
         raise _scheme_source_link_error(exc) from exc
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="SNAPSHOT_UNLINKED",
+        entity_type="SCHEME_SOURCE_DOCUMENT",
+        entity_id=source_document_id,
+        before=before,
+        after=source_document_state(document),
+        context={"scheme_id": str(scheme_id)},
+    )
     return SourceDocumentOut.from_model(document)
 
 
@@ -1169,28 +1763,82 @@ class SubmissionDetailOut(BaseModel):
     answers: list[AnswerOut] = []
 
 
-@router.get("/submissions", response_model=list[SubmissionOut])
+@router.get("/submissions", response_model=Paged)
 async def admin_list_submissions(
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
     status: str | None = None,
+    search: str | None = None,
+    sort_by: str | None = None,
+    sort_order: str | None = None,
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Read-only submission monitor. No editing — answers belong to citizens."""
-    query = (
-        select(FormSubmission, CitizenMaster.full_name, FormDefinition.form_code)
+    """Read-only submission monitoring list, paginated server-side.
+
+    Supported: validated status filter, name search (citizen full_name —
+    the model has no other consistently-searchable safe field), whitelisted
+    sort (updated_at | started_at | completed_at | status). Answers are
+    never edited from here.
+    """
+    SUBMISSION_STATUSES = ("COMPLETED", "IN_PROGRESS", "DRAFT", "ABANDONED")
+
+    page, size = _resolve_paging(page, page_size)
+
+    filters = []
+    if status is not None and status != "":
+        s = status.upper()
+        if s not in SUBMISSION_STATUSES:
+            raise HTTPException(
+                status_code=400,
+                detail="status filter must be one of: " + ", ".join(SUBMISSION_STATUSES),
+            )
+        filters.append(FormSubmission.status == s)
+    if search is not None:
+        pattern = ilike_pattern(str(search))
+        if pattern:
+            filters.append(CitizenMaster.full_name.ilike(pattern, escape="\\"))
+
+    base = (
+        select(FormSubmission, CitizenMaster, FormDefinition.form_code)
         .join(CitizenMaster, CitizenMaster.citizen_id == FormSubmission.citizen_id)
         .join(FormDefinition, FormDefinition.form_id == FormSubmission.form_id)
-        .order_by(FormSubmission.updated_at.desc())
-        .limit(200)
+        .where(*filters)
     )
-    if status:
-        query = query.where(FormSubmission.status == status.upper())
+    total = (
+        await db.execute(
+            select(func.count())
+            .select_from(FormSubmission)
+            .join(CitizenMaster, CitizenMaster.citizen_id == FormSubmission.citizen_id)
+            .join(FormDefinition, FormDefinition.form_id == FormSubmission.form_id)
+            .where(*filters)
+        )
+    ).scalar_one()
 
-    result = await db.execute(query)
-    return [
+    order = _resolve_order(
+        sort_by,
+        sort_order,
+        {
+            "updated_at": FormSubmission.updated_at,
+            "started_at": FormSubmission.started_at,
+            "completed_at": FormSubmission.completed_at,
+            "status": FormSubmission.status,
+        },
+        "updated_at",
+        "desc",
+    )
+    rows = (
+        await db.execute(
+            base.order_by(order, FormSubmission.submission_id)
+            .offset((page - 1) * size)
+            .limit(size)
+        )
+    ).all()
+
+    items = [
         SubmissionOut(
             submission_id=sub.submission_id,
             citizen_id=sub.citizen_id,
-            citizen_name=citizen_name,
+            citizen_name=citizen.full_name,
             form_code=form_code,
             form_version=sub.form_version,
             status=sub.status,
@@ -1199,8 +1847,15 @@ async def admin_list_submissions(
             completed_at=sub.completed_at,
             updated_at=sub.updated_at,
         )
-        for sub, citizen_name, form_code in result.all()
+        for sub, citizen, form_code in rows
     ]
+    return Paged(
+        items=items,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
 
 
 @router.get("/submissions/{submission_id}", response_model=SubmissionDetailOut)
@@ -1282,6 +1937,7 @@ class VerificationUpdate(BaseModel):
 async def admin_update_verification(
     citizen_id: uuid.UUID,
     body: VerificationUpdate,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Set a citizen's verification status (PENDING or VERIFIED)."""
@@ -1293,8 +1949,17 @@ async def admin_update_verification(
     if citizen is None:
         raise HTTPException(status_code=404, detail="Citizen not found")
 
+    before = citizen_verification_state(citizen)
     citizen.verification_status = status
     await db.flush()
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="CITIZEN_VERIFICATION_UPDATED",
+        entity_type="CITIZEN",
+        entity_id=citizen_id,
+        before=before,
+        after=citizen_verification_state(citizen),
+    )
     return {
         "citizen_id": citizen_id,
         "verification_status": status,
@@ -1330,9 +1995,20 @@ class SourceOut(BaseModel):
     authority_name: str | None = None
     status: str
     created_at: Any
+    updated_at: Any | None = None
+    # document_count is the snapshot count (each SchemeSourceDocument row is
+    # one retrieved snapshot). resource_count is the registry size.
     document_count: int = 0
+    resource_count: int = 0
     last_run_status: str | None = None
     last_run_at: Any | None = None
+    last_success_at: Any | None = None
+    last_failed_at: Any | None = None
+
+
+class SourceDetailOut(SourceOut):
+    run_count: int = 0
+    last_run_id: uuid.UUID | None = None
 
 
 def _require_source_type(value: str) -> str:
@@ -1344,41 +2020,294 @@ def _require_source_type(value: str) -> str:
     return value
 
 
-@router.get("/sources", response_model=list[SourceOut])
-async def admin_list_sources(db: AsyncSession = Depends(get_db)) -> Any:
-    """Source registry with document counts and the latest run outcome."""
-    result = await db.execute(
-        select(SchemeSource).order_by(SchemeSource.created_at.desc())
-    )
-    sources = result.scalars().all()
-
-    doc_counts = await db.execute(
-        select(
-            SchemeSourceDocument.source_id,
-            func.count(SchemeSourceDocument.source_document_id),
+def _require_source_name(value: str | None) -> str:
+    if value is None or not value.strip():
+        raise HTTPException(status_code=400, detail="source_name is required")
+    name = value.strip()
+    if len(name) > 255:
+        raise HTTPException(
+            status_code=400, detail="source_name must be at most 255 characters"
         )
-        .group_by(SchemeSourceDocument.source_id)
-    )
-    doc_count_map = dict(doc_counts.all())
+    return name
 
-    last_runs = await db.execute(
-        select(
-            SchemeIngestionRun.source_id,
-            func.max(SchemeIngestionRun.started_at),
-        ).group_by(SchemeIngestionRun.source_id)
-    )
-    last_run_times = dict(last_runs.all())
 
-    last_status_rows = await db.execute(select(SchemeIngestionRun))
-    last_status_map: dict[uuid.UUID, SchemeIngestionRun] = {}
-    for run in last_status_rows.scalars():
-        previous = last_status_map.get(run.source_id)
-        if previous is None or (run.started_at or run.created_at) >= (
-            previous.started_at or previous.created_at
+def _require_http_url(field: str, value: str | None) -> str:
+    """Absolute http(s) URL validation shared by source create AND update.
+
+    Extracted so the two paths cannot diverge again (the audit found PATCH
+    accepting values that POST rejected).
+    """
+    if value is None:
+        raise HTTPException(status_code=400, detail=f"{field} is required")
+    value = value.strip()
+    if not value.lower().startswith(("http://", "https://")):
+        raise HTTPException(
+            status_code=400, detail=f"{field} must be an absolute http(s) URL"
+        )
+    if len(value) > 500:
+        raise HTTPException(
+            status_code=400, detail=f"{field} must be at most 500 characters"
+        )
+    return value
+
+
+async def _source_name_conflict(
+    db: AsyncSession,
+    name: str,
+    exclude_id: uuid.UUID | None = None,
+) -> bool:
+    query = select(SchemeSource.source_id).where(SchemeSource.source_name == name)
+    if exclude_id is not None:
+        query = query.where(SchemeSource.source_id != exclude_id)
+    return (await db.execute(query)).scalar_one_or_none() is not None
+
+
+@router.get("/sources/{source_id}", response_model=SourceDetailOut)
+async def admin_source_detail(
+    source_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """One source with the registry/run counts the detail page needs.
+
+    Small, fixed number of aggregate queries (4) instead of loading child
+    collections; the detail page pages resources, runs and snapshots
+    separately through their own endpoints.
+    """
+    source = await db.get(SchemeSource, source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="Source not found")
+
+    resource_count = (
+        await db.execute(
+            select(func.count())
+            .select_from(SchemeSourceResource)
+            .where(SchemeSourceResource.source_id == source_id)
+        )
+    ).scalar_one()
+    document_count = (
+        await db.execute(
+            select(func.count())
+            .select_from(SchemeSourceDocument)
+            .where(SchemeSourceDocument.source_id == source_id)
+        )
+    ).scalar_one()
+    run_count = (
+        await db.execute(
+            select(func.count())
+            .select_from(SchemeIngestionRun)
+            .where(SchemeIngestionRun.source_id == source_id)
+        )
+    ).scalar_one()
+
+    last_run = (
+        await db.execute(
+            select(
+                SchemeIngestionRun.ingestion_run_id,
+                SchemeIngestionRun.status,
+                func.coalesce(
+                    SchemeIngestionRun.started_at, SchemeIngestionRun.created_at
+                ),
+            )
+            .where(SchemeIngestionRun.source_id == source_id)
+            .order_by(
+                func.coalesce(
+                    SchemeIngestionRun.started_at, SchemeIngestionRun.created_at
+                ).desc()
+            )
+            .limit(1)
+        )
+    ).first()
+
+    outcomes = {
+        status: at
+        for status, at in (
+            await db.execute(
+                select(
+                    SchemeIngestionRun.status,
+                    func.max(
+                        func.coalesce(
+                            SchemeIngestionRun.started_at,
+                            SchemeIngestionRun.created_at,
+                        )
+                    ),
+                )
+                .where(
+                    SchemeIngestionRun.source_id == source_id,
+                    SchemeIngestionRun.status.in_(("COMPLETED", "FAILED")),
+                )
+                .group_by(SchemeIngestionRun.status)
+            )
+        ).all()
+    }
+
+    return SourceDetailOut(
+        source_id=source.source_id,
+        source_name=source.source_name,
+        source_type=source.source_type,
+        base_url=source.base_url,
+        authority_name=source.authority_name,
+        status=source.status,
+        created_at=source.created_at,
+        updated_at=source.updated_at,
+        document_count=document_count,
+        resource_count=resource_count,
+        run_count=run_count,
+        last_run_id=last_run[0] if last_run else None,
+        last_run_status=last_run[1] if last_run else None,
+        last_run_at=last_run[2] if last_run else None,
+        last_success_at=outcomes.get("COMPLETED"),
+        last_failed_at=outcomes.get("FAILED"),
+    )
+
+
+@router.get("/sources", response_model=Paged)
+async def admin_list_sources(
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    search: str | None = None,
+    status: str | None = None,
+    sort_by: str | None = None,
+    sort_order: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """One page of the source registry with document counts and the latest
+    run outcome. Server-side search (name + base_url), validated status
+    filter, whitelisted sort. Document counts and last-run lookups are one
+    grouped query each, restricted to the page's source ids (no N+1, no
+    full-table loads)."""
+    SOURCE_STATUSES = ("ACTIVE", "INACTIVE", "RETIRED")
+
+    page, size = _resolve_paging(page, page_size)
+
+    filters = []
+    if search is not None:
+        pattern = ilike_pattern(str(search))
+        if pattern:
+            filters.append(
+                or_(
+                    SchemeSource.source_name.ilike(pattern, escape="\\"),
+                    SchemeSource.base_url.ilike(pattern, escape="\\"),
+                )
+            )
+    if status is not None and status != "":
+        s = status.upper()
+        if s not in SOURCE_STATUSES:
+            raise HTTPException(
+                status_code=400,
+                detail="status filter must be one of: " + ", ".join(SOURCE_STATUSES),
+            )
+        filters.append(SchemeSource.status == s)
+
+    total = (
+        await db.execute(select(func.count()).select_from(SchemeSource).where(*filters))
+    ).scalar_one()
+
+    order = _resolve_order(
+        sort_by,
+        sort_order,
+        {
+            "name": SchemeSource.source_name,
+            "created_at": SchemeSource.created_at,
+            "updated_at": SchemeSource.updated_at,
+            "status": SchemeSource.status,
+        },
+        "created_at",
+        "desc",
+    )
+    sources = (
+        await db.execute(
+            select(SchemeSource)
+            .where(*filters)
+            .order_by(order, SchemeSource.source_name)
+            .offset((page - 1) * size)
+            .limit(size)
+        )
+    ).scalars().all()
+
+    ids = [source.source_id for source in sources]
+    doc_count_map: dict[uuid.UUID, int] = {}
+    resource_count_map: dict[uuid.UUID, int] = {}
+    last_run_times: dict[uuid.UUID, Any] = {}
+    last_status_map: dict[uuid.UUID, str] = {}
+    last_success_map: dict[uuid.UUID, Any] = {}
+    last_failed_map: dict[uuid.UUID, Any] = {}
+    if ids:
+        doc_counts = await db.execute(
+            select(
+                SchemeSourceDocument.source_id,
+                func.count(SchemeSourceDocument.source_document_id),
+            )
+            .where(SchemeSourceDocument.source_id.in_(ids))
+            .group_by(SchemeSourceDocument.source_id)
+        )
+        doc_count_map = dict(doc_counts.all())
+
+        resource_counts = await db.execute(
+            select(
+                SchemeSourceResource.source_id,
+                func.count(SchemeSourceResource.resource_id),
+            )
+            .where(SchemeSourceResource.source_id.in_(ids))
+            .group_by(SchemeSourceResource.source_id)
+        )
+        resource_count_map = dict(resource_counts.all())
+
+        # Latest run per source (one window query, no full-table scan).
+        run_ranked = (
+            select(
+                SchemeIngestionRun.source_id,
+                SchemeIngestionRun.started_at,
+                SchemeIngestionRun.created_at,
+                SchemeIngestionRun.status,
+                func.row_number()
+                .over(
+                    partition_by=SchemeIngestionRun.source_id,
+                    order_by=func.coalesce(
+                        SchemeIngestionRun.started_at,
+                        SchemeIngestionRun.created_at,
+                    ).desc(),
+                )
+                .label("rn"),
+            )
+            .where(SchemeIngestionRun.source_id.in_(ids))
+            .subquery()
+        )
+        for row in await db.execute(
+            select(
+                run_ranked.c.source_id,
+                run_ranked.c.started_at,
+                run_ranked.c.created_at,
+                run_ranked.c.status,
+            ).where(run_ranked.c.rn == 1)
         ):
-            last_status_map[run.source_id] = run
+            source_id, started_at, created_at, run_status = row
+            last_run_times[source_id] = started_at or created_at
+            last_status_map[source_id] = run_status
 
-    return [
+        # Last successful / last failed attempt per source, one grouped query.
+        outcome_rows = await db.execute(
+            select(
+                SchemeIngestionRun.source_id,
+                SchemeIngestionRun.status,
+                func.max(
+                    func.coalesce(
+                        SchemeIngestionRun.started_at, SchemeIngestionRun.created_at
+                    )
+                ),
+            )
+            .where(
+                SchemeIngestionRun.source_id.in_(ids),
+                SchemeIngestionRun.status.in_(("COMPLETED", "FAILED")),
+            )
+            .group_by(SchemeIngestionRun.source_id, SchemeIngestionRun.status)
+        )
+        for source_id, run_status, at in outcome_rows:
+            if run_status == "COMPLETED":
+                last_success_map[source_id] = at
+            else:
+                last_failed_map[source_id] = at
+
+    items = [
         SourceOut(
             source_id=source.source_id,
             source_name=source.source_name,
@@ -1387,39 +2316,73 @@ async def admin_list_sources(db: AsyncSession = Depends(get_db)) -> Any:
             authority_name=source.authority_name,
             status=source.status,
             created_at=source.created_at,
+            updated_at=source.updated_at,
             document_count=doc_count_map.get(source.source_id, 0),
-            last_run_status=(
-                last_status_map[source.source_id].status
-                if source.source_id in last_status_map
-                else None
-            ),
+            resource_count=resource_count_map.get(source.source_id, 0),
+            last_run_status=last_status_map.get(source.source_id),
             last_run_at=last_run_times.get(source.source_id),
+            last_success_at=last_success_map.get(source.source_id),
+            last_failed_at=last_failed_map.get(source.source_id),
         )
         for source in sources
     ]
+    return Paged(
+        items=items,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
 
 
 @router.post("/sources", response_model=SourceOut)
 async def admin_create_source(
     body: SourceCreate,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Register a new scheme source."""
+    """Register a new scheme source.
+
+    Name and URL validation are shared with PATCH (one validator, two paths),
+    and an expected duplicate name becomes a clean 409 rather than an
+    unhandled database integrity error.
+    """
+    name = _require_source_name(body.source_name)
+    base_url = _require_http_url("base_url", body.base_url)
     _require_source_type(body.source_type)
-    if not body.base_url.startswith(("http://", "https://")):
-        raise HTTPException(status_code=400, detail="base_url must be an absolute http(s) URL")
     if body.status not in ("ACTIVE", "INACTIVE", "RETIRED"):
         raise HTTPException(status_code=400, detail="status must be ACTIVE, INACTIVE, or RETIRED")
+    if await _source_name_conflict(db, name):
+        raise HTTPException(
+            status_code=409,
+            detail=f"A source named '{name}' already exists",
+        )
 
     source = SchemeSource(
-        source_name=body.source_name,
+        source_name=name,
         source_type=body.source_type,
-        base_url=body.base_url,
+        base_url=base_url,
         authority_name=body.authority_name,
         status=body.status,
     )
     db.add(source)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError:
+        # Race-safe fallback: the unique constraint is the final authority.
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="A source with this name already exists",
+        ) from None
+
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="SOURCE_CREATED",
+        entity_type="SOURCE",
+        entity_id=source.source_id,
+        after=source_state(source),
+    )
     return SourceOut(
         source_id=source.source_id,
         source_name=source.source_name,
@@ -1428,7 +2391,9 @@ async def admin_create_source(
         authority_name=source.authority_name,
         status=source.status,
         created_at=source.created_at,
+        updated_at=source.updated_at,
         document_count=0,
+        resource_count=0,
     )
 
 
@@ -1436,24 +2401,71 @@ async def admin_create_source(
 async def admin_update_source(
     source_id: uuid.UUID,
     body: SourceUpdate,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Update a registered source (name, URL, type, authority, status)."""
+    """Update a registered source (name, URL, type, authority, status).
+
+    The URL goes through the same absolute-http(s) validator as creation, so
+    an edit can no longer store a base_url that a fetch cannot use. Existing
+    snapshots keep their own document_url and are deliberately untouched.
+    """
     source = await db.get(SchemeSource, source_id)
     if source is None:
         raise HTTPException(status_code=404, detail="Source not found")
+    before = source_state(source)
+    status_changed = body.status is not None and body.status != source.status
 
     if body.source_type is not None:
         source.source_type = _require_source_type(body.source_type)
     if body.status is not None and body.status not in ("ACTIVE", "INACTIVE", "RETIRED"):
         raise HTTPException(status_code=400, detail="status must be ACTIVE, INACTIVE, or RETIRED")
 
-    for field in ("source_name", "base_url", "authority_name", "status"):
-        value = getattr(body, field)
-        if value is not None:
-            setattr(source, field, value)
+    if body.source_name is not None:
+        name = _require_source_name(body.source_name)
+        if name != source.source_name and await _source_name_conflict(
+            db, name, exclude_id=source_id
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail=f"A source named '{name}' already exists",
+            )
+        source.source_name = name
+    if body.base_url is not None:
+        source.base_url = _require_http_url("base_url", body.base_url)
+    if body.authority_name is not None:
+        source.authority_name = body.authority_name
+    if body.status is not None:
+        source.status = body.status
 
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="A source with this name already exists",
+        ) from None
+    # updated_at is server-generated (onupdate); reload it inside the async
+    # session so response serialization never triggers a lazy load.
+    await db.refresh(source)
+
+    # Status transitions get their own audit action; every other edit stays
+    # SOURCE_UPDATED with a full before/after snapshot either way.
+    if status_changed and source.status == "ACTIVE":
+        audit_action = "SOURCE_ACTIVATED"
+    elif status_changed:
+        audit_action = "SOURCE_DEACTIVATED"
+    else:
+        audit_action = "SOURCE_UPDATED"
+    await AdminAuditService(db).record(
+        actor=admin,
+        action=audit_action,
+        entity_type="SOURCE",
+        entity_id=source_id,
+        before=before,
+        after=source_state(source),
+    )
     return SourceOut(
         source_id=source.source_id,
         source_name=source.source_name,
@@ -1462,6 +2474,7 @@ async def admin_update_source(
         authority_name=source.authority_name,
         status=source.status,
         created_at=source.created_at,
+        updated_at=source.updated_at,
     )
 
 
@@ -1479,6 +2492,13 @@ class ResourceCreate(BaseModel):
     status: str = "ACTIVE"
     is_application_portal: bool = False
     notes: str | None = None
+
+
+class ResourceCreateGlobal(ResourceCreate):
+    """Resource creation from the global Resources page (source chosen in
+    the form) rather than from a source-scoped screen."""
+
+    source_id: uuid.UUID
 
 
 class ResourceUpdate(BaseModel):
@@ -1505,12 +2525,18 @@ class ResourceOut(BaseModel):
     last_checked_at: Any | None = None
     notes: str | None = None
     created_at: Any
+    updated_at: Any | None = None
+    # Joined for list/detail convenience; never exposes credentials.
+    source_name: str | None = None
 
     @classmethod
-    def from_model(cls, r: SchemeSourceResource) -> "ResourceOut":
+    def from_model(
+        cls, r: SchemeSourceResource, source_name: str | None = None
+    ) -> "ResourceOut":
         return cls(
             resource_id=r.resource_id,
             source_id=r.source_id,
+            source_name=source_name,
             resource_name=r.resource_name,
             resource_url=r.resource_url,
             resource_type=r.resource_type,
@@ -1522,24 +2548,27 @@ class ResourceOut(BaseModel):
             last_checked_at=r.last_checked_at,
             notes=r.notes,
             created_at=r.created_at,
+            updated_at=r.updated_at,
         )
+
+
+class ResourceDetailOut(ResourceOut):
+    snapshot_count: int = 0
+    run_count: int = 0
+    last_snapshot_at: Any | None = None
 
 
 def _resource_error(exc: ResourceError) -> HTTPException:
     return HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
-@router.post(
-    "/sources/{source_id}/resources",
-    response_model=ResourceOut,
-    status_code=201,
-)
-async def admin_create_resource(
+async def _create_resource(
+    db: AsyncSession,
+    admin: UserAccount,
     source_id: uuid.UUID,
     body: ResourceCreate,
-    db: AsyncSession = Depends(get_db),
-) -> Any:
-    """Register a logical resource (catalogue page, PDF, portal, ...) under a source."""
+) -> ResourceOut:
+    """Shared implementation for source-scoped and global resource creation."""
     service = ResourceService(db)
     try:
         resource = await service.create(
@@ -1554,49 +2583,183 @@ async def admin_create_resource(
         )
     except ResourceError as exc:
         raise _resource_error(exc) from exc
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="RESOURCE_CREATED",
+        entity_type="SOURCE_RESOURCE",
+        entity_id=resource.resource_id,
+        after=resource_state(resource),
+    )
     return ResourceOut.from_model(resource)
 
 
-@router.get("/resources", response_model=list[ResourceOut])
-async def admin_list_resources(
-    source_id: uuid.UUID | None = None,
+@router.post(
+    "/sources/{source_id}/resources",
+    response_model=ResourceOut,
+    status_code=201,
+)
+async def admin_create_resource(
+    source_id: uuid.UUID,
+    body: ResourceCreate,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """List resources, optionally filtered to one source."""
-    service = ResourceService(db)
-    try:
-        resources = await service.list(source_id)
-    except ResourceError as exc:
-        raise _resource_error(exc) from exc
-    return [ResourceOut.from_model(r) for r in resources]
+    """Register a logical resource (catalogue page, PDF, portal, ...) under a source."""
+    return await _create_resource(db, admin, source_id, body)
 
 
-@router.get("/resources/{resource_id}", response_model=ResourceOut)
+@router.post("/resources", response_model=ResourceOut, status_code=201)
+async def admin_create_resource_global(
+    body: ResourceCreateGlobal,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Register a resource from the global Resources page (explicit source_id)."""
+    return await _create_resource(db, admin, body.source_id, body)
+
+
+@router.get("/resources", response_model=Paged)
+async def admin_list_resources(
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    search: str | None = None,
+    source_id: uuid.UUID | None = None,
+    status: str | None = None,
+    sort_by: str | None = None,
+    sort_order: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """One page of the resource registry with its parent source name.
+
+    Server-side page/search/filter/sort; the source name comes from a join
+    (no per-row lookup), and nothing content-bearing is selected.
+    """
+    page, size = _resolve_paging(page, page_size)
+
+    filters = []
+    if source_id is not None:
+        # A filter naming a source that does not exist is an invalid
+        # relationship, not an empty page (matches the pre-Chunk-3 contract).
+        if await db.get(SchemeSource, source_id) is None:
+            raise HTTPException(status_code=404, detail="Source not found")
+        filters.append(SchemeSourceResource.source_id == source_id)
+    if status is not None and status != "":
+        s = status.upper()
+        if s not in RESOURCE_STATUSES:
+            raise HTTPException(
+                status_code=400,
+                detail="status filter must be one of: " + ", ".join(RESOURCE_STATUSES),
+            )
+        filters.append(SchemeSourceResource.status == s)
+    if search is not None:
+        pattern = ilike_pattern(str(search))
+        if pattern:
+            filters.append(
+                or_(
+                    SchemeSourceResource.resource_name.ilike(pattern, escape="\\"),
+                    SchemeSourceResource.resource_url.ilike(pattern, escape="\\"),
+                )
+            )
+
+    total = (
+        await db.execute(
+            select(func.count()).select_from(SchemeSourceResource).where(*filters)
+        )
+    ).scalar_one()
+
+    order = _resolve_order(
+        sort_by,
+        sort_order,
+        {
+            "name": SchemeSourceResource.resource_name,
+            "created_at": SchemeSourceResource.created_at,
+            "status": SchemeSourceResource.status,
+        },
+        "created_at",
+        "desc",
+    )
+    rows = (
+        await db.execute(
+            select(SchemeSourceResource, SchemeSource.source_name)
+            .join(SchemeSource, SchemeSource.source_id == SchemeSourceResource.source_id)
+            .where(*filters)
+            .order_by(order, SchemeSourceResource.resource_name)
+            .offset((page - 1) * size)
+            .limit(size)
+        )
+    ).all()
+
+    items = [
+        ResourceOut.from_model(resource, source_name)
+        for resource, source_name in rows
+    ]
+    return Paged(
+        items=items,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get("/resources/{resource_id}", response_model=ResourceDetailOut)
 async def admin_get_resource(
     resource_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    service = ResourceService(db)
-    try:
-        resource = await service.get(resource_id)
-    except ResourceError as exc:
-        raise _resource_error(exc) from exc
-    return ResourceOut.from_model(resource)
+    """Resource metadata + snapshot/run counts for the detail page."""
+    row = (
+        await db.execute(
+            select(SchemeSourceResource, SchemeSource.source_name)
+            .join(SchemeSource, SchemeSource.source_id == SchemeSourceResource.source_id)
+            .where(SchemeSourceResource.resource_id == resource_id)
+        )
+    ).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    resource, source_name = row
+
+    snapshot_count, last_snapshot_at = (
+        await db.execute(
+            select(
+                func.count(SchemeSourceDocument.source_document_id),
+                func.max(SchemeSourceDocument.retrieved_at),
+            ).where(SchemeSourceDocument.resource_id == resource_id)
+        )
+    ).one()
+    run_count = (
+        await db.execute(
+            select(func.count(func.distinct(SchemeIngestionItem.ingestion_run_id))).where(
+                SchemeIngestionItem.resource_id == resource_id
+            )
+        )
+    ).scalar_one()
+
+    base = ResourceOut.from_model(resource, source_name)
+    return ResourceDetailOut(
+        **base.model_dump(),
+        snapshot_count=snapshot_count or 0,
+        run_count=run_count or 0,
+        last_snapshot_at=last_snapshot_at,
+    )
 
 
 @router.patch("/resources/{resource_id}", response_model=ResourceOut)
 async def admin_update_resource(
     resource_id: uuid.UUID,
     body: ResourceUpdate,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Update resource metadata (name, URL, type, language, status, notes).
 
-    Setting status=RETIRED/INACTIVE is the supported way to deactivate a
-    resource; physical deletion is deliberately not exposed.
+    Setting status=INACTIVE is the supported way to pause a resource;
+    retiring has its own audited action. Physical deletion is deliberately
+    not exposed because snapshots/items reference the resource.
     """
     service = ResourceService(db)
     try:
+        before = resource_state(await service.get(resource_id))
         resource = await service.update(
             resource_id,
             resource_name=body.resource_name,
@@ -1609,7 +2772,62 @@ async def admin_update_resource(
         )
     except ResourceError as exc:
         raise _resource_error(exc) from exc
-    return ResourceOut.from_model(resource)
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="RESOURCE_UPDATED",
+        entity_type="SOURCE_RESOURCE",
+        entity_id=resource_id,
+        before=before,
+        after=resource_state(resource),
+    )
+    source_name = (
+        await db.execute(
+            select(SchemeSource.source_name).where(
+                SchemeSource.source_id == resource.source_id
+            )
+        )
+    ).scalar_one_or_none()
+    return ResourceOut.from_model(resource, source_name)
+
+
+@router.post("/resources/{resource_id}/retire", response_model=ResourceOut)
+async def admin_retire_resource(
+    resource_id: uuid.UUID,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Retire a resource (status=RETIRED). Idempotent: retiring an already
+    retired resource changes nothing and writes no duplicate audit row.
+
+    History is preserved: existing snapshots keep their resource link and
+    items keep pointing at the resource.
+    """
+    service = ResourceService(db)
+    try:
+        resource = await service.get(resource_id)
+        before = resource_state(resource)
+        if resource.status == "RETIRED":
+            return ResourceOut.from_model(resource)
+        resource = await service.update(resource_id, status="RETIRED")
+    except ResourceError as exc:
+        raise _resource_error(exc) from exc
+
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="RESOURCE_RETIRED",
+        entity_type="SOURCE_RESOURCE",
+        entity_id=resource_id,
+        before=before,
+        after=resource_state(resource),
+    )
+    source_name = (
+        await db.execute(
+            select(SchemeSource.source_name).where(
+                SchemeSource.source_id == resource.source_id
+            )
+        )
+    ).scalar_one_or_none()
+    return ResourceOut.from_model(resource, source_name)
 
 
 # ------------------------------------------------------------------
@@ -1620,32 +2838,69 @@ async def admin_update_resource(
 @router.post("/sources/{source_id}/fetch")
 async def admin_fetch_source(
     source_id: uuid.UUID,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Trigger one manual ingestion run: fetch, snapshot raw content + hash.
+    """Trigger one manual ingestion run.
 
+    One ingestion ITEM per ACTIVE resource (or the source base_url when the
+    registry has no active resources yet). Each item stores status, HTTP
+    evidence and the snapshot it produced; run counters aggregate them.
     Never modifies scheme or rule data — the run stops at the raw snapshot
-    layer by design.
+    layer by design. The attempt (including a failed fetch) is audited with
+    its outcome and run summary.
     """
     source = await db.get(SchemeSource, source_id)
     if source is None:
         raise HTTPException(status_code=404, detail="Source not found")
     if source.status != "ACTIVE":
         raise HTTPException(status_code=400, detail="Source is not ACTIVE")
-    if not source.base_url:
-        raise HTTPException(status_code=400, detail="Source has no base_url to fetch")
 
+    has_active_resource = (
+        await db.execute(
+            select(SchemeSourceResource.resource_id)
+            .where(
+                SchemeSourceResource.source_id == source_id,
+                SchemeSourceResource.status == "ACTIVE",
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none() is not None
+    if not has_active_resource and not source.base_url:
+        raise HTTPException(
+            status_code=400,
+            detail="Source has no base_url and no ACTIVE resources to fetch",
+        )
+
+    before = source_state(source)
     try:
         run = await run_manual_fetch(db, source)
     except IngestionError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="SOURCE_FETCHED",
+        entity_type="SOURCE",
+        entity_id=source_id,
+        before=before,
+        after={
+            "ingestion_run_id": str(run.ingestion_run_id),
+            "status": run.status,
+            "records_created": run.records_created,
+            "error_summary": run.error_summary,
+        },
+        outcome=OUTCOME_SUCCESS if run.status == "COMPLETED" else OUTCOME_FAILED,
+    )
 
     return {
         "ingestion_run_id": run.ingestion_run_id,
         "source_id": source.source_id,
         "status": run.status,
         "error_summary": run.error_summary,
+        "records_discovered": run.records_discovered,
         "records_created": run.records_created,
+        "records_failed": run.records_failed,
         "completed_at": run.completed_at,
     }
 
@@ -1662,9 +2917,19 @@ class RunOut(BaseModel):
     status: str
     started_at: Any
     completed_at: Any | None = None
+    duration_seconds: float | None = None
     records_discovered: int = 0
     records_created: int = 0
+    records_updated: int = 0
     records_failed: int = 0
+    # Item-derived counters (single grouped query per page).
+    item_count: int = 0
+    succeeded_count: int = 0
+    failed_count: int = 0
+    skipped_count: int = 0
+    pending_count: int = 0
+    running_count: int = 0
+    snapshot_count: int = 0
     error_summary: str | None = None
 
 
@@ -1674,7 +2939,9 @@ class ContentOut(BaseModel):
     language: str | None = None
     processing_status: str
     retrieved_at: Any | None = None
-    raw_content: str | None = None
+    # Character count only: raw content is fetched from /snapshots/{id}/content
+    # so a run/snapshot listing never ships megabytes of document text.
+    char_length: int = 0
 
 
 class RunDetailOut(RunOut):
@@ -1682,61 +2949,205 @@ class RunDetailOut(RunOut):
     contents: list[ContentOut] = []
 
 
-@router.get("/ingestion-runs", response_model=list[RunOut])
+def _duration_seconds(started_at: Any, completed_at: Any) -> float | None:
+    if started_at is None or completed_at is None:
+        return None
+    return max(0.0, (completed_at - started_at).total_seconds())
+
+
+async def _run_counters(
+    db: AsyncSession, run_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, dict[str, int]]:
+    """Per-run item counts, grouped in one query (no N+1).
+
+    ``snapshot_count`` counts items that produced a snapshot; it is the
+    accurate, item-backed number. Run-level records_created remains the value
+    the ingestion service wrote at execution time.
+    """
+    counters: dict[uuid.UUID, dict[str, int]] = {
+        run_id: {
+            "item_count": 0,
+            "succeeded_count": 0,
+            "failed_count": 0,
+            "skipped_count": 0,
+            "pending_count": 0,
+            "running_count": 0,
+            "snapshot_count": 0,
+        }
+        for run_id in run_ids
+    }
+    if not run_ids:
+        return counters
+    rows = await db.execute(
+        select(
+            SchemeIngestionItem.ingestion_run_id,
+            SchemeIngestionItem.status,
+            func.count(),
+            func.count(SchemeIngestionItem.source_document_id),
+        )
+        .where(SchemeIngestionItem.ingestion_run_id.in_(run_ids))
+        .group_by(
+            SchemeIngestionItem.ingestion_run_id, SchemeIngestionItem.status
+        )
+    )
+    for run_id, item_status, count, snapshot_count in rows:
+        target = counters.get(run_id)
+        if target is None:
+            continue
+        target["item_count"] += count
+        target["snapshot_count"] += snapshot_count
+        key = {
+            "SUCCEEDED": "succeeded_count",
+            "FAILED": "failed_count",
+            "SKIPPED": "skipped_count",
+            "PENDING": "pending_count",
+            "RUNNING": "running_count",
+        }.get(item_status)
+        if key:
+            target[key] += count
+    return counters
+
+
+def _run_out(
+    run: SchemeIngestionRun,
+    source_name: str | None,
+    counters: dict[str, int] | None,
+) -> RunOut:
+    counters = counters or {}
+    return RunOut(
+        ingestion_run_id=run.ingestion_run_id,
+        source_id=run.source_id,
+        source_name=source_name,
+        status=run.status,
+        started_at=run.started_at,
+        completed_at=run.completed_at,
+        duration_seconds=_duration_seconds(run.started_at, run.completed_at),
+        records_discovered=run.records_discovered or 0,
+        records_created=run.records_created or 0,
+        records_updated=run.records_updated or 0,
+        records_failed=run.records_failed or 0,
+        item_count=counters.get("item_count", 0),
+        succeeded_count=counters.get("succeeded_count", 0),
+        failed_count=counters.get("failed_count", 0),
+        skipped_count=counters.get("skipped_count", 0),
+        pending_count=counters.get("pending_count", 0),
+        running_count=counters.get("running_count", 0),
+        snapshot_count=counters.get("snapshot_count", 0),
+        error_summary=run.error_summary,
+    )
+
+
+@router.get("/ingestion-runs", response_model=Paged)
 async def admin_list_runs(
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
     source_id: uuid.UUID | None = None,
+    status: str | None = None,
+    search: str | None = None,
+    sort_by: str | None = None,
+    sort_order: str | None = None,
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Ingestion run history, newest first."""
-    query = (
-        select(SchemeIngestionRun, SchemeSource.source_name)
-        .join(SchemeSource, SchemeSource.source_id == SchemeIngestionRun.source_id)
-        .order_by(SchemeIngestionRun.started_at.desc())
-        .limit(100)
-    )
-    if source_id:
-        query = query.where(SchemeIngestionRun.source_id == source_id)
+    """One page of the ingestion run history.
 
-    result = await db.execute(query)
-    return [
-        RunOut(
-            ingestion_run_id=run.ingestion_run_id,
-            source_id=run.source_id,
-            source_name=source_name,
-            status=run.status,
-            started_at=run.started_at,
-            completed_at=run.completed_at,
-            records_discovered=run.records_discovered,
-            records_created=run.records_created,
-            records_failed=run.records_failed,
-            error_summary=run.error_summary,
+    Server-side page/source/status filter, source-name search, whitelisted
+    sort, and item counters computed by one grouped query for the page only.
+    """
+    RUN_STATUSES = ("RUNNING", "COMPLETED", "FAILED", "CANCELLED")
+
+    page, size = _resolve_paging(page, page_size)
+
+    filters = []
+    if source_id is not None:
+        if await db.get(SchemeSource, source_id) is None:
+            raise HTTPException(status_code=404, detail="Source not found")
+        filters.append(SchemeIngestionRun.source_id == source_id)
+    if status is not None and status != "":
+        s = status.upper()
+        if s not in RUN_STATUSES:
+            raise HTTPException(
+                status_code=400,
+                detail="status filter must be one of: " + ", ".join(RUN_STATUSES),
+            )
+        filters.append(SchemeIngestionRun.status == s)
+    if search is not None:
+        pattern = ilike_pattern(str(search))
+        if pattern:
+            filters.append(SchemeSource.source_name.ilike(pattern, escape="\\"))
+
+    total = (
+        await db.execute(
+            select(func.count())
+            .select_from(SchemeIngestionRun)
+            .join(SchemeSource, SchemeSource.source_id == SchemeIngestionRun.source_id)
+            .where(*filters)
         )
-        for run, source_name in result.all()
+    ).scalar_one()
+
+    order = _resolve_order(
+        sort_by,
+        sort_order,
+        {
+            "started_at": SchemeIngestionRun.started_at,
+            "completed_at": SchemeIngestionRun.completed_at,
+            "status": SchemeIngestionRun.status,
+        },
+        "started_at",
+        "desc",
+    )
+    rows = (
+        await db.execute(
+            select(SchemeIngestionRun, SchemeSource.source_name)
+            .join(SchemeSource, SchemeSource.source_id == SchemeIngestionRun.source_id)
+            .where(*filters)
+            .order_by(order, SchemeIngestionRun.created_at.desc())
+            .offset((page - 1) * size)
+            .limit(size)
+        )
+    ).all()
+
+    counters = await _run_counters(db, [run.ingestion_run_id for run, _ in rows])
+    items = [
+        _run_out(run, source_name, counters.get(run.ingestion_run_id))
+        for run, source_name in rows
     ]
-
-
-@router.get("/ingestion-runs/{run_id}", response_model=RunDetailOut)
-async def admin_run_detail(
-    run_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db),
-) -> Any:
-    """Full run detail: documents, hashes, and the raw snapshot itself."""
-    row = await db.execute(
-        select(SchemeIngestionRun, SchemeSource.source_name)
-        .join(SchemeSource, SchemeSource.source_id == SchemeIngestionRun.source_id)
-        .where(SchemeIngestionRun.ingestion_run_id == run_id)
+    return Paged(
+        items=items,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
     )
-    run_row = row.first()
-    if run_row is None:
-        raise HTTPException(status_code=404, detail="Ingestion run not found")
-    run, source_name = run_row
 
-    doc_result = await db.execute(
-        select(SchemeSourceDocument).where(
-            SchemeSourceDocument.source_id == run.source_id
+
+def _run_snapshot_ids(run_id: uuid.UUID) -> Any:
+    """Subquery of snapshots produced by this run's items (run scoping)."""
+    return select(SchemeIngestionItem.source_document_id).where(
+        SchemeIngestionItem.ingestion_run_id == run_id,
+        SchemeIngestionItem.source_document_id.is_not(None),
+    )
+
+
+async def _run_documents(
+    db: AsyncSession, run_id: uuid.UUID
+) -> list[dict[str, Any]]:
+    snapshot_ids = _run_snapshot_ids(run_id)
+    rows = (
+        await db.execute(
+            select(
+                SchemeSourceDocument,
+                SchemeSourceResource.resource_name,
+                SchemeSourceResource.resource_type,
+            )
+            .outerjoin(
+                SchemeSourceResource,
+                SchemeSourceResource.resource_id == SchemeSourceDocument.resource_id,
+            )
+            .where(SchemeSourceDocument.source_document_id.in_(snapshot_ids))
+            .order_by(SchemeSourceDocument.retrieved_at.desc())
         )
-    )
-    documents = [
+    ).all()
+    return [
         {
             "source_document_id": doc.source_document_id,
             "document_name": doc.document_name,
@@ -1745,45 +3156,509 @@ async def admin_run_detail(
             "content_hash": doc.content_hash,
             "retrieved_at": doc.retrieved_at,
             "processing_status": doc.processing_status,
+            "resource_id": doc.resource_id,
+            "resource_name": resource_name,
+            "resource_type": resource_type,
+            "http_status": doc.http_status,
+            "final_url": doc.final_url,
+            "content_type": doc.content_type,
+            "content_length": doc.content_length,
+            "error_detail": doc.error_detail,
         }
-        for doc in doc_result.scalars().all()
+        for doc, resource_name, resource_type in rows
     ]
 
-    content_result = await db.execute(
-        select(SchemeSourceContent)
-        .join(
-            SchemeSourceDocument,
-            SchemeSourceDocument.source_document_id == SchemeSourceContent.source_document_id,
-        )
-        .where(SchemeSourceDocument.source_id == run.source_id)
-        .order_by(SchemeSourceContent.retrieved_at.desc())
-    )
-    contents = [
-        ContentOut(
-            content_id=content.content_id,
-            content_type=content.content_type,
-            language=content.language,
-            processing_status=content.processing_status,
-            retrieved_at=content.retrieved_at,
-            raw_content=content.raw_content,
-        )
-        for content in content_result.scalars().all()
-    ]
 
+@router.get("/ingestion-runs/{run_id}", response_model=RunDetailOut)
+async def admin_run_detail(
+    run_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Run header + counters + ONLY this run's snapshots.
+
+    Scoping is by ingestion item: a run's snapshots are exactly those rows
+    referenced by items whose ingestion_run_id is this run. Documents from a
+    previous or later run of the same source never leak in (Chunk 3's core
+    fix — the previous implementation listed every document for the source).
+    """
+    row = (
+        await db.execute(
+            select(SchemeIngestionRun, SchemeSource.source_name)
+            .join(SchemeSource, SchemeSource.source_id == SchemeIngestionRun.source_id)
+            .where(SchemeIngestionRun.ingestion_run_id == run_id)
+        )
+    ).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Ingestion run not found")
+    run, source_name = row
+
+    counters = await _run_counters(db, [run_id])
+    documents = await _run_documents(db, run_id)
+
+    document_ids = [doc["source_document_id"] for doc in documents]
+    contents: list[ContentOut] = []
+    if document_ids:
+        content_rows = await db.execute(
+            select(
+                SchemeSourceContent.content_id,
+                SchemeSourceContent.content_type,
+                SchemeSourceContent.language,
+                SchemeSourceContent.processing_status,
+                SchemeSourceContent.retrieved_at,
+                func.length(SchemeSourceContent.raw_content),
+            )
+            .where(SchemeSourceContent.source_document_id.in_(document_ids))
+            .order_by(SchemeSourceContent.retrieved_at.desc())
+        )
+        contents = [
+            ContentOut(
+                content_id=content_id,
+                content_type=content_type,
+                language=language,
+                processing_status=processing_status,
+                retrieved_at=retrieved_at,
+                char_length=char_length or 0,
+            )
+            for (
+                content_id,
+                content_type,
+                language,
+                processing_status,
+                retrieved_at,
+                char_length,
+            ) in content_rows
+        ]
+
+    base = _run_out(run, source_name, counters.get(run_id))
     return RunDetailOut(
-        ingestion_run_id=run.ingestion_run_id,
-        source_id=run.source_id,
-        source_name=source_name,
-        status=run.status,
-        started_at=run.started_at,
-        completed_at=run.completed_at,
-        records_discovered=run.records_discovered,
-        records_created=run.records_created,
-        records_failed=run.records_failed,
-        error_summary=run.error_summary,
+        **base.model_dump(),
         documents=documents,
         contents=contents,
     )
+
+
+@router.get("/ingestion-runs/{run_id}/items", response_model=Paged)
+async def admin_run_items(
+    run_id: uuid.UUID,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    status: str | None = None,
+    search: str | None = None,
+    sort_by: str | None = None,
+    sort_order: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """One page of items belonging to exactly this run.
+
+    Every filter starts from ``ingestion_run_id == run_id``; resource and
+    snapshot details arrive through LEFT JOINs, so there is no per-row query
+    and no cross-run leakage.
+    """
+    run_exists = (
+        await db.execute(
+            select(SchemeIngestionRun.ingestion_run_id).where(
+                SchemeIngestionRun.ingestion_run_id == run_id
+            )
+        )
+    ).scalar_one_or_none()
+    if run_exists is None:
+        raise HTTPException(status_code=404, detail="Ingestion run not found")
+
+    page, size = _resolve_paging(page, page_size)
+
+    filters = [SchemeIngestionItem.ingestion_run_id == run_id]
+    if status is not None and status != "":
+        s = status.upper()
+        if s not in INGESTION_ITEM_STATUSES:
+            raise HTTPException(
+                status_code=400,
+                detail="status filter must be one of: "
+                + ", ".join(INGESTION_ITEM_STATUSES),
+            )
+        filters.append(SchemeIngestionItem.status == s)
+    if search is not None:
+        pattern = ilike_pattern(str(search))
+        if pattern:
+            filters.append(
+                or_(
+                    SchemeSourceResource.resource_name.ilike(pattern, escape="\\"),
+                    SchemeSourceResource.resource_url.ilike(pattern, escape="\\"),
+                )
+            )
+
+    count_stmt = (
+        select(func.count())
+        .select_from(SchemeIngestionItem)
+        .outerjoin(
+            SchemeSourceResource,
+            SchemeSourceResource.resource_id == SchemeIngestionItem.resource_id,
+        )
+        .where(*filters)
+    )
+    total = (await db.execute(count_stmt)).scalar_one()
+
+    order = _resolve_order(
+        sort_by,
+        sort_order,
+        {
+            "started_at": SchemeIngestionItem.started_at,
+            "completed_at": SchemeIngestionItem.completed_at,
+            "status": SchemeIngestionItem.status,
+        },
+        "started_at",
+        "asc",
+    )
+    rows = (
+        await db.execute(
+            select(SchemeIngestionItem, SchemeSourceResource, SchemeSourceDocument)
+            .outerjoin(
+                SchemeSourceResource,
+                SchemeSourceResource.resource_id == SchemeIngestionItem.resource_id,
+            )
+            .outerjoin(
+                SchemeSourceDocument,
+                SchemeSourceDocument.source_document_id
+                == SchemeIngestionItem.source_document_id,
+            )
+            .where(*filters)
+            .order_by(order, SchemeIngestionItem.created_at)
+            .offset((page - 1) * size)
+            .limit(size)
+        )
+    ).all()
+
+    items = []
+    for item, resource, document in rows:
+        items.append(
+            {
+                "item_id": item.item_id,
+                "ingestion_run_id": item.ingestion_run_id,
+                "resource_id": item.resource_id,
+                "resource_name": resource.resource_name if resource else None,
+                "resource_url": resource.resource_url if resource else None,
+                "status": item.status,
+                "http_status": item.http_status,
+                "error_detail": item.error_detail,
+                "started_at": item.started_at,
+                "completed_at": item.completed_at,
+                "duration_seconds": _duration_seconds(
+                    item.started_at, item.completed_at
+                ),
+                "source_document_id": item.source_document_id,
+                "snapshot": (
+                    {
+                        "source_document_id": document.source_document_id,
+                        "document_name": document.document_name,
+                        "document_url": document.document_url,
+                        "version": document.version,
+                        "content_hash": document.content_hash,
+                        "content_type": document.content_type,
+                        "content_length": document.content_length,
+                        "final_url": document.final_url,
+                        "retrieved_at": document.retrieved_at,
+                        "processing_status": document.processing_status,
+                    }
+                    if document is not None
+                    else None
+                ),
+            }
+        )
+
+    return Paged(
+        items=items,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+# ------------------------------------------------------------------
+# Snapshots (browsable source → resource → run → snapshot → content)
+# ------------------------------------------------------------------
+
+
+async def _snapshot_page(
+    db: AsyncSession,
+    *,
+    page: int,
+    page_size: int,
+    source_id: uuid.UUID | None = None,
+    resource_id: uuid.UUID | None = None,
+) -> Any:
+    """Paged snapshots (SchemeSourceDocument rows) with resource + run refs.
+
+    Two queries total: the page itself, then one item lookup for the page's
+    snapshot ids to attach the producing run. Raw content is never selected.
+    """
+    page, size = _resolve_paging(page, page_size)
+
+    filters = []
+    if source_id is not None:
+        filters.append(SchemeSourceDocument.source_id == source_id)
+    if resource_id is not None:
+        filters.append(SchemeSourceDocument.resource_id == resource_id)
+
+    total = (
+        await db.execute(
+            select(func.count())
+            .select_from(SchemeSourceDocument)
+            .where(*filters)
+        )
+    ).scalar_one()
+
+    rows = (
+        await db.execute(
+            select(
+                SchemeSourceDocument,
+                SchemeSourceResource.resource_name,
+                SchemeSourceResource.resource_type,
+            )
+            .outerjoin(
+                SchemeSourceResource,
+                SchemeSourceResource.resource_id == SchemeSourceDocument.resource_id,
+            )
+            .where(*filters)
+            .order_by(
+                SchemeSourceDocument.retrieved_at.desc().nulls_last(),
+                SchemeSourceDocument.created_at.desc(),
+            )
+            .offset((page - 1) * size)
+            .limit(size)
+        )
+    ).all()
+
+    document_ids = [doc.source_document_id for doc, _, _ in rows]
+    run_map: dict[uuid.UUID, tuple[uuid.UUID, str]] = {}
+    if document_ids:
+        item_rows = await db.execute(
+            select(
+                SchemeIngestionItem.source_document_id,
+                SchemeIngestionItem.ingestion_run_id,
+                SchemeIngestionRun.status,
+            )
+            .join(
+                SchemeIngestionRun,
+                SchemeIngestionRun.ingestion_run_id
+                == SchemeIngestionItem.ingestion_run_id,
+            )
+            .where(SchemeIngestionItem.source_document_id.in_(document_ids))
+            .order_by(SchemeIngestionItem.created_at.desc())
+        )
+        for document_id, run_id, run_status in item_rows:
+            # setdefault keeps the newest item if a snapshot is ever referenced
+            # by more than one item.
+            run_map.setdefault(document_id, (run_id, run_status))
+
+    items = []
+    for doc, resource_name, resource_type in rows:
+        run_id, run_status = run_map.get(
+            doc.source_document_id, (None, None)
+        )
+        items.append(
+            {
+                "source_document_id": doc.source_document_id,
+                "source_id": doc.source_id,
+                "scheme_id": doc.scheme_id,
+                "document_name": doc.document_name,
+                "document_url": doc.document_url,
+                "version": doc.version,
+                "resource_id": doc.resource_id,
+                "resource_name": resource_name,
+                "resource_type": resource_type,
+                "ingestion_run_id": run_id,
+                "run_status": run_status,
+                "http_status": doc.http_status,
+                "final_url": doc.final_url,
+                "content_type": doc.content_type,
+                "content_length": doc.content_length,
+                "retrieved_at": doc.retrieved_at,
+                "processing_status": doc.processing_status,
+                "content_hash": doc.content_hash,
+                "error_detail": doc.error_detail,
+            }
+        )
+
+    return Paged(
+        items=items,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get("/sources/{source_id}/snapshots", response_model=Paged)
+async def admin_source_snapshots(
+    source_id: uuid.UUID,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Paged snapshots belonging to one source."""
+    source = await db.get(SchemeSource, source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="Source not found")
+    return await _snapshot_page(
+        db, page=page, page_size=page_size, source_id=source_id
+    )
+
+
+@router.get("/resources/{resource_id}/snapshots", response_model=Paged)
+async def admin_resource_snapshots(
+    resource_id: uuid.UUID,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Paged snapshots produced by one resource."""
+    resource = await db.get(SchemeSourceResource, resource_id)
+    if resource is None:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    return await _snapshot_page(
+        db, page=page, page_size=page_size, resource_id=resource_id
+    )
+
+
+@router.get("/snapshots/{source_document_id}")
+async def admin_snapshot_detail(
+    source_document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Snapshot metadata, its resource/run provenance and content variants.
+
+    Deliberately excludes request credentials: only URL/status/content-type/
+    size evidence that the ingestion service actually stored is returned.
+    """
+    row = (
+        await db.execute(
+            select(
+                SchemeSourceDocument,
+                SchemeSource.source_name,
+                SchemeSourceResource.resource_name,
+            )
+            .join(SchemeSource, SchemeSource.source_id == SchemeSourceDocument.source_id)
+            .outerjoin(
+                SchemeSourceResource,
+                SchemeSourceResource.resource_id == SchemeSourceDocument.resource_id,
+            )
+            .where(
+                SchemeSourceDocument.source_document_id == source_document_id
+            )
+        )
+    ).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    document, source_name, resource_name = row
+
+    run_row = (
+        await db.execute(
+            select(SchemeIngestionItem.ingestion_run_id, SchemeIngestionRun.status)
+            .join(
+                SchemeIngestionRun,
+                SchemeIngestionRun.ingestion_run_id
+                == SchemeIngestionItem.ingestion_run_id,
+            )
+            .where(SchemeIngestionItem.source_document_id == source_document_id)
+            .order_by(SchemeIngestionItem.created_at.desc())
+            .limit(1)
+        )
+    ).first()
+
+    content_rows = await db.execute(
+        select(
+            SchemeSourceContent.content_id,
+            SchemeSourceContent.content_type,
+            SchemeSourceContent.language,
+            SchemeSourceContent.processing_status,
+            SchemeSourceContent.retrieved_at,
+            func.length(SchemeSourceContent.raw_content),
+        )
+        .where(SchemeSourceContent.source_document_id == source_document_id)
+        .order_by(SchemeSourceContent.created_at)
+    )
+
+    return {
+        "source_document_id": document.source_document_id,
+        "source_id": document.source_id,
+        "source_name": source_name,
+        "scheme_id": document.scheme_id,
+        "document_name": document.document_name,
+        "document_url": document.document_url,
+        "document_type": document.document_type,
+        "language": document.language,
+        "version": document.version,
+        "retrieved_at": document.retrieved_at,
+        "content_hash": document.content_hash,
+        "processing_status": document.processing_status,
+        "resource_id": document.resource_id,
+        "resource_name": resource_name,
+        "ingestion_run_id": run_row[0] if run_row else None,
+        "run_status": run_row[1] if run_row else None,
+        "http_status": document.http_status,
+        "final_url": document.final_url,
+        "content_type": document.content_type,
+        "content_length": document.content_length,
+        "error_detail": document.error_detail,
+        "contents": [
+            {
+                "content_id": content_id,
+                "content_type": content_type,
+                "language": language,
+                "processing_status": processing_status,
+                "retrieved_at": retrieved_at,
+                "char_length": char_length or 0,
+            }
+            for (
+                content_id,
+                content_type,
+                language,
+                processing_status,
+                retrieved_at,
+                char_length,
+            ) in content_rows
+        ],
+    }
+
+
+@router.get("/snapshots/{source_document_id}/content")
+async def admin_snapshot_content(
+    source_document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Raw snapshot text, fetched only when an admin asks to view it."""
+    exists = (
+        await db.execute(
+            select(SchemeSourceDocument.source_document_id).where(
+                SchemeSourceDocument.source_document_id == source_document_id
+            )
+        )
+    ).scalar_one_or_none()
+    if exists is None:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+
+    rows = (
+        await db.execute(
+            select(SchemeSourceContent)
+            .where(SchemeSourceContent.source_document_id == source_document_id)
+            .order_by(SchemeSourceContent.created_at)
+        )
+    ).scalars().all()
+    return {
+        "source_document_id": source_document_id,
+        "contents": [
+            {
+                "content_id": content.content_id,
+                "content_type": content.content_type,
+                "language": content.language,
+                "processing_status": content.processing_status,
+                "extraction_version": content.extraction_version,
+                "retrieved_at": content.retrieved_at,
+                "raw_content": content.raw_content,
+            }
+            for content in rows
+        ],
+    }
 
 
 # ------------------------------------------------------------------
@@ -1814,8 +3689,7 @@ async def admin_latest_document_sentences(
     query: str | None = None,
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Sentences of the scheme's latest snapshot document (its linked
-    document if any, else the newest snapshot from an ACTIVE source),
+    """Sentences of the scheme's latest explicitly linked snapshot document,
     optionally filtered by an all-terms query. Feeds the citation picker."""
     scheme = await db.get(SchemeMaster, scheme_id)
     if scheme is None:
@@ -1825,7 +3699,7 @@ async def admin_latest_document_sentences(
     if document is None:
         raise HTTPException(
             status_code=404,
-            detail="No snapshot document available. Fetch a source first.",
+            detail="No snapshot document linked to this scheme. Link a source document first.",
         )
     try:
         result = await service.document_sentences(document.source_document_id, query)
@@ -1875,16 +3749,44 @@ async def admin_link_rule_provenance(
     body: SentenceSearchQuery,
     source_document_id: uuid.UUID,
     sentence_index: int,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Cite a snapshot sentence as the source of a rule (MANUAL, PENDING)."""
     service = RuleProvenanceService(db)
+    existing = (
+        (
+            await db.execute(
+                select(SchemeRuleProvenance).where(
+                    SchemeRuleProvenance.rule_id == rule_id,
+                    SchemeRuleProvenance.source_document_id
+                    == source_document_id,
+                )
+            )
+        )
+        .scalars()
+        .first()
+    )
+    before = provenance_state(existing)
     try:
         provenance = await service.link_rule(
             rule_id, source_document_id, sentence_index
         )
     except ProvenanceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="CITATION_LINKED",
+        entity_type="RULE_PROVENANCE",
+        entity_id=provenance.rule_provenance_id,
+        before=before,
+        after=provenance_state(provenance),
+        context={
+            "rule_id": str(rule_id),
+            "source_document_id": str(source_document_id),
+            "sentence_index": sentence_index,
+        },
+    )
     return {
         "rule_provenance_id": provenance.rule_provenance_id,
         "rule_id": rule_id,
@@ -1899,13 +3801,23 @@ async def admin_link_rule_provenance(
 async def admin_unlink_rule_provenance(
     rule_id: uuid.UUID,
     provenance_id: uuid.UUID,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     service = RuleProvenanceService(db)
+    before = provenance_state(await db.get(SchemeRuleProvenance, provenance_id))
     try:
         await service.unlink_rule(rule_id, provenance_id)
     except ProvenanceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="CITATION_UNLINKED",
+        entity_type="RULE_PROVENANCE",
+        entity_id=provenance_id,
+        before=before,
+        context={"rule_id": str(rule_id)},
+    )
     return {"unlinked": True, "rule_id": rule_id, "provenance_id": provenance_id}
 
 
@@ -1913,14 +3825,25 @@ async def admin_unlink_rule_provenance(
 async def admin_verify_rule_provenance(
     rule_id: uuid.UUID,
     provenance_id: uuid.UUID,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Mark a citation as admin-verified (timestamped)."""
     service = RuleProvenanceService(db)
+    before = provenance_state(await db.get(SchemeRuleProvenance, provenance_id))
     try:
         provenance = await service.verify_rule_link(rule_id, provenance_id)
     except ProvenanceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="CITATION_VERIFIED",
+        entity_type="RULE_PROVENANCE",
+        entity_id=provenance_id,
+        before=before,
+        after=provenance_state(provenance),
+        context={"rule_id": str(rule_id)},
+    )
     return {
         "rule_provenance_id": provenance.rule_provenance_id,
         "verification_status": provenance.verification_status,
@@ -1944,20 +3867,51 @@ class FormQuestionConfigUpdate(BaseModel):
 async def admin_update_form_question(
     question_id: uuid.UUID,
     data: FormQuestionConfigUpdate,
+    admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Configure a question's label, placeholder, help_text, or required flag."""
     res = await db.execute(
-        select(FormQuestion).where(FormQuestion.question_id == question_id)
+        select(FormQuestion, FormDefinition)
+        .join(FormSection, FormSection.section_id == FormQuestion.section_id)
+        .join(FormDefinition, FormDefinition.form_id == FormSection.form_id)
+        .where(FormQuestion.question_id == question_id)
     )
-    question = res.scalar_one_or_none()
-    if not question:
+    row = res.first()
+    if not row:
         raise HTTPException(status_code=404, detail="Form question not found")
+    question, form = row
 
+    # Immutability check: Historical, published, active, or retired forms cannot be modified.
+    newer_version_res = await db.execute(
+        select(FormDefinition.form_id).where(
+            FormDefinition.form_code == form.form_code,
+            FormDefinition.version > form.version,
+        ).limit(1)
+    )
+    is_historical = newer_version_res.scalar_one_or_none() is not None
+
+    if form.status == "RETIRED" or is_historical or form.status != "DRAFT":
+        reason = "retired" if form.status == "RETIRED" else ("historical" if is_historical else form.status.lower())
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot modify question on {reason} form '{form.form_code}' v{form.version}. Forms must be in DRAFT status to be modified.",
+        )
+
+    before = form_question_state(question)
     update_dict = data.model_dump(exclude_unset=True)
     for field, value in update_dict.items():
         setattr(question, field, value)
 
+    # This route commits itself, so the audit row is flushed before that commit.
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="FORM_QUESTION_UPDATED",
+        entity_type="FORM_QUESTION",
+        entity_id=question_id,
+        before=before,
+        after=form_question_state(question),
+    )
     await db.commit()
     await db.refresh(question)
     await invalidate_form()
@@ -1973,6 +3927,210 @@ async def admin_update_form_question(
 
 
 # ------------------------------------------------------------------
+# Audit Log Explorer (Chunk 5)
+# ------------------------------------------------------------------
+
+
+_SENSITIVE_KEY_SUBSTRINGS = (
+    "password",
+    "token",
+    "secret",
+    "api_key",
+    "apikey",
+    "credential",
+    "authorization",
+    "private_key",
+)
+
+
+def _sanitize_audit_payload(data: Any) -> Any:
+    """Recursively mask sensitive values in audit snapshots and metadata."""
+    if isinstance(data, dict):
+        sanitized = {}
+        for key, value in data.items():
+            key_str = str(key).lower()
+            if any(sub in key_str for sub in _SENSITIVE_KEY_SUBSTRINGS):
+                sanitized[key] = "[REDACTED]"
+            else:
+                sanitized[key] = _sanitize_audit_payload(value)
+        return sanitized
+    elif isinstance(data, list):
+        return [_sanitize_audit_payload(item) for item in data]
+    return data
+
+
+class AdminAuditLogOut(BaseModel):
+    audit_id: uuid.UUID
+    actor_user_id: uuid.UUID | None = None
+    actor_email: str | None = None
+    action: str
+    entity_type: str
+    entity_id: uuid.UUID | None = None
+    outcome: str
+    created_at: datetime
+    before_state: dict[str, Any] | None = None
+    after_state: dict[str, Any] | None = None
+    context: dict[str, Any] | None = None
+
+
+class AdminAuditLogDetailOut(BaseModel):
+    audit_id: uuid.UUID
+    actor_user_id: uuid.UUID | None = None
+    actor_email: str | None = None
+    action: str
+    entity_type: str
+    entity_id: uuid.UUID | None = None
+    outcome: str
+    created_at: datetime
+    before_state: dict[str, Any] | None = None
+    after_state: dict[str, Any] | None = None
+    context: dict[str, Any] | None = None
+
+
+AUDIT_SORT_COLUMNS = {
+    "created_at": AdminAuditLog.created_at,
+    "action": AdminAuditLog.action,
+    "entity_type": AdminAuditLog.entity_type,
+    "actor_email": AdminAuditLog.actor_email,
+    "outcome": AdminAuditLog.outcome,
+}
+
+
+@router.get("/audit-logs", response_model=Paged)
+async def admin_list_audit_logs(
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    search: Optional[str] = None,
+    action: Optional[str] = None,
+    entity_type: Optional[str] = None,
+    entity_id: Optional[uuid.UUID] = None,
+    actor_email: Optional[str] = None,
+    actor_user_id: Optional[uuid.UUID] = None,
+    outcome: Optional[str] = None,
+    from_date: Optional[datetime] = None,
+    to_date: Optional[datetime] = None,
+    date_from: Optional[datetime] = None,
+    date_to: Optional[datetime] = None,
+    sort_by: str = "created_at",
+    sort_order: str = "desc",
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Server-side paged audit trail for the Admin Audit Log Explorer.
+
+    Supports whitelisted sorting, server-side filtering across action, entity,
+    outcome, actor, and date ranges, plus search over action/entity/actor/id/context.
+    Payloads are sanitized at the response layer.
+    """
+    page, size = _resolve_paging(page, page_size)
+    order_clause = _resolve_order(
+        sort_by, sort_order, AUDIT_SORT_COLUMNS, "created_at", "desc"
+    )
+
+    filters = []
+    if action is not None and action.strip() and action.strip().upper() != "ALL":
+        filters.append(func.upper(AdminAuditLog.action) == action.strip().upper())
+    if entity_type is not None and entity_type.strip() and entity_type.strip().upper() != "ALL":
+        filters.append(func.upper(AdminAuditLog.entity_type) == entity_type.strip().upper())
+    if outcome is not None and outcome.strip() and outcome.strip().upper() != "ALL":
+        filters.append(func.upper(AdminAuditLog.outcome) == outcome.strip().upper())
+    if actor_email is not None and actor_email.strip() and actor_email.strip() != "ALL":
+        pattern = ilike_pattern(actor_email)
+        if pattern:
+            filters.append(AdminAuditLog.actor_email.ilike(pattern, escape="\\"))
+    if actor_user_id is not None:
+        filters.append(AdminAuditLog.actor_user_id == actor_user_id)
+    if entity_id is not None:
+        filters.append(AdminAuditLog.entity_id == entity_id)
+
+    start_dt = from_date or date_from
+    end_dt = to_date or date_to
+    if start_dt is not None:
+        filters.append(AdminAuditLog.created_at >= start_dt)
+    if end_dt is not None:
+        filters.append(AdminAuditLog.created_at <= end_dt)
+
+    if search is not None:
+        search_pattern = ilike_pattern(str(search))
+        if search_pattern:
+            filters.append(
+                or_(
+                    AdminAuditLog.action.ilike(search_pattern, escape="\\"),
+                    AdminAuditLog.entity_type.ilike(search_pattern, escape="\\"),
+                    AdminAuditLog.actor_email.ilike(search_pattern, escape="\\"),
+                    cast(AdminAuditLog.entity_id, String).ilike(search_pattern, escape="\\"),
+                    cast(AdminAuditLog.context, String).ilike(search_pattern, escape="\\"),
+                )
+            )
+
+    count_stmt = select(func.count(AdminAuditLog.audit_id))
+    if filters:
+        count_stmt = count_stmt.where(*filters)
+    total = (await db.execute(count_stmt)).scalar() or 0
+
+    query = (
+        select(AdminAuditLog)
+        .where(*filters)
+        .order_by(order_clause)
+        .offset((page - 1) * size)
+        .limit(size)
+    )
+    result = await db.execute(query)
+    rows = result.scalars().all()
+
+    items = [
+        AdminAuditLogOut(
+            audit_id=row.audit_id,
+            actor_user_id=row.actor_user_id,
+            actor_email=row.actor_email,
+            action=row.action,
+            entity_type=row.entity_type,
+            entity_id=row.entity_id,
+            outcome=row.outcome,
+            created_at=row.created_at,
+            before_state=_sanitize_audit_payload(row.before_state),
+            after_state=_sanitize_audit_payload(row.after_state),
+            context=_sanitize_audit_payload(row.context),
+        )
+        for row in rows
+    ]
+
+    return Paged(
+        items=items,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get("/audit-logs/{audit_id}", response_model=AdminAuditLogDetailOut)
+async def admin_get_audit_log(
+    audit_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Fetch an individual audit log entry with complete before/after/context data."""
+    stmt = select(AdminAuditLog).where(AdminAuditLog.audit_id == audit_id)
+    result = await db.execute(stmt)
+    entry = result.scalar_one_or_none()
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Audit log entry not found")
+
+    return AdminAuditLogDetailOut(
+        audit_id=entry.audit_id,
+        actor_user_id=entry.actor_user_id,
+        actor_email=entry.actor_email,
+        action=entry.action,
+        entity_type=entry.entity_type,
+        entity_id=entry.entity_id,
+        outcome=entry.outcome,
+        created_at=entry.created_at,
+        before_state=_sanitize_audit_payload(entry.before_state),
+        after_state=_sanitize_audit_payload(entry.after_state),
+        context=_sanitize_audit_payload(entry.context),
+    )
+
+
+# ------------------------------------------------------------------
 # Reference-data cache ops
 # ------------------------------------------------------------------
 
@@ -1984,13 +4142,509 @@ async def admin_cache_stats() -> Any:
 
 
 @router.post("/cache/clear")
-async def admin_cache_clear() -> Any:
+async def admin_cache_clear(
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
     """Drop all cached reference data (schemes, forms). Next reads repopulate
     from PostgreSQL. Use after out-of-band data changes or for debugging."""
     schemes_removed = await invalidate_schemes()
     forms_removed = await invalidate_form()
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="CACHE_CLEARED",
+        entity_type="CACHE",
+        context={
+            "schemes_keys_removed": schemes_removed,
+            "forms_keys_removed": forms_removed,
+        },
+    )
     return {
         "cleared": True,
         "schemes_keys_removed": schemes_removed,
         "forms_keys_removed": forms_removed,
     }
+
+
+# ------------------------------------------------------------------
+# Rule Candidate Extraction & Candidate Review Workflow (Phase 3C)
+# ------------------------------------------------------------------
+
+_RULE_CANDIDATE_SORT_FIELDS = {
+    "created_at": SchemeRuleCandidate.created_at,
+    "confidence": SchemeRuleCandidate.confidence,
+    "parameter_name": SchemeRuleCandidate.parameter_name,
+    "status": SchemeRuleCandidate.status,
+    "group_priority": SchemeRuleCandidate.group_priority,
+}
+
+
+async def _serialize_rule_candidate(
+    candidate: SchemeRuleCandidate, db: AsyncSession
+) -> RuleCandidateOut:
+    """Enrich candidate with associated document, scheme, and resource names."""
+    doc_name = None
+    doc_url = None
+    if candidate.source_document_id:
+        doc = await db.get(SchemeSourceDocument, candidate.source_document_id)
+        if doc:
+            doc_name = doc.document_name
+            doc_url = doc.document_url
+
+    scheme_name = None
+    if candidate.scheme_id:
+        scheme = await db.get(SchemeMaster, candidate.scheme_id)
+        if scheme:
+            scheme_name = scheme.scheme_name
+
+    resource_name = None
+    if candidate.resource_id:
+        resource = await db.get(SchemeSourceResource, candidate.resource_id)
+        if resource:
+            resource_name = resource.resource_name
+
+    service = RuleExtractionService(db)
+    rule_tree = service.build_candidate_tree(candidate)
+    human_explanation = service.generate_tree_explanation(rule_tree)
+
+    return RuleCandidateOut(
+        candidate_id=candidate.candidate_id,
+        source_document_id=candidate.source_document_id,
+        scheme_id=candidate.scheme_id,
+        resource_id=candidate.resource_id,
+        group_name=candidate.group_name,
+        group_operator=candidate.group_operator,
+        group_priority=candidate.group_priority,
+        parameter_name=candidate.parameter_name,
+        operator=candidate.operator,
+        required_value=candidate.required_value,
+        unit=candidate.unit,
+        rule_description=candidate.rule_description,
+        rule_priority=candidate.rule_priority,
+        failure_stage_code=candidate.failure_stage_code,
+        remedy_template=candidate.remedy_template,
+        source_text=candidate.source_text,
+        source_span=candidate.source_span,
+        source_page=candidate.source_page,
+        source_section=candidate.source_section,
+        source_reference=candidate.source_reference,
+        extraction_method=candidate.extraction_method,
+        model_provider=candidate.model_provider,
+        model_version=candidate.model_version,
+        confidence=float(candidate.confidence) if candidate.confidence is not None else None,
+        status=candidate.status,
+        reviewed_by_user_id=candidate.reviewed_by_user_id,
+        reviewed_at=candidate.reviewed_at,
+        review_notes=candidate.review_notes,
+        extracted_at=candidate.extracted_at,
+        created_at=candidate.created_at,
+        updated_at=candidate.updated_at,
+        document_name=doc_name,
+        document_url=doc_url,
+        scheme_name=scheme_name,
+        resource_name=resource_name,
+        rule_tree=rule_tree,
+        human_explanation=human_explanation,
+    )
+
+
+@router.post(
+    "/snapshots/{source_document_id}/extract-rules",
+    response_model=RuleExtractionSummary,
+)
+async def admin_extract_rules_from_snapshot(
+    source_document_id: uuid.UUID,
+    body: RuleExtractionRequest = RuleExtractionRequest(),
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Start structured eligibility rule extraction from snapshot text."""
+    service = RuleExtractionService(db)
+    try:
+        candidates = await service.extract_rules_from_snapshot(
+            source_document_id,
+            scheme_id=body.scheme_id,
+            force_strategy=body.force_strategy,
+            admin_user=admin,
+        )
+    except ExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    doc = await db.get(SchemeSourceDocument, source_document_id)
+    method = candidates[0].extraction_method if candidates else (body.force_strategy or "auto")
+    provider = candidates[0].model_provider if candidates else None
+    version = candidates[0].model_version if candidates else None
+
+    out_candidates = [await _serialize_rule_candidate(c, db) for c in candidates]
+    return RuleExtractionSummary(
+        source_document_id=source_document_id,
+        scheme_id=doc.scheme_id if doc else body.scheme_id,
+        extraction_method=method,
+        model_provider=provider,
+        model_version=version,
+        extracted_count=len(out_candidates),
+        extracted_at=datetime.now(timezone.utc),
+        candidates=out_candidates,
+    )
+
+
+@router.get(
+    "/snapshots/{source_document_id}/candidates",
+    response_model=Paged,
+)
+async def admin_list_snapshot_candidates(
+    source_document_id: uuid.UUID,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    status: str | None = None,
+    search: str | None = None,
+    sort_by: str | None = None,
+    sort_order: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """List extracted rule candidates for a specific snapshot document."""
+    page, size = _resolve_paging(page, page_size)
+
+    clauses = [SchemeRuleCandidate.source_document_id == source_document_id]
+    if status is not None and status.upper() != "ALL":
+        if status.upper() not in CANDIDATE_STATUSES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"status must be one of: {', '.join(CANDIDATE_STATUSES)}",
+            )
+        clauses.append(SchemeRuleCandidate.status == status.upper())
+
+    if search is not None:
+        pattern = ilike_pattern(str(search))
+        if pattern:
+            clauses.append(
+                or_(
+                    SchemeRuleCandidate.parameter_name.ilike(pattern, escape="\\"),
+                    SchemeRuleCandidate.rule_description.ilike(pattern, escape="\\"),
+                    SchemeRuleCandidate.source_text.ilike(pattern, escape="\\"),
+                )
+            )
+
+    order_col = _resolve_order(
+        sort_by, sort_order, _RULE_CANDIDATE_SORT_FIELDS, default_key="created_at", default_order="desc"
+    )
+
+    total_query = select(func.count()).select_from(SchemeRuleCandidate).where(*clauses)
+    total = (await db.execute(total_query)).scalar_one()
+
+    query = (
+        select(SchemeRuleCandidate)
+        .where(*clauses)
+        .order_by(order_col, SchemeRuleCandidate.candidate_id)
+        .offset((page - 1) * size)
+        .limit(size)
+    )
+    items = list((await db.execute(query)).scalars().all())
+    enriched_items = [await _serialize_rule_candidate(item, db) for item in items]
+
+    return Paged(
+        items=enriched_items,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get("/rule-candidates", response_model=Paged)
+async def admin_list_rule_candidates(
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    status: str | None = None,
+    scheme_id: uuid.UUID | None = None,
+    source_document_id: uuid.UUID | None = None,
+    extraction_method: str | None = None,
+    search: str | None = None,
+    sort_by: str | None = None,
+    sort_order: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Global paged review queue for candidate eligibility rules."""
+    page, size = _resolve_paging(page, page_size)
+
+    clauses = []
+    if status is not None and status.upper() != "ALL":
+        if status.upper() not in CANDIDATE_STATUSES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"status must be one of: {', '.join(CANDIDATE_STATUSES)}",
+            )
+        clauses.append(SchemeRuleCandidate.status == status.upper())
+
+    if scheme_id is not None:
+        clauses.append(SchemeRuleCandidate.scheme_id == scheme_id)
+
+    if source_document_id is not None:
+        clauses.append(SchemeRuleCandidate.source_document_id == source_document_id)
+
+    if extraction_method is not None and extraction_method.upper() != "ALL":
+        if extraction_method.upper() not in EXTRACTION_METHODS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"extraction_method must be one of: {', '.join(EXTRACTION_METHODS)}",
+            )
+        clauses.append(SchemeRuleCandidate.extraction_method == extraction_method.upper())
+
+    if search is not None:
+        pattern = ilike_pattern(str(search))
+        if pattern:
+            clauses.append(
+                or_(
+                    SchemeRuleCandidate.parameter_name.ilike(pattern, escape="\\"),
+                    SchemeRuleCandidate.rule_description.ilike(pattern, escape="\\"),
+                    SchemeRuleCandidate.source_text.ilike(pattern, escape="\\"),
+                )
+            )
+
+    order_col = _resolve_order(
+        sort_by, sort_order, _RULE_CANDIDATE_SORT_FIELDS, default_key="created_at", default_order="desc"
+    )
+
+    total_query = select(func.count()).select_from(SchemeRuleCandidate).where(*clauses)
+    total = (await db.execute(total_query)).scalar_one()
+
+    query = (
+        select(SchemeRuleCandidate)
+        .where(*clauses)
+        .order_by(order_col, SchemeRuleCandidate.candidate_id)
+        .offset((page - 1) * size)
+        .limit(size)
+    )
+    items = list((await db.execute(query)).scalars().all())
+    enriched_items = [await _serialize_rule_candidate(item, db) for item in items]
+
+    return Paged(
+        items=enriched_items,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get("/rule-candidates/{candidate_id}", response_model=RuleCandidateOut)
+async def admin_get_rule_candidate(
+    candidate_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """View candidate rule details, exact source span evidence, and review status."""
+    candidate = await db.get(SchemeRuleCandidate, candidate_id)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Rule candidate not found")
+    return await _serialize_rule_candidate(candidate, db)
+
+
+@router.patch("/rule-candidates/{candidate_id}", response_model=RuleCandidateOut)
+async def admin_update_rule_candidate(
+    candidate_id: uuid.UUID,
+    body: RuleCandidateUpdate,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Modify parameters of an extracted candidate rule prior to final review."""
+    service = RuleExtractionService(db)
+    try:
+        updated = await service.update_candidate(
+            candidate_id,
+            body.model_dump(exclude_unset=True),
+            admin,
+        )
+    except ExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return await _serialize_rule_candidate(updated, db)
+
+
+@router.post("/rule-candidates/{candidate_id}/review", response_model=RuleCandidateOut)
+async def admin_review_rule_candidate(
+    candidate_id: uuid.UUID,
+    body: RuleCandidateReviewDecision,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Submit a review decision (IN_REVIEW, APPROVED, REJECTED, CHANGES_REQUESTED)."""
+    service = RuleExtractionService(db)
+    try:
+        reviewed = await service.review_candidate(
+            candidate_id,
+            admin,
+            body.decision,
+            review_notes=body.review_notes,
+        )
+    except ExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return await _serialize_rule_candidate(reviewed, db)
+
+
+# ------------------------------------------------------------------
+# Rule Versioning, Diff Preview & Publishing Governance (Phase 3D.3)
+# ------------------------------------------------------------------
+
+async def _serialize_rule_version(
+    version: SchemeRuleVersion, db: AsyncSession
+) -> RuleVersionOut:
+    publisher_email = None
+    if version.published_by_user_id:
+        user = await db.get(UserAccount, version.published_by_user_id)
+        if user:
+            publisher_email = user.email
+
+    approver_email = None
+    if version.approved_by_user_id:
+        approver = await db.get(UserAccount, version.approved_by_user_id)
+        if approver:
+            approver_email = approver.email
+
+    scheme_name = None
+    if version.scheme_id:
+        scheme = await db.get(SchemeMaster, version.scheme_id)
+        if scheme:
+            scheme_name = scheme.scheme_name
+
+    explanation = RuleExtractionService(db).generate_tree_explanation(version.rule_tree)
+
+    return RuleVersionOut(
+        version_id=version.version_id,
+        scheme_id=version.scheme_id,
+        version_number=version.version_number,
+        status=version.status,
+        rule_tree=version.rule_tree,
+        tree_hash=version.tree_hash,
+        change_summary=version.change_summary,
+        candidate_id=version.candidate_id,
+        published_by_user_id=version.published_by_user_id,
+        approved_by_user_id=version.approved_by_user_id,
+        published_at=version.published_at,
+        created_at=version.created_at,
+        publisher_email=publisher_email,
+        approver_email=approver_email,
+        scheme_name=scheme_name,
+        human_explanation=explanation,
+    )
+
+
+async def _serialize_rule_version_list_item(
+    version: SchemeRuleVersion, db: AsyncSession
+) -> RuleVersionListItem:
+    pub_email = getattr(version.published_by, "email", None)
+    if not pub_email and version.published_by_user_id:
+        u = await db.get(UserAccount, version.published_by_user_id)
+        if u:
+            pub_email = u.email
+
+    app_email = getattr(version.approved_by, "email", None)
+    if not app_email and version.approved_by_user_id:
+        u = await db.get(UserAccount, version.approved_by_user_id)
+        if u:
+            app_email = u.email
+
+    leaves = _collect_leaf_conditions(version.rule_tree)
+
+    return RuleVersionListItem(
+        version_id=version.version_id,
+        scheme_id=version.scheme_id,
+        version_number=version.version_number,
+        status=version.status,
+        tree_hash=version.tree_hash,
+        change_summary=version.change_summary,
+        candidate_id=version.candidate_id,
+        published_by_user_id=version.published_by_user_id,
+        approved_by_user_id=version.approved_by_user_id,
+        published_at=version.published_at,
+        publisher_email=pub_email,
+        approver_email=app_email,
+        criteria_count=len(leaves),
+    )
+
+
+@router.get(
+    "/rule-candidates/{candidate_id}/diff",
+    response_model=RuleTreeDiffOut,
+)
+async def admin_get_rule_candidate_diff(
+    candidate_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Preview semantic and structural differences between candidate rule tree and active version."""
+    service = RuleDiffService(db)
+    try:
+        return await service.get_candidate_diff(candidate_id)
+    except RuleDiffError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+
+@router.post(
+    "/rule-candidates/{candidate_id}/publish",
+    response_model=RuleVersionOut,
+)
+async def admin_publish_rule_candidate(
+    candidate_id: uuid.UUID,
+    body: RuleCandidatePublishRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Publish an approved candidate rule tree into an immutable SchemeRuleVersion.
+    Supersedes previous active version and updates SchemeMaster.active_rule_version_id atomically.
+    """
+    service = RulePublishingService(db)
+    try:
+        version = await service.publish_candidate(
+            candidate_id=candidate_id,
+            publisher=admin,
+            change_summary=body.change_summary,
+            expected_active_version_id=body.expected_active_version_id,
+        )
+    except RulePublishingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    # Invalidate scheme reference cache gracefully
+    await invalidate_schemes()
+
+    return await _serialize_rule_version(version, db)
+
+
+@router.get(
+    "/schemes/{scheme_id}/rule-versions",
+    response_model=Paged,
+)
+async def admin_list_scheme_rule_versions(
+    scheme_id: uuid.UUID,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """List historical published rule versions for a specific scheme."""
+    page, size = _resolve_paging(page, page_size)
+    service = RulePublishingService(db)
+    items, total = await service.list_scheme_versions(scheme_id, page=page, page_size=size)
+    serialized_items = [await _serialize_rule_version_list_item(item, db) for item in items]
+
+    return Paged(
+        items=serialized_items,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get(
+    "/schemes/{scheme_id}/rule-versions/{version_id}",
+    response_model=RuleVersionOut,
+)
+async def admin_get_scheme_rule_version(
+    scheme_id: uuid.UUID,
+    version_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Retrieve full canonical AST and metadata for a specific published rule version."""
+    service = RulePublishingService(db)
+    version = await service.get_version_by_id(scheme_id, version_id)
+    if version is None:
+        raise HTTPException(status_code=404, detail="Rule version not found")
+    return await _serialize_rule_version(version, db)

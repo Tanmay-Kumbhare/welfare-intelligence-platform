@@ -60,100 +60,186 @@ def get_rule_weight(rule: SchemeEligibilityRule) -> int:
 
 
 class EligibilityEngine:
-    """Core rule evaluation engine supporting both legacy rules and AST rule trees."""
+    """Core rule evaluation engine supporting legacy 2-level groups and recursive canonical AST."""
 
     def evaluate_ast(
         self,
         citizen: CitizenMaster,
-        rule_tree: Any,
-        scheme_name: str = "Welfare Scheme",
+        scheme: SchemeMaster | Any = None,
+        rule_tree: dict[str, Any] | list[Any] | Any | None = None,
         facts_dict: dict[str, Any] | None = None,
+        rule_version: Any | None = None,
+        scheme_name: str = "Welfare Scheme",
     ) -> Tuple[bool, dict[str, Any], str]:
-        """Direct AST evaluation entry point."""
+        """
+        Evaluate a scheme recursively from its canonical AST via unified AstEvaluator.
+        Supports both `(citizen, scheme, rule_tree)` and `(citizen, rule_tree, ...)` call shapes.
+        """
         from app.services.ast_evaluator import AstEvaluator
+
+        # Disambiguate `(citizen, ast_tree, scheme_name=...)` vs `(citizen, scheme_obj, rule_tree)`
+        if rule_tree is None:
+            if scheme is not None and not hasattr(scheme, "scheme_name"):
+                actual_tree = scheme
+                scheme_obj = None
+            else:
+                actual_tree = None
+                scheme_obj = scheme
+        else:
+            actual_tree = rule_tree
+            scheme_obj = scheme
+
+        resolved_name = (
+            getattr(scheme_obj, "scheme_name", None) or scheme_name
+        )
+        combining_op = getattr(scheme_obj, "group_combining_operator", "AND") or "AND"
+
         evaluator = AstEvaluator(parameter_resolver=self._resolve_parameter)
-        return evaluator.evaluate_tree(
-            tree=rule_tree,
+        overall, details, reason = evaluator.evaluate_tree(
+            tree=actual_tree,
             citizen=citizen,
             facts_dict=facts_dict,
-            scheme_name=scheme_name,
+            scheme_name=resolved_name,
+            group_combining_operator=combining_op,
+            rule_version=rule_version,
         )
+        if scheme_obj is not None:
+            version_num = (
+                getattr(rule_version, "version_number", None)
+                or getattr(scheme_obj, "scheme_version", None)
+            )
+            if version_num is not None:
+                details.setdefault("scheme_version", version_num)
+                if details.get("scheme_version_number") is None:
+                    details["scheme_version_number"] = version_num
+        return overall, details, reason
 
     def evaluate_scheme(
         self,
         citizen: CitizenMaster,
         scheme: SchemeMaster,
         facts_dict: dict[str, Any] | None = None,
+        rule_version: Any | None = None,
     ) -> Tuple[bool, dict[str, Any], str]:
         """
         Evaluate a single scheme for a citizen.
-        Dispatches to active AST rule version when configured, otherwise uses legacy rules.
         Accepts optional preloaded facts_dict for O(1) bulk fact resolution.
-        Returns: (overall_result, evaluation_details_jsonb, reason)
+        Accepts optional rule_version (SchemeRuleVersion) for explicit version pinning
+        (historical audit/backtesting).
+
+        Dual-mode dispatch:
+        1. If explicit rule_version is supplied -> evaluate that version's AST.
+        2. Else if active_rule_version_id / active_rule_version is configured -> validate ACTIVE status
+           and evaluate its canonical AST (no silent legacy fallback on missing/malformed active versions).
+        3. Else if scheme.rule_tree is set -> evaluate directly via AstEvaluator.
+        4. Otherwise -> _evaluate_scheme_legacy (2-level groups with Kleene tri-state semantics).
         """
-        # 1. Check for active published AST rule version or direct rule_tree
+        from app.services.ast_evaluator import AstEvaluator
+
+        # 1. Explicit historical/audit rule_version pinning
+        if rule_version is not None:
+            rule_tree = getattr(rule_version, "rule_tree", None)
+            if rule_tree is None:
+                evaluator = AstEvaluator(parameter_resolver=self._resolve_parameter)
+                overall, details, reason = evaluator._build_malformed_response(
+                    scheme.scheme_name,
+                    ["Supplied rule version contains no rule_tree."],
+                    rule_version=rule_version,
+                )
+                details["scheme_version"] = (
+                    getattr(rule_version, "version_number", None)
+                    or getattr(scheme, "scheme_version", 1)
+                )
+                return overall, details, reason
+            return self.evaluate_ast(
+                citizen=citizen,
+                scheme=scheme,
+                rule_tree=rule_tree,
+                facts_dict=facts_dict,
+                rule_version=rule_version,
+            )
+
+        # 2. Active governed SchemeRuleVersion check (ACTIVE contract)
         active_version_id = getattr(scheme, "active_rule_version_id", None)
         active_version = getattr(scheme, "active_rule_version", None)
 
         if active_version_id is not None or active_version is not None:
-            from app.services.ast_evaluator import AstEvaluator
             evaluator = AstEvaluator(parameter_resolver=self._resolve_parameter)
 
-            # Hardening 1: active_rule_version_id configured but relationship unloaded / missing
             if active_version is None:
                 overall, details, reason = evaluator._build_malformed_response(
                     scheme.scheme_name,
-                    [f"Active rule version ID '{active_version_id}' is configured on scheme '{scheme.scheme_name}' but the version record could not be loaded."],
+                    [
+                        f"Active rule version ID '{active_version_id}' is configured on scheme "
+                        f"'{scheme.scheme_name}' but the version record could not be loaded."
+                    ],
                 )
                 details["rule_version_id"] = str(active_version_id) if active_version_id else None
                 details["scheme_version"] = getattr(scheme, "scheme_version", 1)
                 return overall, details, reason
 
-            # Hardening 2: only PUBLISHED active rule versions are evaluated
-            status = getattr(active_version, "status", None)
-            if status and str(status).upper() != "PUBLISHED":
+            v_status = getattr(active_version, "status", None)
+            if v_status is not None and str(v_status).upper() != "ACTIVE":
                 overall, details, reason = evaluator._build_malformed_response(
                     scheme.scheme_name,
-                    [f"Active rule version '{getattr(active_version, 'version_id', active_version_id)}' has status '{status}', which is not PUBLISHED."],
+                    [
+                        f"Active rule version '{getattr(active_version, 'version_id', active_version_id)}' "
+                        f"has status '{v_status}', which is not ACTIVE."
+                    ],
+                    rule_version=active_version,
                 )
-                details["rule_version_id"] = str(getattr(active_version, "version_id", active_version_id))
-                details["scheme_version"] = getattr(active_version, "version_number", None) or getattr(scheme, "scheme_version", 1)
+                details["scheme_version"] = (
+                    getattr(active_version, "version_number", None)
+                    or getattr(scheme, "scheme_version", 1)
+                )
                 return overall, details, reason
 
             rule_tree = getattr(active_version, "rule_tree", None)
-            rule_version_id = getattr(active_version, "version_id", active_version_id)
-            scheme_version = getattr(active_version, "version_number", None) or getattr(scheme, "scheme_version", 1)
-
             if rule_tree is None:
                 overall, details, reason = evaluator._build_malformed_response(
                     scheme.scheme_name,
                     ["Active rule version is configured but contains no rule_tree."],
+                    rule_version=active_version,
                 )
-            else:
-                overall, details, reason = evaluator.evaluate_tree(
-                    tree=rule_tree,
-                    citizen=citizen,
-                    facts_dict=facts_dict,
-                    scheme_name=scheme.scheme_name,
+                details["scheme_version"] = (
+                    getattr(active_version, "version_number", None)
+                    or getattr(scheme, "scheme_version", 1)
                 )
-            details["rule_version_id"] = str(rule_version_id) if rule_version_id else None
-            details["scheme_version"] = scheme_version
-            return overall, details, reason
+                return overall, details, reason
 
-        elif hasattr(scheme, "rule_tree") and scheme.rule_tree is not None:
-            from app.services.ast_evaluator import AstEvaluator
-            evaluator = AstEvaluator(parameter_resolver=self._resolve_parameter)
-            overall, details, reason = evaluator.evaluate_tree(
-                tree=scheme.rule_tree,
+            return self.evaluate_ast(
                 citizen=citizen,
+                scheme=scheme,
+                rule_tree=rule_tree,
                 facts_dict=facts_dict,
-                scheme_name=scheme.scheme_name,
+                rule_version=active_version,
             )
-            details["rule_version_id"] = None
+
+        # 3. Direct rule_tree attribute fallback (e.g. unit test fixtures)
+        if getattr(scheme, "rule_tree", None) is not None:
+            overall, details, reason = self.evaluate_ast(
+                citizen=citizen,
+                scheme=scheme,
+                rule_tree=scheme.rule_tree,
+                facts_dict=facts_dict,
+            )
             details["scheme_version"] = getattr(scheme, "scheme_version", 1)
             return overall, details, reason
 
-        # 2. Legacy SchemeRuleGroup + SchemeEligibilityRule evaluation
+        # 4. Legacy SchemeRuleGroup + SchemeEligibilityRule evaluation
+        return self._evaluate_scheme_legacy(
+            citizen=citizen,
+            scheme=scheme,
+            facts_dict=facts_dict,
+        )
+
+    def _evaluate_scheme_legacy(
+        self,
+        citizen: CitizenMaster,
+        scheme: SchemeMaster,
+        facts_dict: dict[str, Any] | None = None,
+    ) -> Tuple[bool, dict[str, Any], str]:
+        """Existing legacy 2-level group/rule evaluation with Kleene tri-state outcomes."""
         group_results = []
         total_rules = 0
         passed_rules_count = 0

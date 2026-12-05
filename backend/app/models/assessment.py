@@ -96,10 +96,14 @@ class EligibilityAssessment(Base):
     confidence_score: Mapped[float | None] = mapped_column(Numeric(4, 3))
     # Engine version that produced this assessment (e.g. "v1.deterministic").
     assessment_version: Mapped[str | None] = mapped_column(String(50))
-    # Rule version and scheme version mapping
+    # Phase 3D: Pinned published scheme rule version
     rule_version_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("tbl_scheme_rule_version.version_id", ondelete="SET NULL"),
+        ForeignKey(
+            "tbl_scheme_rule_version.version_id",
+            ondelete="SET NULL",
+            name="fk_assessment_rule_version",
+        ),
         nullable=True,
     )
     scheme_version_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -129,3 +133,7 @@ class EligibilityAssessment(Base):
     def __repr__(self) -> str:
         status = self.eligibility_status or ("ELIGIBLE" if self.eligibility_result else "INELIGIBLE")
         return f"<EligibilityAssessment {self.citizen_id} → {self.scheme_id}: {status}>"
+
+
+# Deferred import to avoid circular reference
+from app.models.scheme_rule_version import SchemeRuleVersion  # noqa: E402, F401

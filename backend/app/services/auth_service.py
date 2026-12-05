@@ -12,6 +12,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
+from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.exc import NoInspectionAvailable
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.password import hash_password, verify_password
@@ -262,8 +264,14 @@ class AuthService:
         return user
 
     async def get_roles_for_user(self, user: UserAccount) -> list[str]:
-        if hasattr(user, "roles") and user.roles is not None:
-            return [r.role for r in user.roles]
+        try:
+            state = sa_inspect(user)
+            if "roles" not in state.unloaded and user.roles is not None:
+                return [r.role for r in user.roles]
+        except NoInspectionAvailable:
+            roles_attr = getattr(user, "roles", None)
+            if isinstance(roles_attr, (list, tuple)):
+                return [getattr(r, "role", r) for r in roles_attr]
         return await self.users.get_roles(user.user_id)
 
     async def get_citizen_for_user(self, user: UserAccount) -> CitizenMaster | None:

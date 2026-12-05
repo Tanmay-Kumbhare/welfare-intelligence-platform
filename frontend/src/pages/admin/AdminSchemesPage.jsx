@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import Button from "../../components/ui/Button";
 import Card from "../../components/ui/Card";
 import Input from "../../components/ui/Input";
 import Select from "../../components/ui/Select";
 import Badge from "../../components/ui/Badge";
-import { EmptyState, ErrorState, LoadingState } from "../../components/ui/StatusStates";
+import AdminListTable from "../../components/admin/AdminListTable";
+import useAdminList from "../../components/admin/useAdminList";
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
 import useAdminDraft from "../../components/admin/useAdminDraft";
 import { extractApiErrorMessage } from "../../utils/apiError";
@@ -296,150 +297,151 @@ export function CreateSchemeForm({ onCreated }) {
   );
 }
 
-export function SchemeRow({ scheme, onChanged, onError }) {
+export default function AdminSchemesPage() {
   const { t } = useLanguage();
-  const [confirming, setConfirming] = useState(null); // null | "archive" | "restore"
+  const list = useAdminList("/admin/schemes", {
+    initialSortBy: "name",
+    initialSortOrder: "asc",
+    initialFilters: { status: "ALL", category: "ALL", verified: "ALL" },
+  });
+  const [bannerError, setBannerError] = useState("");
+  const [actionNotice, setActionNotice] = useState("");
+  // { scheme, action } while the archive/restore confirmation is open.
+  const [pendingToggle, setPendingToggle] = useState(null);
   const [busy, setBusy] = useState(false);
   const [rowError, setRowError] = useState("");
 
+  const clearFilters = () => {
+    list.resetFilters();
+    list.setFilter("status", "ALL");
+  };
+
   const runToggle = async () => {
+    if (!pendingToggle) return;
+    const { scheme, action } = pendingToggle;
     setBusy(true);
     setRowError("");
+    setBannerError("");
     try {
-      if (confirming === "archive") {
+      if (action === "archive") {
         await adminService.archiveScheme(scheme.scheme_id);
+        setActionNotice(`“${scheme.scheme_name}” archived — hidden from citizens.`);
       } else {
         await adminService.restoreScheme(scheme.scheme_id);
+        setActionNotice(`“${scheme.scheme_name}” restored — visible to citizens again.`);
       }
-      setConfirming(null);
-      onChanged();
+      setPendingToggle(null);
+      list.reload();
     } catch (requestError) {
       const message = extractApiErrorMessage(requestError, "Action failed.");
       setRowError(message);
-      onError?.(message);
-      setConfirming(null);
+      setBannerError(message);
     } finally {
       setBusy(false);
     }
   };
 
-  const active = scheme.status === "ACTIVE";
-
-  return (
-    <Card>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <Link
+  const columns = [
+    {
+      key: "scheme_name",
+      label: "Scheme",
+      sortKey: "name",
+      render: (scheme) => (
+        <Link
+          to={`/admin/schemes/${scheme.scheme_id}`}
+          className="text-accent-ink hover:underline"
+        >
+          {scheme.scheme_name}
+        </Link>
+      ),
+    },
+    {
+      key: "department_name",
+      label: "Department",
+      className: "text-xs text-ink-soft",
+      render: (scheme) => scheme.department_name || "—",
+    },
+    {
+      key: "scheme_category",
+      label: "Category",
+      className: "text-xs text-ink-soft",
+      render: (scheme) =>
+        scheme.scheme_category ? <Badge pill>{scheme.scheme_category}</Badge> : "—",
+    },
+    {
+      key: "status",
+      label: "Status",
+      sortKey: "status",
+      render: (scheme) => (
+        <Badge variant={STATUS_BADGE_VARIANT[scheme.status] || "neutral"}>
+          {scheme.status}
+        </Badge>
+      ),
+    },
+    {
+      key: "last_verified_at",
+      label: "Verified",
+      sortKey: "verified",
+      className: "text-xs",
+      render: (scheme) =>
+        scheme.last_verified_at ? (
+          <span className="text-ok-ink">
+            {new Date(scheme.last_verified_at).toLocaleDateString()}
+          </span>
+        ) : (
+          <span className="text-accent-ink">unverified</span>
+        ),
+    },
+    {
+      key: "rule_count",
+      label: "Rules",
+      className: "text-xs text-ink-soft",
+      render: (scheme) => scheme.rule_count ?? 0,
+    },
+    {
+      key: "document_count",
+      label: "Docs",
+      className: "text-xs text-ink-soft",
+      render: (scheme) => scheme.document_count ?? 0,
+    },
+    {
+      key: "last_updated_at",
+      label: "Updated",
+      sortKey: "updated",
+      className: "text-xs text-ink-soft",
+      render: (scheme) =>
+        scheme.last_updated_at
+          ? new Date(scheme.last_updated_at).toLocaleDateString()
+          : "—",
+    },
+    {
+      key: "actions",
+      label: "Actions",
+      render: (scheme) => {
+        const active = scheme.status === "ACTIVE";
+        return (
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant="ghost"
               to={`/admin/schemes/${scheme.scheme_id}`}
-              className="text-lg text-accent-ink hover:underline"
             >
-              {scheme.scheme_name}
-            </Link>
-            <Badge variant={STATUS_BADGE_VARIANT[scheme.status] || "neutral"}>
-              {scheme.status}
-            </Badge>
-            {scheme.scheme_category && (
-              <Badge pill>{scheme.scheme_category}</Badge>
-            )}
-            {scheme.target_persona && <Badge pill>{scheme.target_persona}</Badge>}
+              Open
+            </Button>
+            <Button
+              size="sm"
+              variant={active ? "secondary" : "primary"}
+              onClick={() =>
+                setPendingToggle({ scheme, action: active ? "archive" : "restore" })
+              }
+            >
+              {active ? "Archive" : "Restore"}
+            </Button>
           </div>
-          <p className="text-xs text-ink-soft mt-1">
-            {scheme.department_name || "No department recorded"} ·{" "}
-            {scheme.rule_count ?? 0} rule{(scheme.rule_count ?? 0) === 1 ? "" : "s"} ·{" "}
-            {(scheme.rule_count ?? 0) === 0 && active ? (
-              <span className="text-accent-ink">no eligibility rules yet</span>
-            ) : null}
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Button size="sm" variant="ghost" to={`/admin/schemes/${scheme.scheme_id}`}>
-            {t("admin.open_detail", "Open detail")}
-          </Button>
-          <Button
-            size="sm"
-            variant={active ? "secondary" : "primary"}
-            onClick={() => setConfirming(active ? "archive" : "restore")}
-          >
-            {active ? t("admin.archive", "Archive") : t("admin.restore", "Restore")}
-          </Button>
-        </div>
-      </div>
-
-      {rowError && <p className="text-sm text-excl-ink mt-3">{rowError}</p>}
-
-      {confirming && (
-        <ConfirmDialog
-          danger={confirming === "archive"}
-          title={confirming === "archive" ? t("admin.archive_confirm_title", "Archive this scheme?") : t("admin.restore_confirm_title", "Restore this scheme?")}
-          busy={busy}
-          onConfirm={runToggle}
-          onCancel={() => setConfirming(null)}
-          body={
-            <>
-              <p>
-                {confirming === "archive" ? (
-                  <>
-                    <strong>{scheme.scheme_name}</strong> becomes INACTIVE and
-                    disappears from all citizen-facing listings.
-                  </>
-                ) : (
-                  <>
-                    <strong>{scheme.scheme_name}</strong> becomes ACTIVE and is
-                    visible to citizens again.
-                  </>
-                )}
-              </p>
-              <p>
-                Reversible. Assessments, source documents and provenance are
-                never touched by archive/restore.
-              </p>
-            </>
-          }
-        />
-      )}
-    </Card>
-  );
-}
-
-export default function AdminSchemesPage() {
-  const { t } = useLanguage();
-  const [schemes, setSchemes] = useState(null);
-  const [error, setError] = useState("");
-  const [bannerError, setBannerError] = useState("");
-  const [actionNotice, setActionNotice] = useState("");
-  const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("ALL");
-
-  const load = useCallback(() => {
-    adminService
-      .listSchemes()
-      .then((response) => setSchemes(response.data))
-      .catch((requestError) =>
-        setError(extractApiErrorMessage(requestError, "Could not load schemes."))
-      );
-  }, []);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  // The list API returns the full catalogue without server-side filters, so
-  // search/filter are local projections — not invented backend behaviour.
-  const visible = (schemes || []).filter((scheme) => {
-    if (statusFilter !== "ALL" && scheme.status !== statusFilter) return false;
-    if (!search.trim()) return true;
-    const haystack = [
-      scheme.scheme_name,
-      scheme.department_name,
-      scheme.scheme_category,
-      scheme.benefit_description,
-    ]
-      .filter(Boolean)
-      .join(" ")
-      .toLowerCase();
-    return haystack.includes(search.trim().toLowerCase());
-  });
+        );
+      },
+    },
+  ];
 
   return (
     <div>
@@ -455,7 +457,7 @@ export default function AdminSchemesPage() {
             setActionNotice(
               t("admin.scheme_created_notice", "Scheme “{name}” created — open it to add rules and required documents.", { name: created.scheme_name })
             );
-            load();
+            list.reload();
           }}
         />
       </div>
@@ -472,62 +474,135 @@ export default function AdminSchemesPage() {
           </button>
         </div>
       )}
-      {bannerError && <p className="text-sm text-excl-ink mb-4">{bannerError}</p>}
+      {bannerError && (
+        <p role="alert" className="text-sm text-excl-ink mb-4">
+          {bannerError}
+        </p>
+      )}
 
       <div className="flex gap-3 items-end mb-5 flex-wrap">
         <div className="w-full md:w-72">
           <Input
             id="scheme-search"
-            label={t("admin.search", "Search")}
-            placeholder={t("admin.scheme_search_placeholder", "Name, department, category…")}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            label="Search"
+            placeholder="Name, department, category…"
+            value={list.search}
+            onChange={(event) => list.setSearch(event.target.value)}
           />
         </div>
         <Select
           id="scheme-status-filter"
-          label={t("admin.status", "Status")}
-          className="w-44"
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
+          label="Status"
+          className="w-40"
+          value={list.filters.status || "ALL"}
+          onChange={(event) => list.setFilter("status", event.target.value)}
         >
           <option value="ALL">ALL</option>
           {SCHEME_STATUSES.map((status) => (
-            <option key={status} value={status}>{status}</option>
+            <option key={status} value={status}>
+              {status}
+            </option>
           ))}
         </Select>
-        {schemes && (
-          <p className="text-xs text-ink-soft pb-6">
-            {visible.length} of {schemes.length} scheme
-            {schemes.length === 1 ? "" : "s"} shown
-          </p>
+        <Select
+          id="scheme-category-filter"
+          label="Category"
+          className="w-48"
+          value={list.filters.category || "ALL"}
+          onChange={(event) => list.setFilter("category", event.target.value)}
+        >
+          <option value="ALL">ALL</option>
+          {SCHEME_CATEGORIES.map((category) => (
+            <option key={category} value={category}>
+              {category}
+            </option>
+          ))}
+        </Select>
+        <Select
+          id="scheme-verified-filter"
+          label="Verification"
+          className="w-44"
+          value={list.filters.verified || "ALL"}
+          onChange={(event) => list.setFilter("verified", event.target.value)}
+        >
+          <option value="ALL">ALL</option>
+          <option value="true">Verified</option>
+          <option value="false">Unverified</option>
+        </Select>
+        {list.hasFilters && (
+          <div className="pb-6">
+            <Button variant="ghost" size="sm" onClick={clearFilters}>
+              Clear filters
+            </Button>
+          </div>
         )}
+        <p className="text-xs text-ink-soft pb-6" data-testid="schemes-total">
+          {list.loading
+            ? "Loading…"
+            : `${list.total} scheme${list.total === 1 ? "" : "s"}`}
+        </p>
       </div>
 
-      {error && !schemes ? (
-        <ErrorState title={t("schemes.error_title", "Unable to load schemes")} message={error} onRetry={load} />
-      ) : !schemes ? (
-        <LoadingState label={t("schemes.loading", "Loading schemes...")} />
-      ) : visible.length === 0 ? (
-        <EmptyState
-          title={schemes.length === 0 ? t("admin.no_schemes_yet", "No schemes yet") : t("admin.no_schemes_match", "No schemes match")}
-          message={
-            schemes.length === 0
-              ? t("admin.create_first_scheme", "Create the first scheme above.")
-              : t("admin.adjust_filters", "Adjust the search or status filter.")
+      {rowError && <p className="text-sm text-excl-ink mb-4">{rowError}</p>}
+
+      <AdminListTable
+        columns={columns}
+        rows={list.items}
+        rowKey={(scheme) => scheme.scheme_id}
+        loading={list.loading}
+        error={list.error}
+        onRetry={list.reload}
+        emptyTitle={list.hasFilters ? "No schemes match" : "No schemes yet"}
+        emptyMessage={
+          list.hasFilters
+            ? "Try changing the search term or filters."
+            : "Create the first scheme above."
+        }
+        sortBy={list.sortBy}
+        sortOrder={list.sortOrder}
+        onSort={list.toggleSort}
+        page={list.page}
+        pageSize={list.pageSize}
+        total={list.total}
+        totalPages={list.totalPages}
+        onPage={list.setPage}
+        onPageSize={list.setPageSize}
+      />
+
+      {pendingToggle && (
+        <ConfirmDialog
+          danger={pendingToggle.action === "archive"}
+          title={
+            pendingToggle.action === "archive"
+              ? "Archive this scheme?"
+              : "Restore this scheme?"
+          }
+          confirmLabel={pendingToggle.action === "archive" ? "Archive" : "Restore"}
+          busy={busy}
+          onConfirm={runToggle}
+          onCancel={() => setPendingToggle(null)}
+          body={
+            <>
+              <p>
+                {pendingToggle.action === "archive" ? (
+                  <>
+                    <strong>{pendingToggle.scheme.scheme_name}</strong> becomes
+                    INACTIVE and disappears from all citizen-facing listings.
+                  </>
+                ) : (
+                  <>
+                    <strong>{pendingToggle.scheme.scheme_name}</strong> becomes
+                    ACTIVE and is visible to citizens again.
+                  </>
+                )}
+              </p>
+              <p>
+                Reversible. Assessments, source documents and provenance are
+                never touched by archive/restore.
+              </p>
+            </>
           }
         />
-      ) : (
-        <div className="space-y-4">
-          {visible.map((scheme) => (
-            <SchemeRow
-              key={scheme.scheme_id}
-              scheme={scheme}
-              onChanged={load}
-              onError={setBannerError}
-            />
-          ))}
-        </div>
       )}
     </div>
   );

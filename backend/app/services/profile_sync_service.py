@@ -18,6 +18,12 @@ Two operations, one authority:
         new tables, no duplicate mapping logic, no changes to the
         eligibility engine or normalization service.
 
+        Execution is fully batched for remote databases: one SELECT for
+        all open facts, in-memory compare/mutate, one bulk INSERT for new
+        facts, one SELECT + one bulk INSERT for provenance, one SELECT +
+        at most one INSERT for derivations — a handful of round trips
+        instead of 2-3 per fact.
+
     compute_prefill(citizen_id, questions)
         For each form question with a profile_field, return the value
         stored in the citizen's profile so the welfare form can prefill
@@ -33,6 +39,7 @@ from typing import Any, Sequence
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.citizen import CitizenMaster
+from app.models.profile_fact import ProfileFact, ProfileFactProvenance
 from app.repositories.profile_repository import ProfileRepository, SINGLETON_DOMAINS
 from app.services.profile_mapping import (
     DERIVATION_RULES,
@@ -102,14 +109,32 @@ class ProfileSyncService:
         summary: dict[str, Any] = {"facts_updated": [], "skipped_verified": []}
         source = "USER_INPUT"  # self-reported profile edit
 
-        # Batch-load every open fact once.
-        syncable = [
-            (key, entry)
-            for key, entry in _iter_syncable_entries()
-        ]
+        syncable = list(_iter_syncable_entries())
         fact_codes = {entry.fact_code for _, entry in syncable if entry.fact_code}
-        open_facts = await self.profiles.get_open_facts(citizen_id, list(fact_codes))
 
+        # ONE batched SELECT for every open fact this run may touch.
+        open_facts: dict[str, ProfileFact] = {}
+        if fact_codes:
+            open_facts = await self.profiles.get_open_facts(citizen_id, list(fact_codes))
+
+        # Rows to bulk-insert at the end of the derive phase (one flush),
+        # indexed by fact_code so later phases can dedup against them.
+        new_fact_rows: list[dict[str, Any]] = []
+        pending_by_code: dict[str, dict[str, Any]] = {}
+        existing_edit_facts: dict[str, ProfileFact] = {}  # fact_code -> mutated open fact
+        phase1_new_codes: list[str] = []  # phase-1 created codes → get PROFILE_EDIT provenance
+
+        def _note_updated(code: str) -> None:
+            if code not in summary["facts_updated"]:
+                summary["facts_updated"].append(code)
+
+        def _note_skipped(code: str) -> None:
+            if code not in summary["skipped_verified"]:
+                summary["skipped_verified"].append(code)
+
+        # ----------------------------------------------------------------
+        # Phase 1 — canonical column facts (identity + singleton profiles)
+        # ----------------------------------------------------------------
         for key, entry in syncable:
             fact_code = entry.fact_code
             if fact_code is None:
@@ -122,22 +147,23 @@ class ProfileSyncService:
             if existing is None:
                 if serialized is None:
                     continue  # nothing to create from an empty profile field
-                new_fact = await self.profiles.create_fact(
-                    citizen_id=citizen_id,
-                    fact_code=fact_code,
-                    fact_value=serialized,
-                    data_type=entry.data_type,
-                    source=source,
-                    verified=False,
+                new_fact_rows.append(
+                    {
+                        "citizen_id": citizen_id,
+                        "fact_code": fact_code,
+                        "fact_value": serialized,
+                        "data_type": entry.data_type,
+                        "source": source,
+                        "verified": False,
+                    }
                 )
-                open_facts[fact_code] = new_fact
-                summary["facts_updated"].append(fact_code)
-                await self._add_provenance(citizen_id, fact_code)
+                pending_by_code[fact_code] = new_fact_rows[-1]
+                _note_updated(fact_code)
+                phase1_new_codes.append(fact_code)
                 continue
 
             if existing.verified and source not in _VERIFIED_SOURCES:
-                if fact_code not in summary["skipped_verified"]:
-                    summary["skipped_verified"].append(fact_code)
+                _note_skipped(fact_code)
                 continue
 
             if existing.fact_value != serialized:
@@ -148,21 +174,92 @@ class ProfileSyncService:
                 existing.fact_value = serialized
                 existing.data_type = entry.data_type
                 existing.source = source
-                if fact_code not in summary["facts_updated"]:
-                    summary["facts_updated"].append(fact_code)
-                await self._add_provenance(citizen_id, fact_code)
+                _note_updated(fact_code)
+                existing_edit_facts[fact_code] = existing
 
-        # Synchronize repeatable education facts
-        await self._sync_education_facts(citizen, summary)
+        # ----------------------------------------------------------------
+        # Phase 2 — repeatable education facts (batched lookup/compare)
+        # ----------------------------------------------------------------
+        await self._sync_education_facts(citizen, summary, new_fact_rows, pending_by_code)
 
-        await self._rerun_derivations(citizen_id, summary)
+        # ----------------------------------------------------------------
+        # Phase 3 — one bulk INSERT for every new fact row
+        # ----------------------------------------------------------------
+        created_facts = await self.profiles.create_facts(new_fact_rows)
+        created_by_code = {fact.fact_code: fact for fact in created_facts}
+        new_fact_rows.clear()  # derivations append to a fresh list below
+
+        # ----------------------------------------------------------------
+        # Phase 4 — provenance, batched (single SELECT + single INSERT)
+        # ----------------------------------------------------------------
+        # Facts touched in phase 1 (created or value-mutated) get the same
+        # PROFILE_EDIT provenance rows the per-fact path used to add —
+        # deduplicated on the reference so repeated edits never stack
+        # duplicates.
+        # Only phase-1 codes get provenance (education facts never had
+        # PROFILE_EDIT provenance in the original per-fact path).
+        prov_codes = sorted(
+            [code for code in phase1_new_codes if code in created_by_code]
+            + list(existing_edit_facts)
+        )
+        provenance_rows: list[dict[str, Any]] = []
+
+        if prov_codes:
+            refs = [f"PROFILE_EDIT:{code}" for code in prov_codes]
+            # Lookup only existing-fact provenance: brand-new facts cannot
+            # have a PROFILE_EDIT row yet.
+            existing_ids = [existing_edit_facts[code].fact_id for code in existing_edit_facts]
+            known = await self.profiles.get_provenance_by_references(existing_ids, refs)
+
+            for code in prov_codes:
+                fact = existing_edit_facts.get(code) or created_by_code.get(code)  # phase-1 created fact
+                if fact is None:
+                    continue
+                reference = f"PROFILE_EDIT:{code}"
+                if (fact.fact_id, reference) in known:
+                    continue
+                provenance_rows.append(
+                    {
+                        "fact_id": fact.fact_id,
+                        "source_type": "USER_INPUT",
+                        "source_reference": reference,
+                        "source_text": f"{code} updated from a direct citizen profile edit",
+                        "form_answer_id": None,
+                        "verification_status": "PENDING",
+                    }
+                )
+            if provenance_rows:
+                await self.profiles.add_provenances(provenance_rows)
+
+        # ----------------------------------------------------------------
+        # Phase 5 — derivations, batched (single SELECT + at most one INSERT)
+        # ----------------------------------------------------------------
+        facts_by_code: dict[str, ProfileFact] = dict(open_facts)
+        facts_by_code.update(created_by_code)
+        derived_rows: list[dict[str, Any]] = []
+        await self._rerun_derivations(citizen_id, summary, facts_by_code, derived_rows)
+        if derived_rows:
+            # Derivation rows receive their single bulk INSERT here.
+            created_derived = await self.profiles.create_facts(derived_rows)
+            facts_by_code.update({f.fact_code: f for f in created_derived})
+
         await self.db.flush()
         summary["facts_updated"] = sorted(set(summary["facts_updated"]))
         summary["skipped_verified"] = sorted(set(summary["skipped_verified"]))
         return summary
 
-    async def _sync_education_facts(self, citizen: CitizenMaster, summary: dict[str, Any]) -> None:
-        """Derive and synchronize facts from repeatable education records."""
+    async def _sync_education_facts(
+        self,
+        citizen: CitizenMaster,
+        summary: dict[str, Any],
+        new_fact_rows: list[dict[str, Any]],
+        pending_by_code: dict[str, dict[str, Any]],
+    ) -> None:
+        """Derive and synchronize facts from repeatable education records.
+
+        Batched: builds the full desired-facts list in memory, then applies
+        get-or-update against one pre-loaded slice instead of one SELECT per
+        code (see _apply_desired_facts)."""
         records = citizen.education_records or []
         if not records:
             return
@@ -181,8 +278,11 @@ class ProfileSyncService:
         # 1. Determine highest education level
         highest_rec = max(records, key=lambda r: level_weights.get(r.level.upper(), 0))
         highest_level = highest_rec.level.upper()
-        await self._set_or_update_fact(citizen.citizen_id, "EDUCATION_LEVEL", highest_level, "STRING", summary)
-        await self._set_or_update_fact(citizen.citizen_id, "HIGHEST_EDUCATION_LEVEL", highest_level, "STRING", summary)
+
+        desired: list[tuple[str, str, str]] = [
+            ("EDUCATION_LEVEL", highest_level, "STRING"),
+            ("HIGHEST_EDUCATION_LEVEL", highest_level, "STRING"),
+        ]
 
         # Backward compatibility with demographic_profile
         if citizen.demographic_profile is not None:
@@ -191,72 +291,118 @@ class ProfileSyncService:
         # 2. 10th / SSC percentage
         ssc_rec = next((r for r in records if "10" in r.level.upper() or "SSC" in r.level.upper()), None)
         if ssc_rec and ssc_rec.percentage is not None:
-            await self._set_or_update_fact(citizen.citizen_id, "TENTH_PERCENTAGE", str(float(ssc_rec.percentage)), "DECIMAL", summary)
+            desired.append(("TENTH_PERCENTAGE", str(float(ssc_rec.percentage)), "DECIMAL"))
 
         # 3. 12th / HSC percentage
         hsc_rec = next((r for r in records if "12" in r.level.upper() or "HSC" in r.level.upper()), None)
         if hsc_rec and hsc_rec.percentage is not None:
-            await self._set_or_update_fact(citizen.citizen_id, "TWELFTH_PERCENTAGE", str(float(hsc_rec.percentage)), "DECIMAL", summary)
+            desired.append(("TWELFTH_PERCENTAGE", str(float(hsc_rec.percentage)), "DECIMAL"))
 
         # 4. Current education facts
         curr_rec = next((r for r in records if r.is_current), None) or highest_rec
         if curr_rec:
-            await self._set_or_update_fact(citizen.citizen_id, "CURRENT_EDUCATION_LEVEL", curr_rec.level, "STRING", summary)
+            desired.append(("CURRENT_EDUCATION_LEVEL", curr_rec.level, "STRING"))
             details = curr_rec.details or {}
             degree = details.get("degree") or details.get("course_name") or details.get("course_trade")
             if degree:
-                await self._set_or_update_fact(citizen.citizen_id, "CURRENT_DEGREE", str(degree), "STRING", summary)
+                desired.append(("CURRENT_DEGREE", str(degree), "STRING"))
             branch = details.get("branch") or details.get("stream") or details.get("specialization")
             if branch:
-                await self._set_or_update_fact(citizen.citizen_id, "CURRENT_BRANCH", str(branch), "STRING", summary)
+                desired.append(("CURRENT_BRANCH", str(branch), "STRING"))
             curr_year = details.get("current_year") or details.get("year_of_study")
             if curr_year:
-                await self._set_or_update_fact(citizen.citizen_id, "CURRENT_YEAR", str(curr_year), "STRING", summary)
+                desired.append(("CURRENT_YEAR", str(curr_year), "STRING"))
             semester = details.get("current_semester")
             if semester:
-                await self._set_or_update_fact(citizen.citizen_id, "CURRENT_SEMESTER", str(semester), "STRING", summary)
+                desired.append(("CURRENT_SEMESTER", str(semester), "STRING"))
             if curr_rec.percentage is not None:
-                await self._set_or_update_fact(citizen.citizen_id, "GRADUATION_PERCENTAGE", str(float(curr_rec.percentage)), "DECIMAL", summary)
+                desired.append(("GRADUATION_PERCENTAGE", str(float(curr_rec.percentage)), "DECIMAL"))
             cgpa = details.get("cgpa")
             if cgpa is not None:
-                await self._set_or_update_fact(citizen.citizen_id, "GRADUATION_CGPA", str(cgpa), "DECIMAL", summary)
+                desired.append(("GRADUATION_CGPA", str(cgpa), "DECIMAL"))
 
-    async def _set_or_update_fact(
+        await self._apply_desired_facts(
+            citizen.citizen_id, desired, summary, new_fact_rows, pending_by_code, source="USER_INPUT"
+        )
+
+    async def _apply_desired_facts(
         self,
         citizen_id: uuid.UUID,
-        fact_code: str,
-        value: str,
-        data_type: str,
+        desired: Sequence[tuple[str, str, str]],
         summary: dict[str, Any],
+        new_fact_rows: list[dict[str, Any]],
+        pending_by_code: dict[str, dict[str, Any]],
+        source: str,
     ) -> None:
-        """Helper to create or update an open fact."""
-        existing = await self.profiles.get_open_fact(citizen_id, fact_code)
-        if existing is None:
-            await self.profiles.create_fact(
-                citizen_id=citizen_id,
-                fact_code=fact_code,
-                fact_value=value,
-                data_type=data_type,
-                source="USER_INPUT",
-                verified=False,
-            )
-            summary["facts_updated"].append(fact_code)
-        elif existing.fact_value != value and not existing.verified:
-            existing.fact_value = value
-            existing.data_type = data_type
-            if fact_code not in summary["facts_updated"]:
-                summary["facts_updated"].append(fact_code)
+        """Get-or-update a batch of facts with ONE SELECT for the whole group.
 
-    async def _rerun_derivations(self, citizen_id: uuid.UUID, summary: dict[str, Any]) -> None:
+        New rows are appended to ``new_fact_rows`` for the caller's single
+        bulk INSERT; mutations happen in place on loaded instances."""
+        codes = [code for code, _, _ in desired]
+        open_facts = await self.profiles.get_open_facts(citizen_id, codes)
+
+        for code, value, data_type in desired:
+            existing = open_facts.get(code)
+            if existing is None:
+                pending = pending_by_code.get(code)
+                if pending is not None:
+                    # Phase 1 already queued this code — update the pending
+                    # row in place instead of queueing a duplicate (the
+                    # partial unique index on (citizen, code) would reject it).
+                    if pending["fact_value"] != value:
+                        pending["fact_value"] = value
+                        pending["data_type"] = data_type
+                        if code not in summary["facts_updated"]:
+                            summary["facts_updated"].append(code)
+                    continue
+                new_fact_rows.append(
+                    {
+                        "citizen_id": citizen_id,
+                        "fact_code": code,
+                        "fact_value": value,
+                        "data_type": data_type,
+                        "source": source,
+                        "verified": False,
+                    }
+                )
+                if code not in summary["facts_updated"]:
+                    summary["facts_updated"].append(code)
+                pending_by_code[code] = new_fact_rows[-1]
+            elif existing.fact_value != value and not existing.verified:
+                existing.fact_value = value
+                existing.data_type = data_type
+                if code not in summary["facts_updated"]:
+                    summary["facts_updated"].append(code)
+
+    async def _rerun_derivations(
+        self,
+        citizen_id: uuid.UUID,
+        summary: dict[str, Any],
+        facts_by_code: dict[str, ProfileFact],
+        new_fact_rows: list[dict[str, Any]],
+    ) -> None:
         """Re-apply DERIVATION_RULES so chained facts track their sources —
-        e.g. DOB changed → AGE and SENIOR_CITIZEN must move with it."""
+        e.g. DOB changed → AGE and SENIOR_CITIZEN must move with it.
+
+        Reads every source/derived fact from the pre-loaded ``facts_by_code``
+        map (no per-rule SELECT); new derived facts are appended to
+        ``new_fact_rows`` for the caller's single bulk INSERT."""
         # A fact row needs provenance only once; derivations reference the
         # deterministic rule, and re-runs are deduplicated on the reference.
+        needed: set[str] = set()
+        for rule in DERIVATION_RULES:
+            needed.update(rule.source_facts)
+            needed.add(rule.derived_fact)
+        missing = needed - set(facts_by_code)
+        if missing:
+            facts_by_code.update(await self.profiles.get_open_facts(citizen_id, list(missing)))
+
+        derived_rows: list[dict[str, Any]] = []
         for rule in DERIVATION_RULES:
             facts: dict[str, str | None] = {}
             ok = True
             for code in rule.source_facts:
-                fact = await self.profiles.get_open_fact(citizen_id, code)
+                fact = facts_by_code.get(code)
                 if fact is None or not fact.fact_value:
                     ok = False
                     break
@@ -270,17 +416,20 @@ class ProfileSyncService:
             if value is None:
                 continue
             serialized = canonical_fact_value(rule.data_type, value)
-            existing = await self.profiles.get_open_fact(citizen_id, rule.derived_fact)
+            existing = facts_by_code.get(rule.derived_fact)
             if existing is None:
-                await self.profiles.create_fact(
-                    citizen_id=citizen_id,
-                    fact_code=rule.derived_fact,
-                    fact_value=serialized,
-                    data_type=rule.data_type,
-                    source="SYSTEM_DERIVED",
-                    verified=False,
+                derived_rows.append(
+                    {
+                        "citizen_id": citizen_id,
+                        "fact_code": rule.derived_fact,
+                        "fact_value": serialized,
+                        "data_type": rule.data_type,
+                        "source": "SYSTEM_DERIVED",
+                        "verified": False,
+                    }
                 )
-                summary["facts_updated"].append(rule.derived_fact)
+                if rule.derived_fact not in summary["facts_updated"]:
+                    summary["facts_updated"].append(rule.derived_fact)
             elif existing.fact_value != serialized and not existing.verified:
                 existing.fact_value = serialized
                 existing.data_type = rule.data_type
@@ -290,24 +439,7 @@ class ProfileSyncService:
                 if rule.derived_fact not in summary["skipped_verified"]:
                     summary["skipped_verified"].append(rule.derived_fact)
 
-    async def _add_provenance(self, citizen_id: uuid.UUID, fact_code: str) -> None:
-        """Attach one provenance row per synced fact, deduplicated on the
-        reference so repeated edits never stack duplicates."""
-        fact = await self.profiles.get_open_fact(citizen_id, fact_code)
-        if fact is None:
-            return
-        reference = f"PROFILE_EDIT:{fact_code}"
-        existing = await self.profiles.get_provenance_by_reference(fact.fact_id, reference)
-        if existing is not None:
-            return
-        await self.profiles.add_provenance(
-            fact_id=fact.fact_id,
-            source_type="USER_INPUT",
-            source_reference=reference,
-            source_text=f"{fact_code} updated from a direct citizen profile edit",
-            form_answer_id=None,
-            verification_status="PENDING",
-        )
+        new_fact_rows.extend(derived_rows)
 
     async def _load_citizen(self, citizen_id: uuid.UUID) -> CitizenMaster | None:
         """Eager-load the citizen with all three profile singletons — lazy

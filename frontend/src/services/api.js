@@ -122,11 +122,12 @@ export const citizenService = {
     }
     return cachedGet(api, `/citizens/${id}`);
   },
-  update: async (id, data) => {
+  update: async (id, data, config) => {
     if (!id || id === "null" || id === "undefined") {
       return Promise.reject(new Error("Invalid citizen ID"));
     }
-    const res = await api.put(`/citizens/${id}`, data);
+    // step-by-step wizard saves pass config = { params: { skip_fact_sync: true } }
+    const res = await api.put(`/citizens/${id}`, data, config);
     invalidateClientCache(`/citizens/${id}`);
     invalidateClientCache("/auth/me");
     return res;
@@ -138,18 +139,18 @@ export const citizenService = {
     return api.get(`/citizens/audit/${citizenId}`);
   },
   getEducation: (citizenId) => api.get(`/citizens/${citizenId}/education`),
-  addEducation: async (citizenId, data) => {
-    const res = await api.post(`/citizens/${citizenId}/education`, data);
+  addEducation: async (citizenId, data, config) => {
+    const res = await api.post(`/citizens/${citizenId}/education`, data, config);
     invalidateClientCache(`/citizens/${citizenId}`);
     return res;
   },
-  updateEducation: async (citizenId, recordId, data) => {
-    const res = await api.put(`/citizens/${citizenId}/education/${recordId}`, data);
+  updateEducation: async (citizenId, recordId, data, config) => {
+    const res = await api.put(`/citizens/${citizenId}/education/${recordId}`, data, config);
     invalidateClientCache(`/citizens/${citizenId}`);
     return res;
   },
-  deleteEducation: async (citizenId, recordId) => {
-    const res = await api.delete(`/citizens/${citizenId}/education/${recordId}`);
+  deleteEducation: async (citizenId, recordId, config) => {
+    const res = await api.delete(`/citizens/${citizenId}/education/${recordId}`, config);
     invalidateClientCache(`/citizens/${citizenId}`);
     return res;
   },
@@ -216,6 +217,26 @@ export const adminService = {
     invalidateClientCache("/forms");
     return res;
   },
+  listAuditLogs: (params) => api.get("/admin/audit-logs", { params }),
+  getAuditLog: (auditId) => api.get(`/admin/audit-logs/${auditId}`),
+  extractRulesFromSnapshot: (snapshotId, data) =>
+    api.post(`/admin/snapshots/${snapshotId}/extract-rules`, data || {}),
+  listSnapshotCandidates: (snapshotId, params) =>
+    api.get(`/admin/snapshots/${snapshotId}/candidates`, { params }),
+  listRuleCandidates: (params) => api.get("/admin/rule-candidates", { params }),
+  getRuleCandidate: (candidateId) => api.get(`/admin/rule-candidates/${candidateId}`),
+  updateRuleCandidate: (candidateId, data) =>
+    api.patch(`/admin/rule-candidates/${candidateId}`, data),
+  reviewRuleCandidate: (candidateId, data) =>
+    api.post(`/admin/rule-candidates/${candidateId}/review`, data),
+  getRuleCandidateDiff: (candidateId) =>
+    api.get(`/admin/rule-candidates/${candidateId}/diff`),
+  publishRuleCandidate: (candidateId, data) =>
+    api.post(`/admin/rule-candidates/${candidateId}/publish`, data),
+  listSchemeRuleVersions: (schemeId, params) =>
+    api.get(`/admin/schemes/${schemeId}/rule-versions`, { params }),
+  getSchemeRuleVersion: (schemeId, versionId) =>
+    api.get(`/admin/schemes/${schemeId}/rule-versions/${versionId}`),
 };
 
 export const authService = {
@@ -280,6 +301,41 @@ export const documentService = {
     invalidateClientCache(`/citizens/${citizenId}`);
     return res;
   },
+  download: async (citizenId, documentId, disposition = "inline") => {
+    if (!citizenId || !documentId) {
+      return Promise.reject(new Error("Citizen ID and Document ID are required to retrieve a document"));
+    }
+    return api.get(`/documents/${citizenId}/${documentId}`, {
+      params: { disposition },
+      responseType: "blob",
+    });
+  },
+  triggerOCR: async (citizenId, documentId) => {
+    if (!documentId) {
+      return Promise.reject(new Error("Document ID is required to process OCR"));
+    }
+    const path = citizenId
+      ? `/documents/${citizenId}/${documentId}/ocr`
+      : `/documents/${documentId}/ocr`;
+    return api.post(path);
+  },
+  getOCR: async (citizenId, documentId) => {
+    if (!documentId) {
+      return Promise.reject(new Error("Document ID is required to retrieve OCR result"));
+    }
+    const path = citizenId
+      ? `/documents/${citizenId}/${documentId}/ocr`
+      : `/documents/${documentId}/ocr`;
+    return api.get(path);
+  },
+  ocrPreview: (file, docType = "auto") => {
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("doc_type", docType);
+    return api.post("/documents/ocr-preview", formData, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+  },
 };
 
 // Phase 2C: database-driven dynamic form
@@ -310,6 +366,21 @@ export const formSubmissionService = {
 export const translationService = {
   getLanguages: () => cachedGet(api, "/translate/languages"),
   resolve: (payload) => api.post("/translate/resolve", payload),
+};
+
+export const chatService = {
+  sendMessage: (message, history = [], citizenId = null) =>
+    api.post("/chat", { message, history, citizen_id: citizenId || null }),
+  sendWithFile: (file, message = "", history = [], citizenId = null) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    if (message) formData.append("message", message);
+    formData.append("history", JSON.stringify(history || []));
+    if (citizenId) formData.append("citizen_id", citizenId);
+    return api.post("/chat/upload", formData, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+  },
 };
 
 export { api };

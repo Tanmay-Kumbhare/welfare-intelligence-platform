@@ -41,6 +41,7 @@ function isTechnicalEvaluationError(item) {
   return (
     reason.includes("malformed") ||
     reason.includes("could not be loaded") ||
+    reason.includes("not active") ||
     reason.includes("not published") ||
     reason.includes("system evaluation error")
   );

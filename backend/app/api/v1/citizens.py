@@ -43,7 +43,7 @@ async def get_citizen(
     db: AsyncSession = Depends(get_db),
     user: UserAccount = Depends(get_authenticated_user),
 ) -> Any:
-    # Authenticated callers may only read their own profile (admins excepted).
+    # Ownership first: reject anonymous and non-owner callers before resource lookup.
     await require_same_citizen(user, citizen_id, db)
     service = CitizenService(db)
     citizen = await service.get_citizen(citizen_id)
@@ -56,13 +56,20 @@ async def get_citizen(
 async def update_citizen(
     citizen_id: uuid.UUID,
     data: CitizenUpdate,
+    skip_fact_sync: bool = False,
+    sync_if_changed_only: bool = False,
     db: AsyncSession = Depends(get_db),
     user: UserAccount = Depends(get_authenticated_user),
 ) -> Any:
     # Ownership first: an authenticated user must not edit another citizen.
     await require_same_citizen(user, citizen_id, db)
     service = CitizenService(db)
-    citizen = await service.update_citizen(citizen_id, data)
+    citizen = await service.update_citizen(
+        citizen_id,
+        data,
+        skip_fact_sync=skip_fact_sync,
+        sync_if_changed_only=sync_if_changed_only,
+    )
     if not citizen:
         raise HTTPException(status_code=404, detail="Citizen not found")
     return citizen
@@ -91,12 +98,15 @@ async def list_education_records(
 async def add_education_record(
     citizen_id: uuid.UUID,
     data: EducationRecordCreate,
+    skip_fact_sync: bool = False,
     db: AsyncSession = Depends(get_db),
     user: UserAccount = Depends(get_authenticated_user),
 ) -> EducationRecordResponse:
     await require_same_citizen(user, citizen_id, db)
     service = CitizenService(db)
-    return await service.add_education_record(citizen_id, data)
+    return await service.add_education_record(
+        citizen_id, data, skip_fact_sync=skip_fact_sync
+    )
 
 
 @router.put(
@@ -107,12 +117,15 @@ async def update_education_record(
     citizen_id: uuid.UUID,
     record_id: uuid.UUID,
     data: EducationRecordUpdate,
+    skip_fact_sync: bool = False,
     db: AsyncSession = Depends(get_db),
     user: UserAccount = Depends(get_authenticated_user),
 ) -> EducationRecordResponse:
     await require_same_citizen(user, citizen_id, db)
     service = CitizenService(db)
-    updated = await service.update_education_record(record_id, citizen_id, data)
+    updated = await service.update_education_record(
+        record_id, citizen_id, data, skip_fact_sync=skip_fact_sync
+    )
     if not updated:
         raise HTTPException(status_code=404, detail="Education record not found")
     return updated
@@ -125,12 +138,15 @@ async def update_education_record(
 async def delete_education_record(
     citizen_id: uuid.UUID,
     record_id: uuid.UUID,
+    skip_fact_sync: bool = False,
     db: AsyncSession = Depends(get_db),
     user: UserAccount = Depends(get_authenticated_user),
 ) -> Any:
     await require_same_citizen(user, citizen_id, db)
     service = CitizenService(db)
-    deleted = await service.delete_education_record(record_id, citizen_id)
+    deleted = await service.delete_education_record(
+        record_id, citizen_id, skip_fact_sync=skip_fact_sync
+    )
     if not deleted:
         raise HTTPException(status_code=404, detail="Education record not found")
     return {"deleted": True, "record_id": str(record_id)}

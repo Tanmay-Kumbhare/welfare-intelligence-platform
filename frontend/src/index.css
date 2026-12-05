@@ -9,6 +9,9 @@
   /* Palette -- lifted directly from vidyasetu_ui_mockup.html :root tokens */
   --color-paper: #f6f2e7;
   --color-paper-raised: #ffffff;
+  --color-surface: #ffffff;
+  --color-surface-soft: #fbf9f4;
+  --color-background: #ffffff;
   --color-ink: #16233d;
   --color-ink-soft: #4a5468;
   --color-line: #d8d2c2;

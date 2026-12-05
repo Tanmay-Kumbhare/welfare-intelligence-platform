@@ -1,335 +1,22 @@
-import { useCallback, useEffect, useState } from "react";
+import { useLanguage } from "../../i18n/LanguageContext";
+import { useState } from "react";
 import Button from "../../components/ui/Button";
 import Card from "../../components/ui/Card";
 import Input from "../../components/ui/Input";
-import { ErrorState, LoadingState } from "../../components/ui/StatusStates";
+import Select from "../../components/ui/Select";
 import { extractApiErrorMessage } from "../../utils/apiError";
 import { api } from "../../services/api";
-import { useLanguage } from "../../i18n/LanguageContext";
+import AdminListTable from "../../components/admin/AdminListTable";
+import useAdminList from "../../components/admin/useAdminList";
+import {
+  RUN_STATUS_STYLES,
+  SOURCE_STATUSES,
+  SOURCE_TYPES,
+  StatusPill,
+  formatDate,
+} from "../../components/admin/ingestionVocabulary";
 
-const SOURCE_TYPES = [
-  "GOVERNMENT_WEBSITE",
-  "GOVERNMENT_PORTAL",
-  "GOVERNMENT_API",
-  "GOVERNMENT_PDF",
-  "OTHER_AUTHORIZED_SOURCE",
-];
-
-const RUN_STATUS_STYLES = {
-  COMPLETED: "bg-ok-tint text-ok-ink",
-  RUNNING: "bg-accent-tint text-accent-ink",
-  FAILED: "bg-excl-tint text-excl-ink",
-  CANCELLED: "bg-excl-tint text-excl-ink",
-};
-
-function RunDetail({ runId }) {
-  const { t } = useLanguage();
-  const [detail, setDetail] = useState(null);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    api
-      .get(`/admin/ingestion-runs/${runId}`)
-      .then((response) => setDetail(response.data))
-      .catch((requestError) =>
-        setError(extractApiErrorMessage(requestError, "Could not load run detail."))
-      );
-  }, [runId]);
-
-  if (error) return <p className="text-sm text-excl-ink mt-2">{error}</p>;
-  if (!detail) return <p className="text-sm text-ink-soft mt-2">{t("admin.loading_snapshot", "Loading snapshot…")}</p>;
-
-  const latestContent = detail.contents?.[0];
-
-  return (
-    <div className="mt-3 border border-line rounded-sm p-4 bg-paper space-y-3">
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-        <div>
-          <p className="text-ink-soft">{t("admin.started", "Started")}</p>
-          <p className="text-ink notranslate" translate="no">{new Date(detail.started_at).toLocaleString()}</p>
-        </div>
-        <div>
-          <p className="text-ink-soft">{t("admin.finished", "Finished")}</p>
-          <p className="text-ink notranslate" translate="no">
-            {detail.completed_at ? new Date(detail.completed_at).toLocaleString() : "—"}
-          </p>
-        </div>
-        <div>
-          <p className="text-ink-soft">{t("nav.documents", "Documents")}</p>
-          <p className="text-ink">{detail.documents?.length ?? 0}</p>
-        </div>
-        <div>
-          <p className="text-ink-soft">{t("admin.records_created", "Records created")}</p>
-          <p className="text-ink">{detail.records_created}</p>
-        </div>
-      </div>
-
-      {(detail.documents || []).map((doc) => (
-        <div key={doc.source_document_id} className="text-xs border-t border-line pt-2 notranslate" translate="no">
-          <p className="text-ink">
-            {doc.document_name} <span className="text-ink-soft">v{doc.version}</span>
-          </p>
-          <p className="text-ink-soft font-mono break-all">
-            {doc.document_url}
-          </p>
-          <p className="text-ink-soft">
-            SHA-256: <span className="font-mono text-ink">{doc.content_hash || "—"}</span>
-          </p>
-        </div>
-      ))}
-
-      {detail.error_summary && (
-        <p className="text-xs text-excl-ink">{detail.error_summary}</p>
-      )}
-
-      {latestContent?.raw_content ? (
-        <details>
-          <summary className="text-xs text-accent-ink cursor-pointer">
-            {t("admin.view_raw_snapshot", "View raw snapshot")} ({latestContent.raw_content.length.toLocaleString()} chars)
-          </summary>
-          <pre className="mt-2 max-h-72 overflow-auto text-[11px] leading-relaxed bg-white border border-line rounded-sm p-3 whitespace-pre-wrap break-all notranslate" translate="no">
-            {latestContent.raw_content}
-          </pre>
-        </details>
-      ) : (
-        <p className="text-xs text-ink-soft">{t("admin.no_raw_snapshot", "No raw snapshot stored for this run.")}</p>
-      )}
-    </div>
-  );
-}
-
-function SourceRow({ source, onChanged }) {
-  const { t } = useLanguage();
-  const [editing, setEditing] = useState(false);
-  const [fetching, setFetching] = useState(false);
-  const [lastRun, setLastRun] = useState(null);
-  const [showRuns, setShowRuns] = useState(false);
-  const [runs, setRuns] = useState(null);
-  const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
-  const [draft, setDraft] = useState({
-    source_name: source.source_name,
-    source_type: source.source_type,
-    base_url: source.base_url || "",
-    authority_name: source.authority_name || "",
-    status: source.status,
-  });
-
-  const triggerFetch = async () => {
-    setFetching(true);
-    setError("");
-    setMessage("");
-    try {
-      const response = await api.post(`/admin/sources/${source.source_id}/fetch`);
-      setLastRun(response.data);
-      setMessage(
-        response.data.status === "COMPLETED"
-          ? `Fetch succeeded — snapshot stored (${response.data.records_created} document).`
-          : `Fetch failed: ${response.data.error_summary || "unknown error"}`
-      );
-      onChanged();
-    } catch (requestError) {
-      setError(extractApiErrorMessage(requestError, "Fetch request failed."));
-    } finally {
-      setFetching(false);
-    }
-  };
-
-  const save = async () => {
-    setError("");
-    try {
-      await api.patch(`/admin/sources/${source.source_id}`, draft);
-      setEditing(false);
-      onChanged();
-    } catch (requestError) {
-      setError(extractApiErrorMessage(requestError, "Save failed."));
-    }
-  };
-
-  const toggleRuns = async () => {
-    const next = !showRuns;
-    setShowRuns(next);
-    if (next && !runs) {
-      try {
-        const response = await api.get("/admin/ingestion-runs", {
-          params: { source_id: source.source_id },
-        });
-        setRuns(response.data);
-      } catch (requestError) {
-        setError(extractApiErrorMessage(requestError, "Could not load runs."));
-      }
-    }
-  };
-
-  return (
-    <Card>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-lg text-ink">{source.source_name}</h3>
-            <span className="text-xs px-2 py-0.5 rounded-sm bg-accent-tint text-accent-ink">
-              {source.source_type}
-            </span>
-            <span
-              className={`text-xs px-2 py-0.5 rounded-sm ${
-                source.status === "ACTIVE"
-                  ? "bg-ok-tint text-ok-ink"
-                  : "bg-excl-tint text-excl-ink"
-              }`}
-            >
-              {source.status}
-            </span>
-            {lastRun && (
-              <span
-                className={`text-xs px-2 py-0.5 rounded-sm ${
-                  RUN_STATUS_STYLES[lastRun.status] || "bg-paper text-ink-soft"
-                }`}
-              >
-                last fetch: {lastRun.status}
-              </span>
-            )}
-          </div>
-          <p className="text-xs text-ink-soft mt-1 font-mono break-all">
-            {source.base_url || "—"}
-          </p>
-          <p className="text-xs text-ink-soft mt-0.5">
-            {source.authority_name || "No authority recorded"} ·{" "}
-            {source.document_count} document{source.document_count === 1 ? "" : "s"}
-            {source.last_run_status &&
-              ` · last run ${source.last_run_status.toLowerCase()}${
-                source.last_run_at
-                  ? ` ${new Date(source.last_run_at).toLocaleString()}`
-                  : ""
-              }`}
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Button
-            size="sm"
-            variant="primary"
-            onClick={triggerFetch}
-            disabled={fetching || source.status !== "ACTIVE"}
-          >
-            {fetching ? t("admin.fetching", "Fetching…") : t("admin.fetch_now", "Fetch now")}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={toggleRuns}>
-            {showRuns ? t("admin.hide_runs", "Hide runs") : t("admin.runs", "Runs")}
-          </Button>
-          <Button
-            size="sm"
-            variant={editing ? "secondary" : "ghost"}
-            onClick={() => (editing ? save() : setEditing(true))}
-          >
-            {editing ? t("common.save", "Save") : t("common.edit", "Edit")}
-          </Button>
-        </div>
-      </div>
-
-      {message && (
-        <p
-          className={`text-sm mt-3 ${
-            message.startsWith("Fetch failed") ? "text-excl-ink" : "text-ok-ink"
-          }`}
-        >
-          {message}
-        </p>
-      )}
-      {error && <p className="text-sm text-excl-ink mt-3">{error}</p>}
-
-      {editing && (
-        <div className="mt-4 grid md:grid-cols-2 gap-x-5">
-          <Input
-            id={`name-${source.source_id}`}
-            label="Source name"
-            value={draft.source_name}
-            onChange={(e) => setDraft({ ...draft, source_name: e.target.value })}
-          />
-          <label className="block text-[13px] font-medium text-ink mb-1.5">
-            Source type
-            <select
-              value={draft.source_type}
-              onChange={(e) => setDraft({ ...draft, source_type: e.target.value })}
-              className="mt-1.5 w-full font-sans text-sm px-3 py-2.5 bg-white text-ink border border-line rounded-sm"
-            >
-              {SOURCE_TYPES.map((type) => (
-                <option key={type} value={type}>{type}</option>
-              ))}
-            </select>
-          </label>
-          <Input
-            id={`url-${source.source_id}`}
-            label="Base URL"
-            value={draft.base_url}
-            onChange={(e) => setDraft({ ...draft, base_url: e.target.value })}
-          />
-          <Input
-            id={`authority-${source.source_id}`}
-            label="Authority name"
-            value={draft.authority_name}
-            onChange={(e) => setDraft({ ...draft, authority_name: e.target.value })}
-          />
-          <label className="block text-[13px] font-medium text-ink mb-1.5">
-            Status
-            <select
-              value={draft.status}
-              onChange={(e) => setDraft({ ...draft, status: e.target.value })}
-              className="mt-1.5 w-full font-sans text-sm px-3 py-2.5 bg-white text-ink border border-line rounded-sm"
-            >
-              <option value="ACTIVE">ACTIVE</option>
-              <option value="INACTIVE">INACTIVE</option>
-              <option value="RETIRED">RETIRED</option>
-            </select>
-          </label>
-        </div>
-      )}
-
-      {showRuns && (
-        <div className="mt-3 space-y-2">
-          {runs === null ? (
-            <p className="text-sm text-ink-soft">Loading runs…</p>
-          ) : runs.length === 0 ? (
-            <p className="text-sm text-ink-soft">No ingestion runs yet.</p>
-          ) : (
-            runs.map((run) => (
-              <RunRow key={run.ingestion_run_id} run={run} />
-            ))
-          )}
-        </div>
-      )}
-    </Card>
-  );
-}
-
-function RunRow({ run }) {
-  const [open, setOpen] = useState(false);
-
-  return (
-    <div className="border border-line rounded-sm p-3">
-      <button
-        type="button"
-        className="w-full flex items-center justify-between gap-3 text-left"
-        onClick={() => setOpen((v) => !v)}
-      >
-        <span
-          className={`text-xs px-2 py-0.5 rounded-sm ${
-            RUN_STATUS_STYLES[run.status] || "bg-paper text-ink-soft"
-          }`}
-        >
-          {run.status}
-        </span>
-        <span className="text-xs text-ink-soft flex-1">
-          {new Date(run.started_at).toLocaleString()}
-          {run.records_created > 0 && ` · ${run.records_created} document(s)`}
-        </span>
-        <span className="text-xs text-accent-ink">{open ? "Hide" : "Detail"}</span>
-      </button>
-      {run.error_summary && !open && (
-        <p className="text-xs text-excl-ink mt-1.5">{run.error_summary}</p>
-      )}
-      {open && <RunDetail runId={run.ingestion_run_id} />}
-    </div>
-  );
-}
+const STATUS_FILTERS = ["ALL", ...SOURCE_STATUSES];
 
 function AddSourceForm({ onCreated }) {
   const { t } = useLanguage();
@@ -357,9 +44,16 @@ function AddSourceForm({ onCreated }) {
     try {
       await api.post("/admin/sources", draft);
       setOpen(false);
+      setDraft({
+        source_name: "",
+        source_type: "GOVERNMENT_WEBSITE",
+        base_url: "",
+        authority_name: "",
+      });
       onCreated();
     } catch (requestError) {
-      setError(extractApiErrorMessage(requestError, t("admin.err_create_source", "Could not create source.")));
+      // URL validation and duplicate-name conflicts surface verbatim.
+      setError(extractApiErrorMessage(requestError, "Could not create source."));
     } finally {
       setSaving(false);
     }
@@ -367,8 +61,12 @@ function AddSourceForm({ onCreated }) {
 
   return (
     <Card>
-      <h3 className="text-lg text-ink mb-3">{t("admin.register_source_heading", "Register a scheme source")}</h3>
-      {error && <p className="text-sm text-excl-ink mb-3">{error}</p>}
+      <h3 className="text-lg text-ink mb-3">Register a scheme source</h3>
+      {error && (
+        <p role="alert" className="text-sm text-excl-ink mb-3">
+          {error}
+        </p>
+      )}
       <div className="grid md:grid-cols-2 gap-x-5">
         <Input
           id="new-source-name"
@@ -377,22 +75,22 @@ function AddSourceForm({ onCreated }) {
           value={draft.source_name}
           onChange={(e) => setDraft({ ...draft, source_name: e.target.value })}
         />
-        <label className="block text-[13px] font-medium text-ink mb-1.5">
-          {t("admin.source_type", "Source type")}
-          <select
-            value={draft.source_type}
-            onChange={(e) => setDraft({ ...draft, source_type: e.target.value })}
-            className="mt-1.5 w-full font-sans text-sm px-3 py-2.5 bg-white text-ink border border-line rounded-sm"
-          >
-            {SOURCE_TYPES.map((type) => (
-              <option key={type} value={type}>{type}</option>
-            ))}
-          </select>
-        </label>
+        <Select
+          id="new-source-type"
+          label="Source type"
+          value={draft.source_type}
+          onChange={(e) => setDraft({ ...draft, source_type: e.target.value })}
+        >
+          {SOURCE_TYPES.map((type) => (
+            <option key={type} value={type}>
+              {type}
+            </option>
+          ))}
+        </Select>
         <Input
           id="new-source-url"
-          label={t("admin.base_url_hint", "Base URL (https://…)")}
-          translate="no"
+          label="Base URL (https://…)"
+          type="url"
           value={draft.base_url}
           onChange={(e) => setDraft({ ...draft, base_url: e.target.value })}
         />
@@ -408,36 +106,114 @@ function AddSourceForm({ onCreated }) {
         <Button onClick={create} disabled={saving || !draft.source_name || !draft.base_url}>
           {saving ? t("admin.creating", "Creating…") : t("admin.create_source_btn", "Create source")}
         </Button>
-        <Button variant="secondary" onClick={() => setOpen(false)}>{t("common.cancel", "Cancel")}</Button>
+        <Button variant="secondary" onClick={() => setOpen(false)}>
+          Cancel
+        </Button>
       </div>
+      <p className="text-xs text-ink-soft mt-3">
+        Sources hold registry metadata only. Fetching a source stores a raw
+        snapshot with its HTTP evidence; it never edits published scheme rules.
+      </p>
     </Card>
   );
 }
 
 export default function AdminSourcesPage() {
   const { t } = useLanguage();
-  const [sources, setSources] = useState(null);
-  const [error, setError] = useState("");
+  const list = useAdminList("/admin/sources", {
+    initialSortBy: "created_at",
+    initialSortOrder: "desc",
+    initialFilters: { status: "ALL" },
+  });
 
-  const load = useCallback(() => {
-    api
-      .get("/admin/sources")
-      .then((response) => setSources(response.data))
-      .catch((requestError) =>
-        setError(extractApiErrorMessage(requestError, t("admin.err_load_sources", "Could not load sources.")))
-      );
-  }, [t]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  if (error && !sources) {
-    return <ErrorState title={t("admin.err_sources_title", "Unable to load sources")} message={error} />;
-  }
-  if (!sources) {
-    return <LoadingState label={t("admin.loading_sources", "Loading sources...")} />;
-  }
+  const columns = [
+    {
+      key: "source_name",
+      label: "Source",
+      sortKey: "name",
+      render: (source) => (
+        <div className="min-w-0">
+          <p className="text-ink truncate">{source.source_name}</p>
+          <p className="text-xs text-ink-soft font-mono break-all">
+            {source.base_url || "—"}
+          </p>
+        </div>
+      ),
+    },
+    {
+      key: "source_type",
+      label: "Type",
+      className: "text-xs text-ink-soft",
+      render: (source) => source.source_type,
+    },
+    {
+      key: "status",
+      label: "Status",
+      sortKey: "status",
+      render: (source) => <StatusPill value={source.status} />,
+    },
+    {
+      key: "resource_count",
+      label: "Resources",
+      className: "text-xs text-ink-soft",
+      render: (source) => source.resource_count ?? 0,
+    },
+    {
+      key: "document_count",
+      label: "Snapshots",
+      className: "text-xs text-ink-soft",
+      render: (source) => source.document_count ?? 0,
+    },
+    {
+      key: "last_run",
+      label: "Last fetch",
+      className: "text-xs text-ink-soft",
+      render: (source) =>
+        source.last_run_status ? (
+          <span className="inline-flex items-center gap-1.5">
+            <StatusPill value={source.last_run_status} styles={RUN_STATUS_STYLES} />
+            <span>{formatDate(source.last_run_at)}</span>
+          </span>
+        ) : (
+          "never"
+        ),
+    },
+    {
+      key: "last_outcomes",
+      label: "Last success / failed",
+      className: "text-xs text-ink-soft",
+      render: (source) => (
+        <span>
+          <span className="text-ok-ink">{formatDate(source.last_success_at)}</span>
+          {" / "}
+          <span className="text-excl-ink">{formatDate(source.last_failed_at)}</span>
+        </span>
+      ),
+    },
+    {
+      key: "created_at",
+      label: "Registered",
+      sortKey: "created_at",
+      className: "text-xs text-ink-soft",
+      render: (source) => formatDate(source.created_at),
+    },
+    {
+      key: "updated_at",
+      label: "Updated",
+      sortKey: "updated_at",
+      className: "text-xs text-ink-soft",
+      render: (source) => formatDate(source.updated_at),
+    },
+    {
+      key: "actions",
+      label: "Actions",
+      render: (source) => (
+        <Button size="sm" variant="ghost" to={`/admin/sources/${source.source_id}`}>
+          Open
+        </Button>
+      ),
+    },
+  ];
 
   return (
     <div>
@@ -445,25 +221,73 @@ export default function AdminSourcesPage() {
         <div>
           <h1 className="text-[30px] mb-2">{t("admin.sources", "Sources")}</h1>
           <p className="max-w-[60ch]">
-            {t("admin.sources_desc", "Authoritative government sources for scheme information. Fetching stores a verbatim raw snapshot with a SHA-256 hash for provenance — it never modifies published scheme rules.")}
+            Authoritative government sources for scheme information. Open a
+            source to manage its resources, run ingestion and browse snapshots.
           </p>
         </div>
-        <AddSourceForm onCreated={load} />
+        <AddSourceForm onCreated={list.reload} />
       </div>
 
-      <div className="space-y-4">
-        {sources.length === 0 ? (
-          <Card>
-            <p className="text-sm text-ink-soft py-2">
-              {t("admin.no_sources_yet", "No sources registered yet. Register one to start ingesting.")}
-            </p>
-          </Card>
-        ) : (
-          sources.map((source) => (
-            <SourceRow key={source.source_id} source={source} onChanged={load} />
-          ))
+      <div className="flex gap-3 items-end mb-5 flex-wrap">
+        <div className="w-full md:w-72">
+          <Input
+            id="source-search"
+            label="Search"
+            placeholder="Source name or base URL…"
+            value={list.search}
+            onChange={(event) => list.setSearch(event.target.value)}
+          />
+        </div>
+        <Select
+          id="source-status-filter"
+          label="Status"
+          className="w-44"
+          value={list.filters.status || "ALL"}
+          onChange={(event) => list.setFilter("status", event.target.value)}
+        >
+          {STATUS_FILTERS.map((status) => (
+            <option key={status} value={status}>
+              {status}
+            </option>
+          ))}
+        </Select>
+        {list.hasFilters && (
+          <div className="pb-6">
+            <Button variant="ghost" size="sm" onClick={list.resetFilters}>
+              Clear filters
+            </Button>
+          </div>
         )}
+        <p className="text-xs text-ink-soft pb-6" data-testid="sources-total">
+          {list.loading
+            ? "Loading…"
+            : `${list.total} source${list.total === 1 ? "" : "s"}`}
+        </p>
       </div>
+
+      <AdminListTable
+        columns={columns}
+        rows={list.items}
+        rowKey={(source) => source.source_id}
+        loading={list.loading}
+        error={list.error}
+        onRetry={list.reload}
+        emptyTitle={list.hasFilters ? "No sources match" : "No sources registered yet"}
+        emptyMessage={
+          list.hasFilters
+            ? "Try changing the search term or status filter."
+            : "Register one to start ingesting."
+        }
+        sortBy={list.sortBy}
+        sortOrder={list.sortOrder}
+        onSort={list.toggleSort}
+        page={list.page}
+        pageSize={list.pageSize}
+        total={list.total}
+        totalPages={list.totalPages}
+        onPage={list.setPage}
+        onPageSize={list.setPageSize}
+      />
     </div>
   );
 }

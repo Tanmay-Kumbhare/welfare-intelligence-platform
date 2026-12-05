@@ -741,3 +741,61 @@ def _expected_age(dob_iso: str) -> int:
     dob = date.fromisoformat(dob_iso)
     today = date.today()
     return today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+
+
+class TestEducationLevelBareMappingRegression:
+    """
+    Regression tests for EDUCATION_LEVEL bare-name collision where
+    education.education_level shadowed demographic.education_level.
+    """
+
+    def test_bare_education_level_resolves_to_demographic_and_preserves_education_domain(self):
+        from app.services.profile_mapping import resolve_profile_field
+
+        bare = resolve_profile_field("education_level")
+        assert bare is not None
+        assert bare.domain == "demographic"
+        assert bare.column == "education_level"
+        assert bare.fact_code == "EDUCATION_LEVEL"
+
+        dotted_edu = resolve_profile_field("education.education_level")
+        assert dotted_edu is not None
+        assert dotted_edu.domain == "education"
+        assert dotted_edu.column == "education_level"
+
+        # Other education mappings remain intact
+        assert resolve_profile_field("institution_name").domain == "education"
+        assert resolve_profile_field("marks_percentage").domain == "education"
+        assert resolve_profile_field("currently_studying").domain == "education"
+
+    def test_v3_form_education_level_populates_demographic_and_unblocks_eligibility(self, client, tracked):
+        citizen_id = _make_citizen(client, tracked)
+
+        answers = [
+            {"question_id": str(_qid(client, "GENERAL_CITIZEN_PROFILE", "FAMILY_SIZE")), "value": 4},
+            {"question_id": str(_qid(client, "GENERAL_CITIZEN_PROFILE", "STATE")), "value": "Maharashtra"},
+            {"question_id": str(_qid(client, "GENERAL_CITIZEN_PROFILE", "DISTRICT")), "value": "Pune"},
+            {"question_id": str(_qid(client, "GENERAL_CITIZEN_PROFILE", "ANNUAL_INCOME")), "value": 150000},
+            {"question_id": str(_qid(client, "GENERAL_CITIZEN_PROFILE", "CURRENTLY_STUDYING")), "value": False},
+            {"question_id": str(_qid(client, "GENERAL_CITIZEN_PROFILE", "HAS_AADHAAR")), "value": True},
+            {"question_id": str(_qid(client, "GENERAL_CITIZEN_PROFILE", "EDUCATION_LEVEL")), "value": "GRADUATE"},
+        ]
+
+        sid = _start_submission(client, citizen_id, "GENERAL_CITIZEN_PROFILE", answers)
+        _complete(client, citizen_id, sid)
+        norm_resp = _normalize(client, citizen_id, sid)
+        assert norm_resp.status_code == 200, norm_resp.text
+
+        # Without any manual PUT /citizens/{id} workaround, demographic.education_level is populated
+        cit_resp = client.get(f"/api/v1/citizens/{citizen_id}")
+        assert cit_resp.status_code == 200, cit_resp.text
+        cit_body = cit_resp.json()
+        assert cit_body["demographic"]["education_level"] == "GRADUATE"
+        assert cit_body["profile_status"] == "COMPLETE"
+        assert cit_body["profile_completion"] == 100
+        assert cit_body["missing_fields"] == []
+
+        # Eligibility evaluation succeeds cleanly after v3 form normalization alone
+        eval_resp = client.post(f"/api/v1/eligibility/evaluate/{citizen_id}")
+        assert eval_resp.status_code == 200, eval_resp.text
+        assert len(eval_resp.json()) > 0

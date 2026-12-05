@@ -14,7 +14,12 @@ from sqlalchemy.orm import joinedload, selectinload
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.models.citizen import CitizenMaster, DemographicProfile, FinancialProfile, LocationProfile
-from app.schemas.citizen import CitizenCreate, CitizenUpdate
+from app.schemas.citizen import (
+    _CORE_FIELDS,
+    _FACT_SYNC_KEYS,
+    CitizenCreate,
+    CitizenUpdate,
+)
 
 
 class CitizenRepository:
@@ -129,20 +134,60 @@ class CitizenRepository:
         )
         return result.scalar_one_or_none() is not None
 
-    async def update(self, citizen_id: uuid.UUID, data: CitizenUpdate) -> Optional[CitizenMaster]:
-        """Update the existing authoritative citizen and one-to-one profiles."""
-        citizen = await self.get_by_id(citizen_id)
-        if citizen is None:
-            return None
-        for field in (
-            "full_name", "date_of_birth", "gender", "mobile_number",
-            "email_id", "citizen_type", "profile_types",
-        ):
-            setattr(citizen, field, getattr(data, field))
-        flag_modified(citizen, "profile_types")
-        citizen.profile_version = (getattr(citizen, "profile_version", 1) or 1) + 1
+    def _apply_partial_update(self, citizen: CitizenMaster, provided: dict) -> CitizenMaster:
+        """Shared update core: persists only the fields the client sent
+        (exclude_unset semantics). Full payloads behave exactly like the old
+        wholesale replacement; wizard step payloads touch a subset and leave
+        the rest of the stored profile untouched. Marks
+        ``citizen._fact_fields_changed`` so the service layer can skip the
+        expensive fact resync when no eligibility field moved."""
+        fact_changed = False
 
-        # Guarantee sub-profiles exist
+        for key, value in provided.items():
+            if key in _CORE_FIELDS:
+                old = getattr(citizen, key)
+                changed = old != value
+                setattr(citizen, key, value)
+                fact_changed = fact_changed or (changed and key != "email_id")
+            elif key in ("demographic", "financial", "location"):
+                subattr = f"{key}_profile"
+                target = getattr(citizen, subattr)
+                if target is None:
+                    target = {"demographic": DemographicProfile, "financial": FinancialProfile,
+                              "location": LocationProfile}[key](citizen_id=citizen.citizen_id)
+                    setattr(citizen, subattr, target)
+                    self.db.add(target)
+                if value is None:
+                    continue
+                # Plain dict (partial step payload) or model_dump of the section.
+                section = dict(value) if not hasattr(value, "model_dump") else value.model_dump(exclude_unset=True)
+                for field, val in section.items():
+                    if hasattr(target, field):
+                        old = getattr(target, field)
+                        changed = old != val
+                        setattr(target, field, val)
+                        fact_changed = fact_changed or changed
+
+        if provided:
+            citizen.profile_version = (getattr(citizen, "profile_version", 1) or 1) + 1
+
+        if "profile_types" in provided:
+            flag_modified(citizen, "profile_types")
+        if citizen.demographic_profile and citizen.demographic_profile.type_specific_metadata is not None:
+            flag_modified(citizen.demographic_profile, "type_specific_metadata")
+        if citizen.location_profile and citizen.location_profile.current_address is not None:
+            flag_modified(citizen.location_profile, "current_address")
+
+        setattr(
+            citizen,
+            "_fact_fields_changed",
+            fact_changed and bool(set(provided.keys()) & _FACT_SYNC_KEYS),
+        )
+        return citizen
+
+    def _guarantee_subprofiles(self, citizen: CitizenMaster) -> None:
+        """Singleton sub-profile rows are mandatory once a citizen exists
+        (the completeness calculation reads them directly)."""
         if citizen.demographic_profile is None:
             citizen.demographic_profile = DemographicProfile(citizen_id=citizen.citizen_id)
             self.db.add(citizen.demographic_profile)
@@ -153,18 +198,24 @@ class CitizenRepository:
             citizen.location_profile = LocationProfile(citizen_id=citizen.citizen_id)
             self.db.add(citizen.location_profile)
 
-        for profile, values in (
-            (citizen.demographic_profile, data.demographic.model_dump()),
-            (citizen.financial_profile, data.financial.model_dump()),
-            (citizen.location_profile, data.location.model_dump()),
-        ):
-            for field, value in values.items():
-                setattr(profile, field, value)
+    async def update(self, citizen_id: uuid.UUID, data: CitizenUpdate) -> Optional[CitizenMaster]:
+        """Update the existing authoritative citizen and one-to-one profiles.
 
-        if citizen.demographic_profile and citizen.demographic_profile.type_specific_metadata is not None:
-            flag_modified(citizen.demographic_profile, "type_specific_metadata")
-        if citizen.location_profile and citizen.location_profile.current_address is not None:
-            flag_modified(citizen.location_profile, "current_address")
+        ``data`` accepts a validated CitizenUpdate/CitizenCreate (its
+        exclude_unset set decides what is persisted) or a plain dict of
+        already-extracted fields for partial saves."""
+        citizen = await self.get_by_id(citizen_id)
+        if citizen is None:
+            return None
+
+        fields_set = getattr(data, "model_fields_set", None)
+        provided = (
+            {f: getattr(data, f) for f in fields_set}
+            if fields_set is not None
+            else data.model_dump()
+        )
+        self._guarantee_subprofiles(citizen)
+        self._apply_partial_update(citizen, provided)
 
         await self.db.flush()
         return citizen
@@ -179,36 +230,10 @@ class CitizenRepository:
         if citizen is None:
             return None
         payload = CitizenUpdate.model_validate(data)
-        for field in (
-            "full_name", "date_of_birth", "gender", "mobile_number",
-            "email_id", "citizen_type", "profile_types",
-        ):
-            setattr(citizen, field, getattr(payload, field))
-        flag_modified(citizen, "profile_types")
-        citizen.profile_version = (getattr(citizen, "profile_version", 1) or 1) + 1
-
-        if citizen.demographic_profile is None:
-            citizen.demographic_profile = DemographicProfile(citizen_id=citizen.citizen_id)
-            self.db.add(citizen.demographic_profile)
-        if citizen.financial_profile is None:
-            citizen.financial_profile = FinancialProfile(citizen_id=citizen.citizen_id)
-            self.db.add(citizen.financial_profile)
-        if citizen.location_profile is None:
-            citizen.location_profile = LocationProfile(citizen_id=citizen.citizen_id)
-            self.db.add(citizen.location_profile)
-
-        for profile, values in (
-            (citizen.demographic_profile, payload.demographic.model_dump()),
-            (citizen.financial_profile, payload.financial.model_dump()),
-            (citizen.location_profile, payload.location.model_dump()),
-        ):
-            for field, value in values.items():
-                setattr(profile, field, value)
-
-        if citizen.demographic_profile and citizen.demographic_profile.type_specific_metadata is not None:
-            flag_modified(citizen.demographic_profile, "type_specific_metadata")
-        if citizen.location_profile and citizen.location_profile.current_address is not None:
-            flag_modified(citizen.location_profile, "current_address")
+        fields_set = getattr(payload, "model_fields_set", set())
+        provided = {f: getattr(payload, f) for f in fields_set}
+        self._guarantee_subprofiles(citizen)
+        self._apply_partial_update(citizen, provided)
 
         await self.db.flush()
         return citizen

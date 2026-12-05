@@ -507,11 +507,20 @@ def test_scheme_crud_lifecycle_over_http(client, admin_token: str):
         assert r.status_code == 200, r.text
         assert r.json()["description"] == "updated description"
 
-        # Last verified is accepted only as a deliberate admin claim.
+        # Verification claims can no longer ride on a metadata PATCH (the
+        # audit found that path let edits fabricate a verification date).
+        # The deliberate claim goes through the dedicated, audited verify
+        # route instead.
         r = client.patch(
             f"/api/v1/admin/schemes/{scheme_id}",
             headers=headers,
             json={"last_verified_at": "2026-10-01"},
+        )
+        assert r.status_code == 400, r.text
+        r = client.post(
+            f"/api/v1/admin/schemes/{scheme_id}/verify",
+            headers=headers,
+            json={"verified_on": "2026-10-01"},
         )
         assert r.status_code == 200, r.text
 
@@ -741,12 +750,17 @@ def test_delete_protects_linked_source_documents(client, admin_token: str):
 
 
 def test_admin_list_schemes_contract(client, admin_token: str):
-    """The admin list shape stays stable for the existing frontend table."""
+    """Chunk 2: the admin scheme list is a server-paged envelope (items +
+    total/page metadata) — the full-table bare-list shape is gone."""
     headers = {"Authorization": f"Bearer {admin_token}"}
     r = client.get("/api/v1/admin/schemes", headers=headers)
     assert r.status_code == 200, r.text
-    rows = r.json()
+    body = r.json()
+    assert set(body) == {"items", "total", "page", "page_size", "total_pages"}
+    rows = body["items"]
     assert isinstance(rows, list) and len(rows) >= 1  # the 7 seeded schemes
+    assert body["total"] >= len(rows)
+    assert body["page"] == 1
     expected_keys = {
         "scheme_id",
         "scheme_name",
@@ -754,6 +768,8 @@ def test_admin_list_schemes_contract(client, admin_token: str):
         "scheme_category",
         "rule_count",
         "document_count",
+        "last_verified_at",
+        "last_updated_at",
     }
     assert expected_keys.issubset(rows[0].keys())
 

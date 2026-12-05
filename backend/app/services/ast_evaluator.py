@@ -77,27 +77,52 @@ class AstEvaluator:
         citizen: CitizenMaster,
         facts_dict: Optional[Dict[str, Any]] = None,
         scheme_name: str = "Welfare Scheme",
+        group_combining_operator: str = "AND",
+        rule_version: Any | None = None,
     ) -> Tuple[bool, Dict[str, Any], str]:
         """
         Evaluate an AST rule tree for a citizen.
+        Supports both CandidateGroup/CandidateCondition schemas and extended AST rule trees.
         Returns:
             (overall_result: bool, evaluation_details: dict, reason: str)
         """
         diagnostics: List[str] = []
         leaf_results: List[Dict[str, Any]] = []
 
+        if hasattr(tree, "model_dump"):
+            tree = tree.model_dump(mode="json")
+        elif hasattr(tree, "dict"):
+            tree = tree.dict()
+
         if not isinstance(tree, (dict, list)):
             diag = f"Malformed AST: Root must be a dictionary or list, got {type(tree).__name__}."
             diagnostics.append(diag)
             return self._build_malformed_response(scheme_name, diagnostics)
 
-        # Normalize root list into an implicit AND group if passed as a list of rules
+        # Normalize root:
+        # 1. List of rules/groups -> implicit AND group
+        # 2. Dict with "groups" list (e.g. RuleExtractionAST) -> wrap into Root group
         if isinstance(tree, list):
             tree = {
+                "type": "group",
+                "group_name": "Root",
                 "operator": "AND",
                 "logical_operator": "AND",
                 "requirement_type": "ELIGIBILITY",
                 "rules": tree,
+            }
+        elif (
+            "groups" in tree
+            and "type" not in tree
+            and "operator" not in tree
+            and "logical_operator" not in tree
+            and "combining_operator" not in tree
+        ):
+            tree = {
+                "type": "group",
+                "group_name": "Root",
+                "operator": group_combining_operator or "AND",
+                "children": tree["groups"],
             }
 
         try:
@@ -122,32 +147,40 @@ class AstEvaluator:
             scheme_status = SCHEME_INSUFFICIENT_INFORMATION
             overall_result = False
 
-        # Partition leaf diagnostics
-        matched_rules: List[str] = []
+        # Partition leaf counts & weights
+        total_rules = len(leaf_results)
+        passed_rules_count = sum(1 for r in leaf_results if r["status"] == STATUS_PASS)
+        failed_rules_count = sum(1 for r in leaf_results if r["status"] == STATUS_FAIL)
+        missing_rules_count = sum(1 for r in leaf_results if r["status"] == STATUS_UNKNOWN)
+        total_weight = sum(r.get("weight", 5) for r in leaf_results)
+        passed_weight = sum(r.get("weight", 5) for r in leaf_results if r["status"] == STATUS_PASS)
+
+        matched_rules: List[str] = [
+            r.get("description") or r.get("parameter") or "Criterion"
+            for r in leaf_results
+            if r["status"] == STATUS_PASS
+        ]
+
+        # Collect active blockers for failed/unknown diagnostics (preserves OR short-circuit)
         failed_rules: List[str] = []
         unknown_rules: List[str] = []
         failed_mandatory_rules: List[str] = []
-
-        passed_rules_count = 0
-        total_rules = len(leaf_results)
-        passed_weight = 0
-        total_weight = 0
-
-        for r in leaf_results:
-            w = r.get("weight", 5)
-            total_weight += w
-            desc = r.get("description") or r.get("parameter") or "Criterion"
-
-            if r["status"] == STATUS_PASS:
-                passed_rules_count += 1
-                passed_weight += w
-                matched_rules.append(desc)
-            elif r["status"] == STATUS_FAIL:
-                failed_rules.append(desc)
-                failed_mandatory_rules.append(desc)
-            elif r["status"] == STATUS_UNKNOWN:
-                desc_unknown = f"{desc} (Not provided)"
-                unknown_rules.append(desc_unknown)
+        if not overall_result:
+            blockers = self._collect_ast_blockers(evaluated_node)
+            seen_failed: Set[str] = set()
+            seen_unknown: Set[str] = set()
+            for b in blockers:
+                desc = b.get("description") or b.get("parameter") or "Criterion"
+                if b.get("status") == STATUS_UNKNOWN or b.get("is_missing"):
+                    desc_unknown = f"{desc} (Not provided)"
+                    if desc_unknown not in seen_unknown:
+                        seen_unknown.add(desc_unknown)
+                        unknown_rules.append(desc_unknown)
+                else:
+                    if desc not in seen_failed:
+                        seen_failed.add(desc)
+                        failed_rules.append(desc)
+                        failed_mandatory_rules.append(desc)
 
         # Extract deterministic missing critical facts when INSUFFICIENT_INFORMATION
         missing_critical_facts: List[str] = []
@@ -155,16 +188,21 @@ class AstEvaluator:
             seen_facts: Set[str] = set()
             self._collect_critical_missing_facts(evaluated_node, seen_facts, missing_critical_facts)
 
-        # Rule match score
-        rule_match_score = (
-            round((passed_rules_count / total_rules) * 100.0, 1)
-            if total_rules > 0
-            else 0.0
-        )
-        if total_weight > 0:
-            match_score = round((passed_weight / total_weight) * 100)
+        # Rule match score & weighted match score (eligible citizens aren't penalized for unused OR branches)
+        if scheme_status == SCHEME_ELIGIBLE:
+            rule_match_score = 100.0 if total_rules > 0 else 0.0
+            match_score = 100
         else:
-            match_score = 100 if overall_result else 0
+            rule_match_score = (
+                round((passed_rules_count / total_rules) * 100.0, 1)
+                if total_rules > 0
+                else 0.0
+            )
+            match_score = (
+                round((passed_weight / total_weight) * 100)
+                if total_weight > 0
+                else 0
+            )
 
         # Construct human-readable reason
         if diagnostics:
@@ -185,6 +223,15 @@ class AstEvaluator:
             else:
                 reason = f"Does not meet criteria for {scheme_name}."
 
+        groups_compat = self._build_legacy_compatible_groups(evaluated_node)
+
+        version_id_str = None
+        version_num = None
+        if rule_version is not None:
+            raw_vid = getattr(rule_version, "version_id", None)
+            version_id_str = str(raw_vid) if raw_vid is not None else None
+            version_num = getattr(rule_version, "version_number", None)
+
         evaluation_details = {
             "overall_result": overall_result,
             "eligibility_status": scheme_status,
@@ -194,15 +241,23 @@ class AstEvaluator:
             "total_rules": total_rules,
             "passed_rules": passed_rules_count,
             "passed_rules_count": passed_rules_count,
-            "failed_rules_count": len(failed_rules),
-            "missing_rules_count": len(unknown_rules),
+            "failed_rules_count": failed_rules_count,
+            "missing_rules_count": missing_rules_count,
+            "total_weight": total_weight,
+            "passed_weight": passed_weight,
             "matched_rules": matched_rules,
             "failed_rules": failed_rules,
             "unknown_rules": unknown_rules,
             "failed_mandatory_rules": failed_mandatory_rules,
-            "evaluation_type": "AST",
-            "ast_diagnostics": diagnostics,
+            "group_combining_operator": group_combining_operator,
+            "groups": groups_compat,
+            "ast_evaluation": evaluated_node,
             "rule_tree_outcome": evaluated_node,
+            "evaluation_type": "AST",
+            "engine_version": "v2.ast",
+            "rule_version_id": version_id_str,
+            "scheme_version_number": version_num,
+            "ast_diagnostics": diagnostics,
         }
 
         return overall_result, evaluation_details, reason
@@ -220,21 +275,34 @@ class AstEvaluator:
         if depth > MAX_AST_DEPTH:
             raise AstEvaluationError(f"Maximum AST depth exceeded ({MAX_AST_DEPTH}). Potential cycle detected.")
 
+        if hasattr(node, "model_dump"):
+            node = node.model_dump(mode="json")
+        elif hasattr(node, "dict"):
+            node = node.dict()
+
         if not isinstance(node, dict):
             diag = f"Invalid node type: expected dict, got {type(node).__name__}."
             diagnostics.append(diag)
             return STATUS_MALFORMED, {"status": STATUS_MALFORMED, "error": diag}
 
-        # Check if node is a logical group (AND / OR / NOT)
+        # Check if node is explicitly typed as a group or specifies a logical operator
+        node_type = str(node.get("type", "")).lower()
         log_op = (
             node.get("logical_operator")
             or node.get("operator")
             or node.get("combining_operator")
             or (node.get("type") if str(node.get("type", "")).upper() in ("AND", "OR", "NOT") else None)
         )
-        if isinstance(log_op, str) and log_op.upper() in ("AND", "OR", "NOT"):
+        if node_type == "group" or (
+            isinstance(log_op, str) and log_op.upper() in ("AND", "OR", "NOT")
+        ):
+            op_upper = str(log_op or "").upper()
+            if op_upper not in ("AND", "OR", "NOT"):
+                diag = f"Malformed logical node: unsupported logical operator '{log_op}'."
+                diagnostics.append(diag)
+                return STATUS_MALFORMED, {"status": STATUS_MALFORMED, "node": node, "error": diag}
             return self._evaluate_logical_node(
-                node, log_op.upper(), citizen, facts_dict, depth, diagnostics, leaf_results
+                node, op_upper, citizen, facts_dict, depth, diagnostics, leaf_results
             )
 
         # Check if node is a leaf comparison rule
@@ -371,12 +439,16 @@ class AstEvaluator:
         group_passed = (effective_status == STATUS_PASS)
 
         evaluated_node = {
+            "type": "group",
+            "node_id": node.get("node_id"),
             "group_name": group_name,
+            "operator": log_op,
             "logical_operator": log_op,
             "requirement_type": req_type,
             "raw_status": group_status,
             "status": effective_status,
             "group_status": effective_status,
+            "passed": group_passed,
             "group_passed": group_passed,
             "children": evaluated_children,
         }
@@ -400,7 +472,12 @@ class AstEvaluator:
                 break
 
         desc = node.get("rule_description") or node.get("description") or f"{param} {comp_op} {req_val}"
-        weight = int(node.get("weight", 5))
+        raw_weight = node.get("weight")
+        if raw_weight is not None and isinstance(raw_weight, (int, float)) and raw_weight > 0:
+            weight = int(raw_weight)
+        else:
+            from app.services.eligibility_engine import DEFAULT_PARAMETER_WEIGHTS
+            weight = DEFAULT_PARAMETER_WEIGHTS.get(param.lower(), 5)
 
         # 1. Resolve actual parameter value
         try:
@@ -421,14 +498,19 @@ class AstEvaluator:
             diagnostics.append(f"Rule [{desc}]: {error_msg}")
 
         leaf_record = {
+            "type": "condition",
+            "node_id": node.get("node_id"),
             "parameter": param,
+            "parameter_name": param,
             "actual": actual_value,
             "operator": comp_op,
             "required": req_val,
+            "required_value": str(req_val) if req_val is not None else "",
             "passed": (status == STATUS_PASS),
             "is_missing": is_missing,
             "status": status,
             "description": desc,
+            "rule_description": desc,
             "weight": weight,
             "error": error_msg,
         }
@@ -606,6 +688,93 @@ class AstEvaluator:
 
         return STATUS_MALFORMED, f"Unknown date operator {op}"
 
+    def _collect_ast_blockers(self, node: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """
+        Recursively identify leaf rules that actively blocked eligibility.
+        Satisfied groups contribute zero blockers so unused OR alternatives are ignored.
+        """
+        if not isinstance(node, dict) or node.get("passed", False):
+            return []
+
+        if node.get("type") == "condition":
+            return [node]
+
+        log_op = node.get("logical_operator", "AND")
+        req_type = node.get("requirement_type", "ELIGIBILITY")
+        eff_status = node.get("status")
+
+        # When NOT or EXCLUSION fails because inner criteria PASSED, the passing inner leaves disqualified it
+        if (log_op == "NOT" or req_type == "EXCLUSION") and eff_status == STATUS_FAIL:
+            disqualifiers: List[Dict[str, Any]] = []
+            for child in node.get("children", []):
+                if child.get("type") == "condition" and child.get("status") == STATUS_PASS:
+                    disqualifiers.append({**child, "status": STATUS_FAIL, "passed": False})
+                elif child.get("status") == STATUS_PASS:
+                    disqualifiers.extend(self._collect_passing_leaves(child))
+            return disqualifiers
+
+        blockers: List[Dict[str, Any]] = []
+        for child in node.get("children", []):
+            if not child.get("passed", False):
+                blockers.extend(self._collect_ast_blockers(child))
+        return blockers
+
+    def _collect_passing_leaves(self, node: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Collect passing leaf nodes under a subtree (used to explain NOT/EXCLUSION disqualifications)."""
+        if node.get("type") == "condition":
+            return [{**node, "status": STATUS_FAIL, "passed": False}] if node.get("status") == STATUS_PASS else []
+        acc: List[Dict[str, Any]] = []
+        for child in node.get("children", []):
+            acc.extend(self._collect_passing_leaves(child))
+        return acc
+
+    def _build_legacy_compatible_groups(self, ast_result: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """
+        Synthesize flat groups representation expected by GapAnalysisService and SimulationService.
+        For non-exclusion OR groups that evaluated to PASS, unfulfilled alternatives are marked
+        passed=True so GapAnalysisService does not report false gaps.
+        """
+        groups: List[Dict[str, Any]] = []
+
+        def traverse_group(g_node: Dict[str, Any]) -> None:
+            if not isinstance(g_node, dict) or g_node.get("type") != "group":
+                return
+
+            op = g_node.get("logical_operator") or g_node.get("operator", "AND")
+            req_type = g_node.get("requirement_type", "ELIGIBILITY")
+            g_passed = g_node.get("passed", False)
+            rules = []
+
+            for child in g_node.get("children", []):
+                if child.get("type") == "condition":
+                    r_copy = dict(child)
+                    if op == "OR" and req_type != "EXCLUSION" and g_passed and not r_copy.get("passed"):
+                        r_copy["passed"] = True
+                        r_copy["status"] = STATUS_PASS
+                    rules.append(r_copy)
+
+            if rules:
+                groups.append({
+                    "group_name": g_node.get("group_name", "Group"),
+                    "intra_group_operator": op,
+                    "group_passed": g_passed,
+                    "rules": rules,
+                })
+
+            for child in g_node.get("children", []):
+                if isinstance(child, dict) and child.get("type") == "group":
+                    traverse_group(child)
+
+        traverse_group(ast_result)
+        if not groups and ast_result.get("type") == "condition":
+            groups.append({
+                "group_name": "Root",
+                "intra_group_operator": "AND",
+                "group_passed": ast_result.get("passed", False),
+                "rules": [dict(ast_result)],
+            })
+        return groups
+
     def _collect_critical_missing_facts(
         self,
         node: Dict[str, Any],
@@ -627,11 +796,8 @@ class AstEvaluator:
         # Logical group
         status = node.get("status")
         if status == STATUS_UNKNOWN:
-            log_op = node.get("logical_operator", "AND")
             children = node.get("children", [])
             for child in children:
-                # In an AND group with status UNKNOWN, all UNKNOWN children are missing critical facts
-                # In an OR group with status UNKNOWN, any UNKNOWN child could satisfy the group
                 if child.get("status") == STATUS_UNKNOWN:
                     self._collect_critical_missing_facts(child, seen_facts, missing_facts)
 
@@ -639,9 +805,17 @@ class AstEvaluator:
         self,
         scheme_name: str,
         diagnostics: List[str],
+        rule_version: Any | None = None,
     ) -> Tuple[bool, Dict[str, Any], str]:
         """Constructs safe failure response when an AST rule tree is malformed."""
         reason = f"Evaluation failed due to malformed AST rule specification: {'; '.join(diagnostics)}"
+        version_id_str = None
+        version_num = None
+        if rule_version is not None:
+            raw_vid = getattr(rule_version, "version_id", None)
+            version_id_str = str(raw_vid) if raw_vid is not None else None
+            version_num = getattr(rule_version, "version_number", None)
+
         evaluation_details = {
             "overall_result": False,
             "eligibility_status": SCHEME_NOT_ELIGIBLE,
@@ -657,8 +831,13 @@ class AstEvaluator:
             "failed_rules": [],
             "unknown_rules": [],
             "failed_mandatory_rules": [],
+            "groups": [],
             "evaluation_type": "AST",
+            "engine_version": "v2.ast",
+            "rule_version_id": version_id_str,
+            "scheme_version_number": version_num,
             "ast_diagnostics": diagnostics,
+            "ast_evaluation": {"status": STATUS_MALFORMED, "errors": diagnostics},
             "rule_tree_outcome": {"status": STATUS_MALFORMED, "errors": diagnostics},
         }
         return False, evaluation_details, reason

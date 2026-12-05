@@ -11,6 +11,23 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.schemas.education import EducationRecordResponse
 
+# Identity fields shared by CitizenCreate/CitizenUpdate; the citizen
+# repository uses this tuple to distinguish direct citizen columns from
+# sub-profile sections in partial (wizard step) updates.
+_CORE_FIELDS = (
+    "full_name",
+    "date_of_birth",
+    "gender",
+    "mobile_number",
+    "email_id",
+    "citizen_type",
+    "profile_types",
+)
+
+# Fact-sync relevant keys: every section the profile_fact layer reads.
+_PROFILE_SECTIONS = ("demographic", "financial", "location")
+_FACT_SYNC_KEYS = frozenset(_CORE_FIELDS) | frozenset(_PROFILE_SECTIONS)
+
 
 # ------------------------------------------------------------------
 # Sub-schemas
@@ -123,7 +140,33 @@ class CitizenUpdate(CitizenCreate):
 
     The endpoint deliberately updates the row addressed by ``citizen_id``;
     it never routes an edit through registration or identity matching.
+
+    All fields are optional so the profile wizard can save one step at a
+    time (step-by-step PUTs) without wiping untouched sections: the
+    repository only persists what the client actually sent (exclude_unset
+    semantics). Sending a full payload behaves exactly like before.
     """
+
+    full_name: Optional[str] = Field(None, min_length=2, max_length=255)
+    date_of_birth: Optional[date] = None
+    gender: Optional[str] = None
+    mobile_number: Optional[str] = None
+    email_id: Optional[str] = None
+    citizen_type: Optional[str] = None
+    profile_types: Optional[list[str]] = None
+    demographic: Optional[DemographicProfileCreate] = None
+    financial: Optional[FinancialProfileCreate] = None
+    location: Optional[LocationProfileCreate] = None
+
+    @field_validator("citizen_type")
+    @classmethod
+    def citizen_type_valid(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        allowed = {"FARMER", "STUDENT", "SENIOR", "GENERAL"}
+        if v not in allowed:
+            raise ValueError(f"citizen_type must be one of {sorted(allowed)}")
+        return v
 
 
 # ------------------------------------------------------------------

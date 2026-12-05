@@ -6,9 +6,13 @@ import {
   Landmark,
   FileText,
   FlaskConical,
+  Database,
+  History,
   LogOut,
   ExternalLink,
   ShieldCheck,
+  ClipboardList,
+  Sparkles,
 } from "lucide-react";
 import AdminGate from "../../components/auth/AdminGate";
 import LanguageSelector from "../../components/layout/LanguageSelector";
@@ -17,11 +21,15 @@ import { getUser, clearAuth } from "../../services/auth";
 import { authService } from "../../services/api";
 
 const ADMIN_LINKS = [
-  { to: "/admin", key: "admin.overview", label: "Overview", icon: LayoutDashboard, end: true },
-  { to: "/admin/users", key: "admin.users", label: "Users", icon: Users },
-  { to: "/admin/schemes", key: "admin.schemes", label: "Schemes", icon: Landmark },
-  { to: "/admin/submissions", key: "admin.submissions", label: "Submissions", icon: FileText },
-  { to: "/admin/sources", key: "admin.sources", label: "Sources", icon: FlaskConical },
+  { to: "/admin", label: "Overview", icon: LayoutDashboard, end: true },
+  { to: "/admin/users", label: "Users", icon: Users },
+  { to: "/admin/schemes", label: "Schemes", icon: Landmark },
+  { to: "/admin/submissions", label: "Submissions", icon: FileText },
+  { to: "/admin/sources", label: "Sources", icon: FlaskConical },
+  { to: "/admin/resources", key: "admin.resources", label: "Resources", icon: Database },
+  { to: "/admin/ingestion-runs", key: "admin.ingestion", label: "Ingestion", icon: History },
+  { to: "/admin/rule-candidates", key: "admin.rule_candidates", label: "Rule Candidates", icon: Sparkles },
+  { to: "/admin/audit", key: "admin.audit", label: "Audit Logs", icon: ClipboardList },
 ];
 
 function adminNavClasses({ isActive }) {

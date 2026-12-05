@@ -180,7 +180,7 @@ REGISTRY: dict[str, ProfileField] = {
     # ---- education ----
     "education.education_level": _pf(domain="education", column="education_level",
                                      data_type="STRING", fact_code="EDUCATION_LEVEL",
-                                     bare_names=("education_level",),
+                                     bare_names=(),
                                      choices=("ILLITERATE", "PRIMARY", "SECONDARY",
                                               "HIGHER_SECONDARY", "GRADUATE",
                                               "POST_GRADUATE")),

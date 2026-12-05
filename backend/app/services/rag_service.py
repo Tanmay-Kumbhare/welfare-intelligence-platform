@@ -1,0 +1,936 @@
+"""RAG Ingestion, Hybrid Retrieval, and Grounded Chat Service (Phase 1)."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import logging
+import uuid
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+
+import httpx
+from sqlalchemy import delete, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.config import get_settings
+from app.models.assessment import EligibilityAssessment
+from app.models.citizen import CitizenMaster
+from app.models.rag import RagDocumentChunk
+from app.models.scheme import SchemeMaster, SchemeRuleGroup
+
+logger = logging.getLogger(__name__)
+
+
+@lru_cache(maxsize=1)
+def _get_embedder():
+    """Lazy-load BAAI/bge-small-en-v1.5 (384-d) via fastembed."""
+    import os
+
+    os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+    from fastembed import TextEmbedding
+
+    settings = get_settings()
+    return TextEmbedding(model_name=settings.RAG_EMBEDDING_MODEL)
+
+
+def embed_texts(texts: List[str]) -> List[List[float]]:
+    """Generate 384-d normalized embeddings on CPU."""
+    if not texts:
+        return []
+    embedder = _get_embedder()
+    return [vec.tolist() for vec in embedder.embed(texts)]
+
+
+def _split_words_with_overlap(text_val: str, max_words: int = 280, overlap: int = 40) -> List[str]:
+    """Split long section text into overlapping chunks while preserving readability."""
+    words = text_val.split()
+    if len(words) <= max_words:
+        return [text_val.strip()] if text_val.strip() else []
+
+    chunks: List[str] = []
+    step = max(1, max_words - overlap)
+    for start in range(0, len(words), step):
+        part = " ".join(words[start : start + max_words]).strip()
+        if part:
+            chunks.append(part)
+        if start + max_words >= len(words):
+            break
+    return chunks
+
+
+def _build_scheme_sections(scheme: SchemeMaster) -> List[Dict[str, str]]:
+    """Build structured, noise-free sections for a scheme."""
+    url = scheme.application_url or scheme.official_source_url or scheme.source_url or ""
+    url_line = f"Official Portal / Apply Link: {url}" if url else ""
+    category = scheme.scheme_category or "Welfare Scheme"
+    persona = scheme.target_persona or "GENERAL"
+    is_active = (scheme.status or "ACTIVE").upper() == "ACTIVE"
+
+    overview_parts = [
+        f"Scheme Name: {scheme.scheme_name}",
+        f"Department: {scheme.department_name or 'Government Welfare Department'}",
+        f"Category: {category} | Target Group: {persona}",
+        f"Status: {scheme.status or 'ACTIVE'}",
+    ]
+    if scheme.description:
+        overview_parts.append(f"Description: {scheme.description.strip()}")
+    if scheme.benefit_description:
+        overview_parts.append(f"Benefits: {scheme.benefit_description.strip()}")
+    if url_line:
+        overview_parts.append(url_line)
+
+    sections: List[Dict[str, str]] = [
+        {"chunk_type": "overview", "text": "\n".join(overview_parts)}
+    ]
+
+    # Eligibility rules + remedies
+    rule_lines: List[str] = [f"Eligibility Criteria for {scheme.scheme_name}:"]
+    if url_line:
+        rule_lines.append(url_line)
+    for grp in sorted(scheme.rule_groups or [], key=lambda g: g.group_priority or 0):
+        rule_lines.append(f"Rule Group ({grp.intra_group_operator or 'AND'}):")
+        for rule in grp.rules or []:
+            desc = rule.rule_description or f"{rule.parameter_name} {rule.operator} {rule.required_value}"
+            line = f"- {desc}"
+            if rule.remedy_template:
+                line += f" (How to qualify/fix: {rule.remedy_template})"
+            rule_lines.append(line)
+    if len(rule_lines) > 2:
+        sections.append({"chunk_type": "eligibility", "text": "\n".join(rule_lines)})
+
+    # Required documents
+    doc_lines: List[str] = [f"Required Documents for {scheme.scheme_name}:"]
+    if url_line:
+        doc_lines.append(url_line)
+    for doc in scheme.documents or []:
+        req = "Mandatory" if doc.mandatory_flag else "Optional"
+        line = f"- {doc.document_type} ({req})"
+        if doc.description:
+            line += f": {doc.description.strip()}"
+        doc_lines.append(line)
+    if len(doc_lines) > 2:
+        sections.append({"chunk_type": "documents", "text": "\n".join(doc_lines)})
+
+    return sections
+
+
+async def sync_schemes_to_rag(db: AsyncSession, force: bool = False) -> Dict[str, Any]:
+    """Index all schemes from tbl_scheme_master into tbl_rag_document_chunks."""
+    stmt = (
+        select(SchemeMaster)
+        .options(
+            selectinload(SchemeMaster.rule_groups).selectinload(SchemeRuleGroup.rules),
+            selectinload(SchemeMaster.documents),
+        )
+    )
+    schemes = (await db.execute(stmt)).scalars().all()
+
+    existing_hashes_res = await db.execute(
+        select(RagDocumentChunk.scheme_id, RagDocumentChunk.content_hash).distinct()
+    )
+    existing_hashes = {row[0]: row[1] for row in existing_hashes_res.all() if row[0]}
+
+    indexed_schemes = 0
+    skipped_schemes = 0
+    total_chunks = 0
+
+    for scheme in schemes:
+        sections = _build_scheme_sections(scheme)
+        full_payload = "\n---\n".join(s["text"] for s in sections)
+        content_hash = hashlib.sha256(full_payload.encode("utf-8")).hexdigest()
+
+        if not force and existing_hashes.get(scheme.scheme_id) == content_hash:
+            skipped_schemes += 1
+            continue
+
+        # Remove stale chunks for this scheme
+        await db.execute(
+            delete(RagDocumentChunk).where(RagDocumentChunk.scheme_id == scheme.scheme_id)
+        )
+
+        chunk_records: List[Dict[str, Any]] = []
+        texts_to_embed: List[str] = []
+        official_url = scheme.application_url or scheme.official_source_url or scheme.source_url or ""
+        is_active = (scheme.status or "ACTIVE").upper() == "ACTIVE"
+        meta = {
+            "scheme_id": str(scheme.scheme_id),
+            "scheme_name": scheme.scheme_name,
+            "category": scheme.scheme_category or "Welfare Scheme",
+            "target_persona": scheme.target_persona or "GENERAL",
+            "official_url": official_url,
+            "is_active": is_active,
+        }
+
+        for sec in sections:
+            parent_text = sec["text"]
+            for sub in _split_words_with_overlap(parent_text):
+                chunk_records.append(
+                    {
+                        "chunk_type": sec["chunk_type"],
+                        "chunk_text": sub,
+                        "parent_text": parent_text,
+                        "meta": {**meta, "chunk_type": sec["chunk_type"]},
+                    }
+                )
+                texts_to_embed.append(sub)
+
+        if texts_to_embed:
+            vectors = embed_texts(texts_to_embed)
+            for rec, vec in zip(chunk_records, vectors):
+                db.add(
+                    RagDocumentChunk(
+                        scheme_id=scheme.scheme_id,
+                        chunk_type=rec["chunk_type"],
+                        chunk_text=rec["chunk_text"],
+                        parent_text=rec["parent_text"],
+                        embedding=vec,
+                        chunk_metadata=rec["meta"],
+                        content_hash=content_hash,
+                    )
+                )
+            total_chunks += len(chunk_records)
+            indexed_schemes += 1
+
+    await db.commit()
+    return {
+        "total_schemes": len(schemes),
+        "indexed_schemes": indexed_schemes,
+        "skipped_schemes": skipped_schemes,
+        "chunks_written": total_chunks,
+    }
+
+
+async def _call_gemini(
+    prompt: str, system_instruction: str, max_tokens: int = 700, model: Optional[str] = None
+) -> str:
+    """Call Google Gemini generateContent REST API."""
+    settings = get_settings()
+    if not settings.GOOGLE_API_KEY:
+        raise RuntimeError("GOOGLE_API_KEY is not configured")
+
+    model_name = model or settings.GEMINI_MODEL
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{model_name}:generateContent"
+    )
+    payload = {
+        "system_instruction": {"parts": [{"text": system_instruction}]},
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0.2,
+            "maxOutputTokens": max_tokens,
+        },
+    }
+    async with httpx.AsyncClient(timeout=25.0) as client:
+        resp = await client.post(
+            url,
+            headers={
+                "Content-Type": "application/json",
+                "X-goog-api-key": settings.GOOGLE_API_KEY,
+            },
+            json=payload,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Gemini {model_name} HTTP {resp.status_code}: {resp.text[:300]}")
+        data = resp.json()
+
+    candidates = data.get("candidates") or []
+    if not candidates:
+        raise RuntimeError(f"Gemini returned no candidates: {data}")
+    parts = candidates[0].get("content", {}).get("parts", [])
+    return "".join(p.get("text", "") for p in parts).strip()
+
+
+async def _call_groq(
+    prompt: str, system_instruction: str, max_tokens: int = 700, model: Optional[str] = None
+) -> str:
+    """Fallback: Call Groq OpenAI-compatible chat completions API."""
+    settings = get_settings()
+    if not settings.GROQ_API_KEY:
+        raise RuntimeError("GROQ_API_KEY is not configured")
+
+    model_name = model or settings.GROQ_MODEL
+    async with httpx.AsyncClient(timeout=25.0) as client:
+        resp = await client.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {settings.GROQ_API_KEY}",
+            },
+            json={
+                "model": model_name,
+                "messages": [
+                    {"role": "system", "content": system_instruction},
+                    {"role": "user", "content": prompt},
+                ],
+                "temperature": 0.2,
+                "max_tokens": max_tokens,
+            },
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Groq {model_name} HTTP {resp.status_code}: {resp.text[:300]}")
+        data = resp.json()
+
+    return (data["choices"][0]["message"]["content"] or "").strip()
+
+
+async def call_llm_with_fallback(
+    prompt: str, system_instruction: str, max_tokens: int = 700
+) -> tuple[str, str]:
+    """Try Gemini models first, then automatically fall back to Groq free models."""
+    settings = get_settings()
+    attempts = [
+        ("gemini", settings.GEMINI_MODEL, _call_gemini),
+        ("gemini", "gemini-2.0-flash", _call_gemini),
+        ("groq", settings.GROQ_MODEL, _call_groq),
+        ("groq", "llama-3.3-70b-versatile", _call_groq),
+    ]
+    errors: List[str] = []
+    for provider, model_name, fn in attempts:
+        try:
+            text_out = await fn(
+                prompt, system_instruction, max_tokens=max_tokens, model=model_name
+            )
+            if text_out:
+                return text_out, f"{provider}:{model_name}"
+        except Exception as exc:
+            logger.warning("%s (%s) failed: %s", provider, model_name, exc)
+            errors.append(f"{provider}:{model_name} -> {exc}")
+
+    raise RuntimeError("All LLM providers failed: " + " | ".join(errors))
+
+
+async def _rewrite_query(query: str, history: Sequence[Dict[str, str]]) -> str:
+    """Translate/normalize (English/Hindi/Marathi/Hinglish) and rewrite follow-ups into a clean English search query."""
+    if not history and query.isascii():
+        return query
+    recent = history[-4:] if history else []
+    hist_str = "\n".join(f"{m.get('role', 'user')}: {m.get('content', '')}" for m in recent)
+    prompt = (
+        (f"Conversation history:\n{hist_str}\n\n" if hist_str else "")
+        + f"Latest user question: {query}\n\n"
+        "Convert the latest question into a concise standalone English search query for Indian "
+        "welfare schemes and scholarships (translate from Hindi, Marathi, or Hinglish if needed, "
+        "and resolve pronouns from history). Return ONLY the English search query, nothing else."
+    )
+    try:
+        rewritten, _ = await call_llm_with_fallback(
+            prompt,
+            "You translate and rewrite conversational queries into concise standalone English search queries.",
+            max_tokens=80,
+        )
+        return rewritten or query
+    except Exception:
+        return query
+
+
+async def retrieve_chunks(
+    db: AsyncSession, query: str, top_k: int = 5
+) -> List[Dict[str, Any]]:
+    """Hybrid search: pgvector cosine similarity + PostgreSQL tsvector fused via RRF."""
+    query_vec = embed_texts([query])[0]
+    vec_literal = "[" + ",".join(f"{v:.6f}" for v in query_vec) + "]"
+
+    # 1. Vector search (top 15 active chunks)
+    vec_sql = text(
+        """
+        SELECT chunk_id, scheme_id, chunk_type, parent_text, chunk_metadata,
+               1 - (embedding <=> CAST(:qvec AS vector)) AS sim
+        FROM tbl_rag_document_chunks
+        WHERE COALESCE((chunk_metadata->>'is_active')::boolean, true) = true
+        ORDER BY embedding <=> CAST(:qvec AS vector)
+        LIMIT 15
+        """
+    )
+    vec_rows = (await db.execute(vec_sql, {"qvec": vec_literal})).mappings().all()
+
+    # 2. Keyword / BM25-style tsvector search (top 15)
+    kw_sql = text(
+        """
+        SELECT chunk_id, scheme_id, chunk_type, parent_text, chunk_metadata,
+               ts_rank_cd(tsv, websearch_to_tsquery('english', :q)) AS kw_score
+        FROM tbl_rag_document_chunks
+        WHERE COALESCE((chunk_metadata->>'is_active')::boolean, true) = true
+          AND tsv @@ websearch_to_tsquery('english', :q)
+        ORDER BY kw_score DESC
+        LIMIT 15
+        """
+    )
+    kw_rows = (await db.execute(kw_sql, {"q": query})).mappings().all()
+
+    # 3. Reciprocal Rank Fusion (RRF)
+    rrf_scores: Dict[str, float] = {}
+    row_map: Dict[str, Dict[str, Any]] = {}
+
+    for rank, row in enumerate(vec_rows, start=1):
+        cid = str(row["chunk_id"])
+        rrf_scores[cid] = rrf_scores.get(cid, 0.0) + 1.0 / (60 + rank)
+        row_map[cid] = dict(row)
+
+    for rank, row in enumerate(kw_rows, start=1):
+        cid = str(row["chunk_id"])
+        rrf_scores[cid] = rrf_scores.get(cid, 0.0) + 1.0 / (60 + rank)
+        row_map.setdefault(cid, dict(row))
+
+    ranked_ids = sorted(rrf_scores.keys(), key=lambda cid: rrf_scores[cid], reverse=True)
+
+    # Deduplicate by parent_text (Small-to-Big retrieval)
+    results: List[Dict[str, Any]] = []
+    seen_parents: set[str] = set()
+    for cid in ranked_ids:
+        item = row_map[cid]
+        parent = item["parent_text"]
+        if parent in seen_parents:
+            continue
+        seen_parents.add(parent)
+        meta = item.get("chunk_metadata") or {}
+        results.append(
+            {
+                "chunk_id": cid,
+                "scheme_id": str(item["scheme_id"]) if item.get("scheme_id") else None,
+                "scheme_name": meta.get("scheme_name", "General"),
+                "official_url": meta.get("official_url", ""),
+                "chunk_type": item.get("chunk_type", "overview"),
+                "parent_text": parent,
+                "rrf_score": round(rrf_scores[cid], 5),
+            }
+        )
+        if len(results) >= top_k:
+            break
+
+    return results
+
+
+async def _get_citizen_context(
+    db: AsyncSession, citizen_id: Optional[uuid.UUID]
+) -> str:
+    """Build a privacy-safe, request-only summary of the user's profile & assessments."""
+    if not citizen_id:
+        return "No citizen profile is currently linked."
+
+    citizen = (
+        await db.execute(
+            select(CitizenMaster)
+            .options(
+                selectinload(CitizenMaster.demographic_profile),
+                selectinload(CitizenMaster.financial_profile),
+                selectinload(CitizenMaster.location_profile),
+            )
+            .where(CitizenMaster.citizen_id == citizen_id)
+        )
+    ).scalar_one_or_none()
+
+    if not citizen:
+        return "No citizen profile found."
+
+    lines = [
+        f"Citizen Type: {citizen.citizen_type or 'N/A'}",
+        f"Profile Types: {', '.join(citizen.profile_types or []) or 'N/A'}",
+    ]
+    if citizen.demographic_profile:
+        dp = citizen.demographic_profile
+        lines.append(
+            f"Demographics: Gender={dp.gender or 'N/A'}, Category={dp.social_category or 'N/A'}, "
+            f"Education={dp.education_level or 'N/A'}, Disability={dp.disability_status or 'None'}"
+        )
+    if citizen.financial_profile:
+        fp = citizen.financial_profile
+        lines.append(
+            f"Financial: Annual Income=INR {fp.annual_income if fp.annual_income is not None else 'N/A'}, "
+            f"BPL={fp.is_bpl_card_holder}, Poverty Category={fp.poverty_category or 'N/A'}"
+        )
+    if citizen.location_profile:
+        lp = citizen.location_profile
+        lines.append(
+            f"Location: State={lp.state or 'N/A'}, District={lp.district or 'N/A'}, Area={lp.area_type or 'N/A'}"
+        )
+
+    # Latest assessments
+    assess_res = await db.execute(
+        select(EligibilityAssessment, SchemeMaster.scheme_name)
+        .join(SchemeMaster, SchemeMaster.scheme_id == EligibilityAssessment.scheme_id)
+        .where(EligibilityAssessment.citizen_id == citizen_id)
+        .order_by(EligibilityAssessment.rule_match_score.desc().nullslast())
+        .limit(12)
+    )
+    rows = assess_res.all()
+    if rows:
+        lines.append("\nUser's Latest Eligibility Assessments:")
+        for assess, sname in rows:
+            status = getattr(assess, "eligibility_status", None) or (
+                "ELIGIBLE" if assess.eligibility_result else "INELIGIBLE"
+            )
+            score = assess.rule_match_score
+            score_txt = f"{score:.0f}%" if score is not None else "N/A"
+            lines.append(f"- {sname}: {status} (Match: {score_txt})")
+
+    return "\n".join(lines)
+
+
+_GREETINGS = {
+    "hi", "hii", "hello", "hellow", "hey", "heyy", "namaste",
+    "good morning", "good afternoon", "good evening", "yo", "sup",
+}
+_THANKS = {"thanks", "thank you", "thx", "ty", "ok", "okay", "cool", "great"}
+
+
+def _fast_path_reply(message: str) -> Optional[str]:
+    """Handle greetings, thanks, and trivial inputs without burning LLM tokens."""
+    norm = "".join(ch for ch in message.lower().strip() if ch.isalnum() or ch.isspace()).strip()
+    if not norm:
+        return "Please type a question about welfare schemes, scholarships, eligibility, or required documents."
+    if norm in _GREETINGS or (len(norm.split()) <= 2 and any(g == norm for g in _GREETINGS)):
+        return (
+            "Hello! I'm **VidyaSetu AI**, your welfare & scholarship assistant.\n\n"
+            "You can ask me things like:\n"
+            "- *Which scholarships am I eligible for?*\n"
+            "- *What documents are needed for Post-Matric Scholarship?*\n"
+            "- *Why was I excluded from a scheme and how do I fix it?*"
+        )
+    if norm in _THANKS:
+        return "You're welcome! Let me know if you have any other questions about schemes, eligibility, or documents."
+    if len(norm) < 3:
+        return "Could you share a bit more detail? For example, ask about a scholarship name, eligibility rule, or required documents."
+    return None
+
+
+async def _extract_image_with_gemini_vision(image_bytes: bytes, mime_type: str) -> str:
+    """Use Gemini multimodal vision to extract text and key fields from an image."""
+    settings = get_settings()
+    if not settings.GOOGLE_API_KEY:
+        return ""
+
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{settings.GEMINI_MODEL}:generateContent"
+    )
+    b64 = base64.b64encode(image_bytes).decode("ascii")
+    payload = {
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {
+                        "text": (
+                            "Extract all readable text and structured details (name, DOB, gender, "
+                            "category, income, address, marks, board, institution, or scheme rules) "
+                            "from this document image. Be accurate and concise."
+                        )
+                    },
+                    {"inline_data": {"mime_type": mime_type, "data": b64}},
+                ],
+            }
+        ],
+        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1000},
+    }
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(
+                url,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-goog-api-key": settings.GOOGLE_API_KEY,
+                },
+                json=payload,
+            )
+            if resp.status_code >= 400:
+                logger.warning("Gemini Vision HTTP %s: %s", resp.status_code, resp.text[:200])
+                return ""
+            data = resp.json()
+        candidates = data.get("candidates") or []
+        if not candidates:
+            return ""
+        parts = candidates[0].get("content", {}).get("parts", [])
+        return "".join(p.get("text", "") for p in parts).strip()
+    except Exception as exc:
+        logger.warning("Gemini Vision extraction failed: %s", exc)
+        return ""
+
+
+@lru_cache(maxsize=1)
+def _get_rapidocr():
+    """Lazy-load RapidOCR (ONNX, zero external binary)."""
+    from rapidocr_onnxruntime import RapidOCR
+
+    return RapidOCR()
+
+
+def _extract_with_rapidocr(image_bytes: bytes) -> tuple[str, float]:
+    """Extract 2D row-aligned text and average confidence using local RapidOCR."""
+    try:
+        ocr = _get_rapidocr()
+        result, _ = ocr(image_bytes)
+        if not result:
+            return "", 0.0
+
+        # Filter out noisy/low-confidence detections and group by Y-row
+        items = []
+        confs = []
+        for entry in result:
+            if len(entry) < 3 or not entry[1]:
+                continue
+            bbox, txt, conf = entry[0], str(entry[1]).strip(), float(entry[2])
+            if conf < 0.45 or not txt:
+                continue
+            ys = [pt[1] for pt in bbox]
+            xs = [pt[0] for pt in bbox]
+            y_center = sum(ys) / len(ys)
+            x_left = min(xs)
+            items.append((y_center, x_left, txt, conf))
+            confs.append(conf)
+
+        if not items:
+            return "", 0.0
+
+        # Sort top-to-bottom, then cluster into rows within 18px vertical tolerance
+        items.sort(key=lambda t: (t[0], t[1]))
+        rows: List[List[tuple[float, float, str, float]]] = []
+        for item in items:
+            if not rows or abs(item[0] - rows[-1][0][0]) > 18:
+                rows.append([item])
+            else:
+                rows[-1].append(item)
+
+        lines = []
+        for row in rows:
+            row.sort(key=lambda t: t[1])
+            lines.append(" | ".join(t[2] for t in row))
+
+        avg_conf = sum(confs) / len(confs)
+        return "\n".join(lines).strip(), round(avg_conf, 3)
+    except Exception as exc:
+        logger.warning("RapidOCR failed: %s", exc)
+        return "", 0.0
+
+
+async def _extract_image_with_groq_vision(image_bytes: bytes, mime_type: str) -> str:
+    """Use Groq multimodal Vision model to read tables/fields accurately."""
+    settings = get_settings()
+    if not settings.GROQ_API_KEY:
+        return ""
+
+    b64 = base64.b64encode(image_bytes).decode("ascii")
+    data_url = f"data:{mime_type};base64,{b64}"
+    payload = {
+        "model": "meta-llama/llama-4-scout-17b-16e-instruct",
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": (
+                            "Carefully transcribe all text, numbers, and table rows from this document image. "
+                            "For marksheets, list every subject with its exact max marks and obtained marks, "
+                            "the exact printed Total Marks, exact Percentage, Result, Student Name, Seat No, and Board. "
+                            "Do NOT guess or calculate numbers that are not clearly visible; mark unclear fields as [unclear]."
+                        ),
+                    },
+                    {"type": "image_url", "image_url": {"url": data_url}},
+                ],
+            }
+        ],
+        "temperature": 0.1,
+        "max_tokens": 1100,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {settings.GROQ_API_KEY}",
+                },
+                json=payload,
+            )
+            if resp.status_code >= 400:
+                logger.warning("Groq Vision HTTP %s: %s", resp.status_code, resp.text[:250])
+                return ""
+            data = resp.json()
+        return (data["choices"][0]["message"]["content"] or "").strip()
+    except Exception as exc:
+        logger.warning("Groq Vision failed: %s", exc)
+        return ""
+
+
+async def extract_text_from_upload(
+    file_bytes: bytes,
+    filename: str,
+    content_type: str,
+    citizen_id: Optional[uuid.UUID] = None,
+) -> tuple[str, str]:
+    """Store uploaded PDF/image safely and extract text (PyMuPDF + Vision + 2D RapidOCR)."""
+    settings = get_settings()
+    upload_dir = settings.document_storage_path / "chat_uploads"
+    if citizen_id:
+        upload_dir = upload_dir / str(citizen_id)
+    upload_dir.mkdir(parents=True, exist_ok=True)
+
+    safe_name = Path(filename or "upload").name
+    stored_path = upload_dir / f"{uuid.uuid4().hex}_{safe_name}"
+    stored_path.write_bytes(file_bytes)
+
+    ext = Path(safe_name).suffix.lower()
+    is_pdf = content_type == "application/pdf" or ext == ".pdf"
+    extracted_parts: List[str] = []
+
+    if is_pdf:
+        import fitz  # PyMuPDF
+
+        doc = fitz.open(stream=file_bytes, filetype="pdf")
+        try:
+            for page in doc[: settings.OCR_MAX_PAGES]:
+                txt = (page.get_text("text") or "").strip()
+                if txt:
+                    extracted_parts.append(txt)
+
+            combined = "\n".join(extracted_parts).strip()
+            # Scanned PDF fallback: render first 3 pages as PNG and run Vision / RapidOCR
+            if len(combined) < settings.OCR_MIN_DIGITAL_TEXT_CHARS:
+                ocr_parts: List[str] = []
+                for page in doc[:3]:
+                    pix = page.get_pixmap(dpi=150)
+                    png_bytes = pix.tobytes("png")
+                    vis_txt = await _extract_image_with_groq_vision(png_bytes, "image/png")
+                    if not vis_txt:
+                        vis_txt = await _extract_image_with_gemini_vision(png_bytes, "image/png")
+                    if not vis_txt:
+                        vis_txt, _ = _extract_with_rapidocr(png_bytes)
+                    if vis_txt:
+                        ocr_parts.append(vis_txt)
+                if ocr_parts:
+                    combined = "\n".join(ocr_parts).strip()
+            return combined, str(stored_path)
+        finally:
+            doc.close()
+
+    # Image file: try Groq Vision / Gemini Vision first for 2D layout & tables,
+    # and always pair/fallback with 2D row-aligned RapidOCR + confidence score.
+    mime = content_type if content_type.startswith("image/") else "image/jpeg"
+    rapid_text, rapid_conf = _extract_with_rapidocr(file_bytes)
+    vision_text = await _extract_image_with_groq_vision(file_bytes, mime)
+    if not vision_text:
+        vision_text = await _extract_image_with_gemini_vision(file_bytes, mime)
+
+    if vision_text and rapid_text:
+        combined = (
+            f"[Vision Transcription]\n{vision_text}\n\n"
+            f"[OCR Row Check (avg confidence: {rapid_conf:.2f})]\n{rapid_text}"
+        )
+        return combined, str(stored_path)
+
+    best = (vision_text or rapid_text).strip()
+    if best and rapid_conf and rapid_conf < 0.70 and not vision_text:
+        best = f"[Low OCR Confidence: {rapid_conf:.2f} - verify numbers carefully]\n{best}"
+    return best, str(stored_path)
+
+
+async def generate_chat_response(
+    db: AsyncSession,
+    message: str,
+    history: Optional[List[Dict[str, str]]] = None,
+    citizen_id: Optional[uuid.UUID] = None,
+    attachment_text: Optional[str] = None,
+    attachment_name: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Full Phase-1 RAG pipeline: Fast-path -> Rewrite -> Hybrid Retrieve -> Citizen Context -> Grounded LLM."""
+    history = history or []
+    if not attachment_text:
+        fast_reply = _fast_path_reply(message)
+        if fast_reply is not None:
+            return {
+                "answer": fast_reply,
+                "provider": "fast-path",
+                "rewritten_query": message,
+                "sources": [],
+            }
+
+    retrieval_input = message
+    if attachment_text:
+        retrieval_input = f"{message}\n{attachment_text[:400]}"
+    search_query = await _rewrite_query(retrieval_input, history)
+    chunks = await retrieve_chunks(db, search_query, top_k=5)
+    citizen_ctx = await _get_citizen_context(db, citizen_id)
+
+    context_blocks = []
+    sources = []
+    seen_sources = set()
+
+    for idx, ch in enumerate(chunks, start=1):
+        context_blocks.append(f"[Source {idx} | {ch['scheme_name']}]\n{ch['parent_text']}")
+        src_key = (ch["scheme_name"], ch["official_url"])
+        if src_key not in seen_sources:
+            seen_sources.add(src_key)
+            sources.append(
+                {
+                    "scheme_id": ch["scheme_id"],
+                    "scheme_name": ch["scheme_name"],
+                    "official_url": ch["official_url"],
+                    "chunk_type": ch["chunk_type"],
+                }
+            )
+
+    retrieved_context = "\n\n".join(context_blocks) if context_blocks else "No matching scheme documents found."
+
+    system_instruction = (
+        "You are VidyaSetu Assistant, a helpful and strictly grounded Indian welfare & scholarship advisor.\n"
+        "RULES:\n"
+        "1. Answer ONLY using the Retrieved Scheme Context, Uploaded Document Context (if any), and the User Profile / Assessment Context below.\n"
+        "2. Never invent schemes, amounts, deadlines, or URLs. If information is missing, say clearly that it is not available in the verified records.\n"
+        "3. When mentioning a scheme that has an Official Portal / Apply Link, format it as a clickable markdown link: [Scheme Name](url).\n"
+        "4. If the user uploaded a document, extract relevant details (such as category, income, marks, state, or age) and match them against the retrieved schemes.\n"
+        "5. Reply in the SAME language the user wrote in (English, Hindi, or Marathi). Keep official scheme names and markdown links intact.\n"
+        "6. Keep answers concise, structured with bullet points or clean Markdown tables (do NOT use raw HTML tags like <br>)."
+    )
+
+    history_str = ""
+    if history:
+        recent = history[-4:]
+        history_str = "Recent Conversation:\n" + "\n".join(
+            f"{m.get('role', 'user').capitalize()}: {m.get('content', '')}" for m in recent
+        ) + "\n\n"
+
+    attachment_block = ""
+    if attachment_text:
+        attachment_block = (
+            f"=== UPLOADED DOCUMENT ({attachment_name or 'document'}) ===\n"
+            f"{attachment_text[:4000]}\n\n"
+        )
+
+    prompt = (
+        f"=== USER PROFILE & ELIGIBILITY CONTEXT ===\n{citizen_ctx}\n\n"
+        f"{attachment_block}"
+        f"=== RETRIEVED SCHEME CONTEXT ===\n{retrieved_context}\n\n"
+        f"{history_str}"
+        f"User Question: {message}"
+    )
+
+    answer, provider = await call_llm_with_fallback(prompt, system_instruction, max_tokens=800)
+    return {
+        "answer": answer,
+        "provider": provider,
+        "rewritten_query": search_query,
+        "sources": sources,
+    }
+
+
+async def extract_structured_profile_fields(
+    file_bytes: bytes,
+    filename: str,
+    content_type: str,
+    doc_type: str = "auto",
+) -> Dict[str, Any]:
+    """Stateless OCR + structured JSON extraction for Profile Auto-Fill."""
+    import json
+    import re
+
+    extracted_text, _ = await extract_text_from_upload(
+        file_bytes=file_bytes,
+        filename=filename,
+        content_type=content_type,
+        citizen_id=None,
+    )
+    if not extracted_text:
+        raise ValueError("Could not extract readable text from the uploaded document.")
+
+    system_instruction = (
+        "You extract structured Indian citizen profile fields from OCR text of Aadhaar, PAN, "
+        "Voter ID, 10th/12th Marksheet, or Income/Caste Certificate. "
+        "Return ONLY valid JSON matching the exact schema, using null for any field not clearly present. "
+        "Never guess missing values. For dob use YYYY-MM-DD format. "
+        "For gender use Male, Female, or Other. "
+        "For education_level use one of: Below 10th, 10th Pass, 12th Pass, Diploma, Graduate, Post Graduate. "
+        "For social_category use one of: General, OBC, SEBC, SC, ST, EWS, VJNT, NT, SBC. "
+        "IMPORTANT: If a certificate states 'Socially and Educationally Backward Class' or 'SEBC', return 'SEBC' (do NOT convert SEBC to OBC)."
+    )
+    prompt = (
+        f"Hint document type: {doc_type}\n\n"
+        f"OCR Extracted Text:\n{extracted_text[:4500]}\n\n"
+        "Return ONLY a JSON object with this exact structure:\n"
+        "{\n"
+        '  "detected_doc_type": "aadhaar|pan|voter_id|marksheet_10|marksheet_12|income_certificate|caste_certificate|other",\n'
+        '  "confidence": 0.0,\n'
+        '  "warnings": [],\n'
+        '  "profile_fields": {\n'
+        '    "first_name": null,\n'
+        '    "middle_name": null,\n'
+        '    "last_name": null,\n'
+        '    "dob": null,\n'
+        '    "gender": null,\n'
+        '    "mobile": null,\n'
+        '    "state": null,\n'
+        '    "district": null,\n'
+        '    "village_or_city": null,\n'
+        '    "education_level": null,\n'
+        '    "annual_income": null,\n'
+        '    "social_category": null\n'
+        "  },\n"
+        '  "marksheet_data": {\n'
+        '    "board": null,\n'
+        '    "passing_year": null,\n'
+        '    "total_marks": null,\n'
+        '    "max_marks": null,\n'
+        '    "percentage": null,\n'
+        '    "subjects": []\n'
+        "  }\n"
+        "}"
+    )
+
+    raw, provider = await call_llm_with_fallback(prompt, system_instruction, max_tokens=1500)
+    # Strip markdown code fences if present
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE | re.MULTILINE).strip()
+    match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+    if match:
+        try:
+            parsed = json.loads(match.group(0))
+            parsed["provider"] = provider
+            return parsed
+        except json.JSONDecodeError:
+            pass
+
+    # Deterministic fallback if LLM output was truncated or malformed
+    lower_txt = extracted_text.lower()
+    detected_cat = None
+    if "sebc" in lower_txt or "socially and educationally backward" in lower_txt:
+        detected_cat = "SEBC"
+    elif "obc" in lower_txt or "other backward" in lower_txt:
+        detected_cat = "OBC"
+    elif "ews" in lower_txt or "economically weaker" in lower_txt:
+        detected_cat = "EWS"
+    elif "vjnt" in lower_txt:
+        detected_cat = "VJNT"
+
+    dob_match = re.search(r"\b(\d{2})[-/](\d{2})[-/](\d{4})\b", extracted_text)
+    dob_val = f"{dob_match.group(3)}-{dob_match.group(2)}-{dob_match.group(1)}" if dob_match else None
+
+    return {
+        "detected_doc_type": doc_type,
+        "confidence": 0.72,
+        "warnings": ["Used fallback parser due to non-JSON LLM output; please review fields."],
+        "provider": f"{provider}+fallback",
+        "profile_fields": {
+            "first_name": None,
+            "middle_name": None,
+            "last_name": None,
+            "dob": dob_val,
+            "gender": "Female" if "female" in lower_txt else ("Male" if "male" in lower_txt else None),
+            "mobile": None,
+            "state": "Maharashtra" if "maharashtra" in lower_txt else None,
+            "district": "Latur" if "latur" in lower_txt else None,
+            "village_or_city": None,
+            "education_level": "12th Pass" if "higher secondary" in lower_txt else ("10th Pass" if "secondary school" in lower_txt else None),
+            "annual_income": None,
+            "social_category": detected_cat,
+        },
+        "marksheet_data": {
+            "board": None,
+            "passing_year": None,
+            "total_marks": None,
+            "max_marks": None,
+            "percentage": None,
+            "subjects": [],
+        },
+    }

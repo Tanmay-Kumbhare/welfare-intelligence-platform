@@ -156,8 +156,8 @@ def test_active_rule_version_id_unloaded_cannot_fall_back_to_legacy():
 def test_unpublished_active_rule_version_cannot_evaluate_or_grant_eligibility():
     """
     CRITICAL SAFETY REQUIREMENT:
-    Only applicable PUBLISHED active rule versions can be evaluated.
-    A DRAFT or ARCHIVED version must not evaluate or grant eligibility.
+    Only ACTIVE active_rule_version records can be evaluated as the scheme's active version.
+    A ROLLED_BACK or SUPERSEDED version must not evaluate or grant eligibility.
     """
     engine = EligibilityEngine()
     active_vid = uuid.uuid4()
@@ -166,19 +166,19 @@ def test_unpublished_active_rule_version_cannot_evaluate_or_grant_eligibility():
         version_id=active_vid,
         scheme_id=uuid.uuid4(),
         version_number=1,
-        status="DRAFT",  # NOT PUBLISHED!
+        status="ROLLED_BACK",  # NOT ACTIVE!
         rule_tree={
             "operator": "AND",
             "rules": [
                 {"parameter_name": "age", "operator_code": ">=", "threshold_value": "18"}
             ],
         },
-        tree_hash="draft_hash",
+        tree_hash="rolled_back_hash",
     )
 
     scheme = SchemeMaster(
         scheme_id=rule_ver.scheme_id,
-        scheme_name="Draft Version Scheme",
+        scheme_name="Rolled-Back Version Scheme",
         active_rule_version_id=active_vid,
         active_rule_version=rule_ver,
         scheme_version=1,
@@ -193,11 +193,11 @@ def test_unpublished_active_rule_version_cannot_evaluate_or_grant_eligibility():
 
     assert overall is False
     assert details["eligibility_status"] == "NOT_ELIGIBLE"
-    assert "not PUBLISHED" in reason or "not PUBLISHED" in str(details)
+    assert "not ACTIVE" in reason or "not ACTIVE" in str(details)
 
 
 def test_published_active_rule_version_evaluates_ast_and_sets_versions():
-    """A valid published active version evaluates AST and records correct rule and scheme version metadata."""
+    """A valid ACTIVE rule version evaluates AST and records correct rule and scheme version metadata."""
     engine = EligibilityEngine()
     active_vid = uuid.uuid4()
     sch_id = uuid.uuid4()
@@ -206,7 +206,7 @@ def test_published_active_rule_version_evaluates_ast_and_sets_versions():
         version_id=active_vid,
         scheme_id=sch_id,
         version_number=4,
-        status="PUBLISHED",
+        status="ACTIVE",
         rule_tree={
             "operator": "AND",
             "rules": [
@@ -214,7 +214,7 @@ def test_published_active_rule_version_evaluates_ast_and_sets_versions():
                 {"parameter_name": "annual_income", "operator_code": "<=", "threshold_value": "200000"},
             ],
         },
-        tree_hash="published_v4_hash",
+        tree_hash="active_v4_hash",
     )
 
     scheme = SchemeMaster(

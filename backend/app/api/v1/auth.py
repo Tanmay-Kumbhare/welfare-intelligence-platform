@@ -40,6 +40,8 @@ from app.auth.oauth import (
     get_digilocker_user_info,
     get_google_auth_url,
     get_google_user_info,
+    pop_pkce_verifier,
+    store_pkce_verifier,
     verify_oauth_state,
 )
 from app.database import get_db
@@ -168,6 +170,7 @@ async def google_auth_url(
         code_verifier = generate_code_verifier()
         code_challenge = generate_code_challenge(code_verifier)
         url = get_google_auth_url(state, code_challenge)
+        store_pkce_verifier(state, code_verifier)
         return OAuthUrlResponse(url=url, state=state, code_verifier=code_verifier)
     except OAuthConfigurationError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
@@ -181,7 +184,8 @@ async def google_callback(
     """Handle Google OAuth code exchange, verify ID token, and create application session."""
     try:
         verify_oauth_state(body.state, "GOOGLE")
-        token_data = await exchange_google_code(body.code, body.code_verifier)
+        verifier = body.code_verifier or pop_pkce_verifier(body.state)
+        token_data = await exchange_google_code(body.code, verifier)
         user_info = await get_google_user_info(token_data["access_token"])
     except (OAuthConfigurationError, OAuthVerificationError) as exc:
         status_code = getattr(exc, "status_code", 400)
@@ -232,6 +236,7 @@ async def digilocker_auth_url(
         code_verifier = generate_code_verifier()
         code_challenge = generate_code_challenge(code_verifier)
         url = get_digilocker_auth_url(state, code_challenge)
+        store_pkce_verifier(state, code_verifier)
         return OAuthUrlResponse(url=url, state=state, code_verifier=code_verifier)
     except OAuthConfigurationError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
@@ -243,7 +248,8 @@ async def digilocker_callback(
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Handle DigiLocker OAuth code exchange, verify user details, and create application session."""
-    if not body.code_verifier:
+    verifier = body.code_verifier or pop_pkce_verifier(body.state)
+    if not verifier:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="code_verifier is required for DigiLocker PKCE callback.",
@@ -251,7 +257,7 @@ async def digilocker_callback(
 
     try:
         verify_oauth_state(body.state, "DIGILOCKER")
-        token_data = await exchange_digilocker_code(body.code, body.code_verifier)
+        token_data = await exchange_digilocker_code(body.code, verifier)
         user_info = await get_digilocker_user_info(token_data["access_token"])
     except (OAuthConfigurationError, OAuthVerificationError) as exc:
         status_code = getattr(exc, "status_code", 400)

@@ -5,31 +5,35 @@ An AI-based welfare scheme eligibility and citizen benefit matching engine. Citi
 | Layer | Tech |
 |---|---|
 | Backend | FastAPI, SQLAlchemy 2.0 (async), Alembic, Pydantic v2 |
-| Database | PostgreSQL (Supabase or local Docker) |
+| Database & Vector Store | PostgreSQL + `pgvector` (Supabase or local Docker) |
 | Frontend | React 19, Vite, Tailwind CSS 4, React Router 7, Vitest |
-| Auth | Email/password (bcrypt) + optional Google OAuth / DigiLocker linking |
+| Auth | Email/password (bcrypt) + Google OAuth |
+| AI / RAG Assistant | `BAAI/bge-small-en-v1.5` (`fastembed`), Hybrid Search (`pgvector` + `tsvector` RRF), Gemini + Groq fallback, 2D RapidOCR + Groq Vision, Web Speech API |
 
 ## Project structure
 
 ```
 welfare-intelligence-platform/
 ├── backend/
-│   ├── alembic/versions/      # 11 additive migrations (0001 → 0011)
+│   ├── alembic/versions/      # 17 additive migrations (0001 -> 0017)
 │   ├── app/
-│   │   ├── api/v1/            # REST endpoints (auth, citizens, schemes, forms…)
+│   │   ├── api/v1/            # REST endpoints (auth, citizens, schemes, forms, chat...)
 │   │   ├── auth/              # password hashing, OAuth, sessions
-│   │   ├── models/            # SQLAlchemy models
-│   │   ├── services/          # eligibility engine, profile mapping, scheme matching
+│   │   ├── models/            # SQLAlchemy models (incl. RagDocumentChunk)
+│   │   ├── services/          # eligibility engine, rag_service, ocr_service, scheme matching
 │   │   ├── config.py          # Settings (loads backend/.env)
 │   │   └── database.py        # async engine + session factory
-│   ├── scripts/               # seed.py, seed_forms.py, verification helpers
+│   ├── scripts/               # seed.py, seed_forms.py, sync_rag.py
 │   ├── tests/                 # pytest suites
 │   └── requirements.txt
 ├── frontend/
-│   ├── src/pages/             # LoginPage, CheckEligibilityPage, ResultsPage, OAuthCallbackPage…
+│   ├── src/components/chat/   # ChatWidget.jsx (expandable, tables, voice, file preview)
+│   ├── src/pages/             # LoginPage, CheckEligibilityPage, ResultsPage, OAuthCallbackPage...
 │   ├── src/services/api.js    # axios client (VITE_API_URL)
 │   └── package.json
-├── docker-compose.yml         # optional local Postgres
+├── docker-compose.yml         # optional local Postgres + Redis
+├── RAG_CHATBOT_ARCHITECTURE.md
+├── OCR_AUTOFILL_SPEC.md
 └── README.md
 ```
 
@@ -101,6 +105,43 @@ alembic upgrade head
 $env:PYTHONPATH="."; python scripts/seed.py
 $env:PYTHONPATH="."; python scripts/seed_forms.py
 ```
+
+### Start the application each time
+
+After completing the one-time setup above, you do not need to reinstall
+dependencies, rerun migrations, or reseed the database on each startup. Start
+Docker Desktop, then open three PowerShell terminals:
+
+**Terminal 1 — start Redis** (from the project root):
+
+```powershell
+cd "D:\TY (5th Sem)\EDI\Project\welfare-intelligence-platform"
+docker compose up -d redis
+docker compose exec redis redis-cli ping
+```
+
+Continue when Redis prints `PONG`.
+
+**Terminal 2 — start the backend** (the activation command uses the existing
+backend virtual environment):
+
+```powershell
+cd "D:\TY (5th Sem)\EDI\Project\welfare-intelligence-platform\backend"
+.\venv\Scripts\Activate.ps1
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+**Terminal 3 — start the frontend:**
+
+```powershell
+cd "D:\TY (5th Sem)\EDI\Project\welfare-intelligence-platform\frontend"
+npm run dev
+```
+
+Open [http://localhost:5173](http://localhost:5173) to use the application.
+For administrator sign-in, open
+[http://localhost:5173/login?mode=admin](http://localhost:5173/login?mode=admin)
+and continue with the Google account that has the `ADMIN` role.
 
 ### Start the backend
 

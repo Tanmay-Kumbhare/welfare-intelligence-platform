@@ -209,26 +209,14 @@ class RuleProvenanceService:
         }
 
     async def latest_document_for_scheme(self, scheme_id: uuid.UUID):
-        """The most recent snapshot document relevant to a scheme: prefer
-        documents explicitly linked to it, else the newest fetched document
-        of any ACTIVE source (single-source platform for now)."""
+        """The most recent snapshot document explicitly linked to this scheme."""
         linked = await self.db.execute(
             select(SchemeSourceDocument)
             .where(SchemeSourceDocument.scheme_id == scheme_id)
             .order_by(SchemeSourceDocument.retrieved_at.desc())
             .limit(1)
         )
-        document = linked.scalars().first()
-        if document is not None:
-            return document
-        any_doc = await self.db.execute(
-            select(SchemeSourceDocument)
-            .join(SchemeSource, SchemeSource.source_id == SchemeSourceDocument.source_id)
-            .where(SchemeSource.status == "ACTIVE")
-            .order_by(SchemeSourceDocument.retrieved_at.desc())
-            .limit(1)
-        )
-        return any_doc.scalars().first()
+        return linked.scalars().first()
 
     # ------------------------------------------------------------------
     # Link / unlink / verify
@@ -247,6 +235,12 @@ class RuleProvenanceService:
             raise ProvenanceError("Rule not found")
         if rule.scheme_id is None:
             raise ProvenanceError("Rule has no scheme association")
+
+        doc = await self.db.get(SchemeSourceDocument, source_document_id)
+        if doc is None:
+            raise ProvenanceError("Source document not found")
+        if doc.scheme_id != rule.scheme_id:
+            raise ProvenanceError("Source document is not linked to this scheme")
 
         sentences = await sentences_for_document(self.db, source_document_id)
         if sentence_index < 0 or sentence_index >= len(sentences):

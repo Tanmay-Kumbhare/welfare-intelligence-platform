@@ -150,3 +150,88 @@ export const BOOLEAN_VALUE_OPTIONS = [
   { value: "true", label: "true (1 / yes)" },
   { value: "false", label: "false (0 / no)" },
 ];
+
+/** Friendly parameter labels for Admin UI display */
+export const PARAMETER_LABELS = {
+  age: "Age",
+  gender: "Gender",
+  citizen_type: "Citizen Type",
+  annual_income: "Annual Family Income",
+  poverty_category: "Poverty Category",
+  land_holding_size: "Land Holding Size",
+  is_bpl_card_holder: "BPL Card Holder",
+  is_income_tax_payer: "Income Tax Payer",
+  employment_status: "Employment Status",
+  social_category: "Social Category (Caste)",
+  education_level: "Education Level",
+  disability_status: "Disability Status (PwD)",
+  area_type: "Area Type (Rural / Urban)",
+  state: "State of Residence",
+  tenth_percentage: "10th Percentage",
+  twelfth_percentage: "12th Percentage",
+  twelfth_percentile: "12th Percentile",
+  livestock_cattle_count: "Livestock Cattle Count",
+  livestock_poultry_count: "Livestock Poultry Count",
+};
+
+/**
+ * Generate human-readable explanation from decision tree AST.
+ * Mirrors the canonical backend explanation format.
+ */
+export function generateTreeExplanation(node, isRoot = true) {
+  if (!node) return "";
+
+  if (node.type === "condition") {
+    const param = node.parameter_name;
+    const label = PARAMETER_LABELS[param] || (param ? param.replace(/_/g, " ") : "Condition");
+    const op = node.operator || "==";
+    const val = node.required_value || "";
+    const unit = node.unit ? ` ${node.unit}` : "";
+
+    const opLabels = {
+      ">=": "is at least",
+      "<=": "is at most",
+      ">": "is greater than",
+      "<": "is less than",
+      "==": "is",
+      "!=": "is not",
+      IN: "is one of",
+    };
+    const opText = opLabels[op] || op;
+
+    if (param === "annual_income") {
+      const num = Number(val);
+      const valStr = !isNaN(num) && val !== "" ? `₹${num.toLocaleString("en-IN")}` : val;
+      return `annual family income ${opText} ${valStr}`;
+    }
+    if (param === "is_bpl_card_holder" || param === "is_income_tax_payer") {
+      const readable = param === "is_bpl_card_holder" ? "BPL card holder" : "income tax payer";
+      const isYes = ["true", "1", "yes"].includes(String(val).toLowerCase());
+      if (op === "==") return `${readable} is ${isYes ? "Yes" : "No"}`;
+      if (op === "!=") return `${readable} is not ${isYes ? "Yes" : "No"}`;
+      return `${readable} ${opText} ${val}`;
+    }
+    if (param === "age") {
+      return `age ${opText} ${val}${unit || " years"}`;
+    }
+    if (param === "state") {
+      return `state of residence ${opText} ${val}`;
+    }
+    return `${label} ${opText} ${val}${unit}`;
+  }
+
+  if (node.type === "group" || node.children) {
+    const children = node.children || [];
+    if (children.length === 0) return "";
+    const parts = children
+      .map((child) => generateTreeExplanation(child, false))
+      .filter(Boolean);
+    if (parts.length === 0) return "";
+    if (parts.length === 1) return parts[0];
+    const joiner = ` ${node.operator || "AND"} `;
+    const expr = parts.join(joiner);
+    return isRoot ? expr : `(${expr})`;
+  }
+
+  return "";
+}

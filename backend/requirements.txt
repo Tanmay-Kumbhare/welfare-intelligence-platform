@@ -33,3 +33,14 @@ email-validator==2.2.0
 
 # Cache
 redis>=5.0.0
+
+# OCR & Document Processing
+pymupdf>=1.23.0
+pytesseract>=0.3.10
+pillow>=10.0.0
+
+# RAG Chatbot (Phase 1)
+fastembed>=0.4.0
+pgvector>=0.3.0
+python-multipart>=0.0.9
+rapidocr-onnxruntime>=1.2.0

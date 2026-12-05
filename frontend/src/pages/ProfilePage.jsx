@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import DocumentAutofillPanel from "../components/profile/DocumentAutofillPanel";
+import {
+  applyOcrFieldsToProfileDraft,
+  getOcrAutofillDraft,
+} from "../utils/ocrAutofillStorage";
 import Badge from "../components/ui/Badge";
 import Button from "../components/ui/Button";
 import Card from "../components/ui/Card";
@@ -95,6 +100,29 @@ function Section({ title, onEdit, children }) {
     </section>
   );
 }
+
+// Map the backend's authoritative missing_fields onto wizard steps so a
+// returning citizen resumes at the first incomplete step instead of step 1.
+const MISSING_FIELD_STEP = {
+  "Date of Birth": 1,
+  Gender: 1,
+  "Profile Type": 1,
+  "Education Details": 2,
+  "Annual Income": 3,
+  "Social Category": 4,
+  "State / Location": 5,
+};
+
+function resumeStep(missingFields = []) {
+  for (const step of [1, 2, 3, 4, 5]) {
+    if (missingFields.some((m) => MISSING_FIELD_STEP[m] === step)) return step;
+  }
+  return 1;
+}
+
+// Query config that skips the (~80-query) eligibility fact resync while the
+// citizen is mid-wizard; the final submit always runs the full sync.
+const SKIP_SYNC_CONFIG = { params: { skip_fact_sync: true } };
 
 function formatEducationLevel(level) {
   const match = EDUCATION_LEVEL_OPTIONS.find((o) => o.value === level);
@@ -771,6 +799,7 @@ export default function ProfilePage() {
   const [educationRecords, setEducationRecords] = useState([]);
   const [editing, setEditing] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
+  const [savingStep, setSavingStep] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [savingEdu, setSavingEdu] = useState(false);
   const [deletingEduId, setDeletingEduId] = useState(null);
@@ -828,15 +857,15 @@ export default function ProfilePage() {
       }
 
       if (!id) {
-        setDraft(
-          initProfileState(
-            {
-              full_name: me.data.full_name || me.data.citizen_name || "",
-              email_id: email,
-            },
-            email
-          )
+        const base = initProfileState(
+          {
+            full_name: me.data.full_name || me.data.citizen_name || "",
+            email_id: email,
+          },
+          email
         );
+        const ocrFields = getOcrAutofillDraft()?.fields;
+        setDraft(applyOcrFieldsToProfileDraft(base, ocrFields));
         setEditing(true);
         setStatus("needs-profile");
         return;
@@ -848,7 +877,14 @@ export default function ProfilePage() {
       ]);
 
       setCitizen(citizenResp.data);
-      setDraft(initProfileState(citizenResp.data, email));
+      const existingBase = initProfileState(citizenResp.data, email);
+      const pendingOcrFields = getOcrAutofillDraft()?.fields;
+      if (pendingOcrFields && Object.keys(pendingOcrFields).length > 0) {
+        setDraft(applyOcrFieldsToProfileDraft(existingBase, pendingOcrFields));
+        setEditing(true);
+      } else {
+        setDraft(existingBase);
+      }
       setEducationRecords(eduResp.data || citizenResp.data.education_records || []);
       setStatus("ready");
 
@@ -908,13 +944,14 @@ export default function ProfilePage() {
           const res = await citizenService.updateEducation(
             citizenId,
             editingEduRecord.record_id,
-            recordData
+            recordData,
+            SKIP_SYNC_CONFIG
           );
           setEducationRecords((prev) =>
             prev.map((r) => (r.record_id === editingEduRecord.record_id ? res.data : r))
           );
         } else {
-          const res = await citizenService.addEducation(citizenId, recordData);
+          const res = await citizenService.addEducation(citizenId, recordData, SKIP_SYNC_CONFIG);
           setEducationRecords((prev) => [...prev, res.data]);
         }
       } else {
@@ -945,7 +982,7 @@ export default function ProfilePage() {
     setError("");
     try {
       if (citizenId && rec.record_id) {
-        await citizenService.deleteEducation(citizenId, rec.record_id);
+        await citizenService.deleteEducation(citizenId, rec.record_id, SKIP_SYNC_CONFIG);
         setEducationRecords((prev) => prev.filter((r) => r.record_id !== rec.record_id));
       } else {
         setEducationRecords((prev) =>
@@ -984,13 +1021,67 @@ export default function ProfilePage() {
     return hasNoErrors(errs);
   };
 
-  const handleNextStep = () => {
-    if (validateCurrentStep(currentStep)) {
-      setError("");
+  // Step-level payload: only the slice this wizard step is responsible for.
+  // A partial PUT persists exactly these fields and leaves every other
+  // stored profile field untouched, so each step transition costs one
+  // request instead of serializing the whole 50-field profile.
+  const getStepPayload = (step) => {
+    switch (step) {
+      case 1: // Personal & Identity
+        return {
+          full_name: buildFullName(draft.firstName, draft.middleName, draft.lastName) || undefined,
+          date_of_birth: draft.date_of_birth || undefined,
+          gender: draft.gender || null,
+          mobile_number: draft.mobile_number || null,
+          email_id: authenticatedEmail || draft.email_id || null,
+          citizen_type: draft.citizen_type,
+          profile_types: draft.profile_types,
+        };
+      case 3: // Financial
+        return { financial: draft.financial };
+      case 4: // Social & Demographic
+      case 6: // Additional (occupation & category specifics live there too)
+        return { demographic: buildPayload().demographic };
+      case 5: // Location
+        return { location: buildPayload().location };
+      default:
+        return {}; // step 2 saves via its own education dialogs
+    }
+  };
+
+  // Save the current step, then advance. Intermediate saves skip the
+  // expensive fact resync (skip_fact_sync) — the final submit runs it once.
+  const handleNextStep = async () => {
+    if (!validateCurrentStep(currentStep)) {
+      setError("Please correct the highlighted fields before proceeding.");
+      return;
+    }
+    setError("");
+    setSavingStep(true);
+    try {
+      const stepPayload = getStepPayload(currentStep);
+      if (currentStep === 1 && !citizenId) {
+        // Registration still requires the sub-profile sections; send empty
+        // ones here — later steps fill them and the submit sync re-derives
+        // all facts from the completed profile.
+        const res = await citizenService.register({
+          ...stepPayload,
+          demographic: {},
+          financial: {},
+          location: {},
+        });
+        setCitizen(res.data);
+        setCitizenId(res.data.citizen_id);
+      } else if (currentStep !== 2 && Object.keys(stepPayload).length > 0) {
+        const res = await citizenService.update(citizenId, stepPayload, SKIP_SYNC_CONFIG);
+        setCitizen(res.data);
+      }
       setCurrentStep((s) => Math.min(s + 1, 7));
       window.scrollTo({ top: 0, behavior: "smooth" });
-    } else {
-      setError(t("profile.err_highlighted_next", "Please correct the highlighted fields before proceeding."));
+    } catch (err) {
+      setError(extractApiErrorMessage(err, "Failed to save progress. Please try again."));
+    } finally {
+      setSavingStep(false);
     }
   };
 
@@ -1121,7 +1212,7 @@ export default function ProfilePage() {
         activeId = response.data.citizen_id;
         setCitizenId(activeId);
 
-        // Sync staged education records if any
+        // Sync staged education records (pre-registration ones) if any
         if (educationRecords.length > 0 && activeId) {
           for (const rec of educationRecords) {
             await citizenService.addEducation(activeId, rec);
@@ -1187,6 +1278,12 @@ export default function ProfilePage() {
               <h2 className="text-xl font-semibold text-ink">{t("profile.step1_heading", "Step 1 — Basic Information")}</h2>
               <p className="text-xs text-ink-soft">{t("profile.step1_desc", "Enter your legal identity and demographic details.")}</p>
             </div>
+
+            <DocumentAutofillPanel
+              onApplyFields={(fields) => {
+                setDraft((cur) => applyOcrFieldsToProfileDraft(cur, fields));
+              }}
+            />
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-x-5">
               <Input
@@ -2412,7 +2509,8 @@ export default function ProfilePage() {
                 onClick={() => {
                   setDraft(initProfileState(citizen, authenticatedEmail));
                   setEditing(true);
-                  setCurrentStep(1);
+                  // Resume the wizard on the first incomplete step.
+                  setCurrentStep(resumeStep(citizen?.missing_fields));
                 }}
               >
                 {t("profile.edit_profile", "Edit Profile")}
@@ -2524,13 +2622,13 @@ export default function ProfilePage() {
               </Button>
 
               {currentStep < 7 ? (
-                <Button
-                  type="button"
-                  onClick={handleNextStep}
-                  disabled={savingDraft || submitting}
-                >
-                  {t("profile.next_step", "Next Step →")}
-                </Button>
+              <Button
+                type="button"
+                onClick={handleNextStep}
+                disabled={savingDraft || submitting || savingStep}
+              >
+                {savingStep ? "Saving... →" : "Next Step →"}
+              </Button>
               ) : (
                 <Button
                   type="button"
@@ -2587,7 +2685,7 @@ export default function ProfilePage() {
             onEdit={() => {
               setDraft(initProfileState(citizen, authenticatedEmail));
               setEditing(true);
-              setCurrentStep(1);
+              setCurrentStep(resumeStep(citizen?.missing_fields));
             }}
           >
             <Row label={t("profile.full_name", "Full Name")} value={citizen.full_name} notranslate />

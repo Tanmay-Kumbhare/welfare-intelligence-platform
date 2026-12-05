@@ -157,6 +157,48 @@ class ProfileRepository:
         )
         return result.scalar_one_or_none()
 
+    async def create_facts(
+        self, rows: Sequence[dict]
+    ) -> list[ProfileFact]:
+        """Bulk-insert fact rows with a single flush — one round trip instead
+        of one SELECT-less INSERT+flush per fact on a remote database.
+        Returns the persisted instances (with fact_id populated)."""
+        if not rows:
+            return []
+        facts = [ProfileFact(**row) for row in rows]
+        self.db.add_all(facts)
+        await self.db.flush()
+        return facts
+
+    async def get_provenance_by_references(
+        self, fact_ids: Sequence[uuid.UUID], source_references: Sequence[str]
+    ) -> set[tuple[uuid.UUID, str]]:
+        """Batched provenance dedup check: which (fact_id, source_reference)
+        pairs already exist. One SELECT IN instead of one per reference."""
+        if not fact_ids or not source_references:
+            return set()
+        result = await self.db.execute(
+            select(
+                ProfileFactProvenance.fact_id,
+                ProfileFactProvenance.source_reference,
+            ).where(
+                ProfileFactProvenance.fact_id.in_(fact_ids),
+                ProfileFactProvenance.source_reference.in_(source_references),
+            )
+        )
+        return {(row[0], row[1]) for row in result.all()}
+
+    async def add_provenances(
+        self, rows: Sequence[dict]
+    ) -> list[ProfileFactProvenance]:
+        """Bulk-insert provenance rows with a single flush."""
+        if not rows:
+            return []
+        entries = [ProfileFactProvenance(**row) for row in rows]
+        self.db.add_all(entries)
+        await self.db.flush()
+        return entries
+
     async def create_fact(
         self,
         citizen_id: uuid.UUID,

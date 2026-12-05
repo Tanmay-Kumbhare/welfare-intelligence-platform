@@ -10,6 +10,14 @@ env/
 ENV/
 
 # Environment variables / secrets
+tokens.*
+**/tokens.*
+credentials.*
+**/credentials.*
+*.pem
+*.key
+*.p12
+.secrets/
 .env
 .env.*
 !.env.example
@@ -45,3 +53,9 @@ Thumbs.db
 
 # Agent tooling (local only)
 .freebuff/
+
+# Uploaded files / Document storage
+storage/
+uploads/
+backend/storage/
+backend/uploads/

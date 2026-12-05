@@ -1,4 +1,4 @@
-﻿import { useState } from "react";
+import { useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import Button from "../../components/ui/Button";
 import Input from "../../components/ui/Input";
@@ -95,28 +95,10 @@ export default function RegisterPage() {
     }
   };
 
-  const handleDigiLockerLogin = async () => {
-    setError("");
-    setLoadingDigiLocker(true);
-    try {
-      sessionStorage.setItem("oauth_provider", "DIGILOCKER");
-      sessionStorage.setItem("oauth_redirect_path", "/profile");
-      const response = await authService.getDigiLockerAuthUrl("/profile");
-      const { url, state, code_verifier } = response.data;
-      sessionStorage.setItem("oauth_state", state);
-      if (code_verifier) {
-        sessionStorage.setItem("oauth_code_verifier", code_verifier);
-      }
-      window.location.href = url;
-    } catch (requestError) {
-      setLoadingDigiLocker(false);
-      setError(
-        extractApiErrorMessage(
-          requestError,
-          "DigiLocker sign-up is not configured yet. Please use email and password."
-        )
-      );
-    }
+  const handleDigiLockerLogin = () => {
+    setError(
+      "DigiLocker sign-up is currently in development. Please use Google or Email & Password to continue."
+    );
   };
 
   const anyLoading = loading || loadingGoogle || loadingDigiLocker;

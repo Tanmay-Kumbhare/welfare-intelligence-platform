@@ -77,17 +77,36 @@ export default function OAuthCallbackPage() {
           });
         }
 
-        const { token, user_id, email } = response.data;
+        const { token, user_id, email, roles = [] } = response.data;
+        const adminMode = sessionStorage.getItem("oauth_admin_mode") === "true";
+
+        if (adminMode && !roles.includes("ADMIN")) {
+          setError(
+            "This account does not have administrator privileges. Use Citizen Login instead."
+          );
+          sessionStorage.removeItem("oauth_provider");
+          sessionStorage.removeItem("oauth_state");
+          sessionStorage.removeItem("oauth_code_verifier");
+          sessionStorage.removeItem("oauth_redirect_path");
+          sessionStorage.removeItem("oauth_admin_mode");
+          return;
+        }
+
         saveToken(token);
-        saveUser({ user_id, email });
+        saveUser({ user_id, email, roles });
 
         // Clean up OAuth session storage
         sessionStorage.removeItem("oauth_provider");
         sessionStorage.removeItem("oauth_state");
         sessionStorage.removeItem("oauth_code_verifier");
         sessionStorage.removeItem("oauth_redirect_path");
+        sessionStorage.removeItem("oauth_admin_mode");
 
-        navigate(redirectPath, { replace: true });
+        const destination =
+          adminMode || (roles.includes("ADMIN") && redirectPath === "/")
+            ? "/admin"
+            : redirectPath;
+        navigate(destination, { replace: true });
       } catch (err) {
         setError(
           extractApiErrorMessage(

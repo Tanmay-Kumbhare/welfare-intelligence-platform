@@ -1,65 +1,155 @@
-import { useCallback, useEffect, useState } from "react";
+import { useLanguage } from "../../i18n/LanguageContext";
+import { useEffect, useState } from "react";
 import Button from "../../components/ui/Button";
-import Card from "../../components/ui/Card";
 import Input from "../../components/ui/Input";
-import { ErrorState, LoadingState } from "../../components/ui/StatusStates";
+import Select from "../../components/ui/Select";
 import { extractApiErrorMessage } from "../../utils/apiError";
 import { api } from "../../services/api";
-import { useLanguage } from "../../i18n/LanguageContext";
+import { getUser } from "../../services/auth";
+import ConfirmDialog from "../../components/admin/ConfirmDialog";
+import AdminListTable from "../../components/admin/AdminListTable";
+import useAdminList from "../../components/admin/useAdminList";
+
+// Mirrors backend KNOWN_ROLES (api/v1/admin.py). Read-only dropdown source.
+const ROLE_FILTERS = ["ALL", "ADMIN", "CITIZEN"];
 
 export default function AdminUsersPage() {
   const { t } = useLanguage();
-  const [users, setUsers] = useState(null);
-  const [search, setSearch] = useState("");
+  const list = useAdminList("/admin/users", {
+    initialSortBy: "created_at",
+    initialSortOrder: "desc",
+    initialFilters: { role: "ALL" },
+  });
   const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
+  const [actionError, setActionError] = useState("");
   const [busyId, setBusyId] = useState(null);
-
-  const load = useCallback(async (searchTerm) => {
-    setError("");
-    try {
-      const response = await api.get("/admin/users", {
-        params: searchTerm ? { search: searchTerm } : {},
-      });
-      setUsers(response.data);
-    } catch (requestError) {
-      setError(extractApiErrorMessage(requestError, t("admin.err_load_users", "Could not load users.")));
-    }
-  }, [t]);
+  // { user, hasAdmin } while the confirmation dialog is open.
+  const [pendingRoleChange, setPendingRoleChange] = useState(null);
+  const currentUser = getUser();
 
   useEffect(() => {
-    load("");
-  }, [load]);
+    if (message) setActionError("");
+  }, [message]);
 
-  const toggleAdmin = async (user) => {
+  // Opening the dialog is all the button does; the API call only happens after
+  // explicit confirmation. The backend independently enforces self-demotion
+  // and last-admin protection — this is UX, not the security boundary.
+  const requestRoleChange = (user) => {
+    setMessage("");
+    setActionError("");
+    setPendingRoleChange({
+      user,
+      hasAdmin: (user.roles || []).includes("ADMIN"),
+    });
+  };
+
+  const confirmRoleChange = async () => {
+    if (!pendingRoleChange) return;
+    const { user, hasAdmin } = pendingRoleChange;
     setBusyId(user.user_id);
     setMessage("");
-    setError("");
+    setActionError("");
     try {
-      const hasAdmin = user.roles.includes("ADMIN");
       const nextRoles = hasAdmin
-        ? user.roles.filter((r) => r !== "ADMIN")
-        : [...user.roles, "ADMIN"];
+        ? (user.roles || []).filter((role) => role !== "ADMIN")
+        : [...(user.roles || []), "ADMIN"];
       await api.patch(`/admin/users/${user.user_id}/roles`, { roles: nextRoles });
       setMessage(
         hasAdmin
           ? t("admin.role_removed_msg", "ADMIN role removed from {email}.", { email: user.email })
           : t("admin.role_granted_msg", "ADMIN role granted to {email}.", { email: user.email })
       );
-      await load(search);
+      setPendingRoleChange(null);
+      list.reload();
     } catch (requestError) {
-      setError(extractApiErrorMessage(requestError, t("admin.err_role_update", "Role update failed.")));
+      // Surface the backend's message verbatim (e.g. last-admin / self-demotion
+      // denials) and keep the dialog open so the admin can read it.
+      setActionError(extractApiErrorMessage(requestError, "Role update failed."));
     } finally {
       setBusyId(null);
     }
   };
 
-  if (error && !users) {
-    return <ErrorState title={t("admin.err_users_title", "Unable to load users")} message={error} />;
-  }
-  if (!users) {
-    return <LoadingState label={t("admin.loading_users", "Loading users...")} />;
-  }
+  const columns = [
+    {
+      key: "email",
+      label: "Email",
+      sortKey: "email",
+      render: (user) => (
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-ink truncate">{user.email}</span>
+          {currentUser?.user_id === user.user_id && (
+            <span className="text-xs text-ink-soft">(you)</span>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: "roles",
+      label: "Roles",
+      render: (user) => (
+        <div className="flex gap-1 flex-wrap">
+          {(user.roles || []).length > 0 ? (
+            user.roles.map((role) => (
+              <span
+                key={role}
+                className={`text-xs px-2 py-0.5 rounded-sm ${
+                  role === "ADMIN"
+                    ? "bg-accent text-white"
+                    : "bg-accent-tint text-accent-ink"
+                }`}
+              >
+                {role}
+              </span>
+            ))
+          ) : (
+            <span className="text-xs text-ink-soft">none</span>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: "citizen_id",
+      label: "Linked citizen",
+      className: "text-xs text-ink-soft font-mono",
+      render: (user) =>
+        user.citizen_id ? `${user.citizen_id.slice(0, 8)}…` : "—",
+    },
+    {
+      key: "created_at",
+      label: "Created",
+      sortKey: "created_at",
+      className: "text-xs text-ink-soft",
+      render: (user) =>
+        user.created_at ? new Date(user.created_at).toLocaleDateString() : "—",
+    },
+    {
+      key: "actions",
+      label: "Actions",
+      render: (user) => {
+        const isSelf = currentUser?.user_id === user.user_id;
+        const hasAdmin = (user.roles || []).includes("ADMIN");
+        return (
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant={hasAdmin ? "secondary" : "primary"}
+              disabled={busyId === user.user_id || (isSelf && hasAdmin)}
+              title={
+                isSelf && hasAdmin
+                  ? "You cannot remove your own ADMIN role"
+                  : undefined
+              }
+              onClick={() => requestRoleChange(user)}
+            >
+              {hasAdmin ? "Revoke admin" : "Make admin"}
+            </Button>
+            {isSelf && <span className="text-xs text-ink-soft">You</span>}
+          </div>
+        );
+      },
+    },
+  ];
 
   return (
     <div>
@@ -70,16 +160,39 @@ export default function AdminUsersPage() {
         </p>
       </div>
 
-      <div className="flex gap-3 mb-5 max-w-md">
-        <Input
-          id="admin-user-search"
-          label={t("admin.search_by_email", "Search by email")}
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-        />
-        <div className="flex items-end mb-5">
-          <Button variant="secondary" onClick={() => load(search)}>{t("admin.search", "Search")}</Button>
+      <div className="flex gap-3 items-end mb-5 flex-wrap">
+        <div className="w-full md:w-72">
+          <Input
+            id="admin-user-search"
+            label="Search by email"
+            placeholder="name@example.com"
+            value={list.search}
+            onChange={(event) => list.setSearch(event.target.value)}
+          />
         </div>
+        <Select
+          id="admin-user-role-filter"
+          label="Role"
+          className="w-44"
+          value={list.filters.role || "ALL"}
+          onChange={(event) => list.setFilter("role", event.target.value)}
+        >
+          {ROLE_FILTERS.map((role) => (
+            <option key={role} value={role}>
+              {role}
+            </option>
+          ))}
+        </Select>
+        {list.hasFilters && (
+          <div className="pb-6">
+            <Button variant="ghost" size="sm" onClick={list.resetFilters}>
+              Clear filters
+            </Button>
+          </div>
+        )}
+        <p className="text-xs text-ink-soft pb-6" data-testid="users-total">
+          {list.loading ? "Loading…" : `${list.total} user${list.total === 1 ? "" : "s"}`}
+        </p>
       </div>
 
       {message && (
@@ -87,71 +200,78 @@ export default function AdminUsersPage() {
           {message}
         </div>
       )}
-      {error && (
-        <div className="mb-4 text-[13px] text-excl-ink bg-excl-tint border border-excl-tint rounded-sm px-3 py-2">
-          {error}
+      {actionError && (
+        <div
+          role="alert"
+          className="mb-4 text-[13px] text-excl-ink bg-excl-tint border border-excl-tint rounded-sm px-3 py-2"
+        >
+          {actionError}
         </div>
       )}
 
-      <Card>
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-line text-left text-xs text-ink-soft">
-                <th className="py-2.5 pr-4">{t("auth.email", "Email")}</th>
-                <th className="py-2.5 pr-4">{t("admin.col_roles", "Roles")}</th>
-                <th className="py-2.5 pr-4">{t("admin.col_linked_citizen", "Linked citizen")}</th>
-                <th className="py-2.5 pr-4">{t("admin.col_created", "Created")}</th>
-                <th className="py-2.5">{t("admin.col_actions", "Actions")}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line">
-              {users.map((user) => (
-                <tr key={user.user_id}>
-                  <td className="py-2.5 pr-4 text-ink notranslate" translate="no">{user.email}</td>
-                  <td className="py-2.5 pr-4">
-                    <div className="flex gap-1 flex-wrap">
-                      {user.roles.length > 0 ? (
-                        user.roles.map((role) => (
-                          <span
-                            key={role}
-                            className={`text-xs px-2 py-0.5 rounded-sm notranslate ${
-                              role === "ADMIN"
-                                ? "bg-accent text-white"
-                                : "bg-accent-tint text-accent-ink"
-                            }`}
-                            translate="no"
-                          >
-                            {role}
-                          </span>
-                        ))
-                      ) : (
-                        <span className="text-xs text-ink-soft">{t("admin.role_none", "none")}</span>
-                      )}
-                    </div>
-                  </td>
-                  <td className="py-2.5 pr-4 text-xs text-ink-soft font-mono notranslate" translate="no">
-                    {user.citizen_id ? `${user.citizen_id.slice(0, 8)}…` : "—"}
-                  </td>
-                  <td className="py-2.5 pr-4 text-xs text-ink-soft notranslate" translate="no">
-                    {new Date(user.created_at).toLocaleDateString()}
-                  </td>
-                  <td className="py-2.5">
-                    <Button
-                      size="sm"
-                      variant={user.roles.includes("ADMIN") ? "secondary" : "primary"}
-                      disabled={busyId === user.user_id}
-                      onClick={() => toggleAdmin(user)}
-                    >
-                      {user.roles.includes("ADMIN") ? t("admin.revoke_admin", "Revoke admin") : t("admin.make_admin", "Make admin")}
-                    </Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </Card>
+      <AdminListTable
+        columns={columns}
+        rows={list.items}
+        rowKey={(user) => user.user_id}
+        loading={list.loading}
+        error={list.error}
+        onRetry={list.reload}
+        emptyTitle={list.hasFilters ? "No users match" : "No users yet"}
+        emptyMessage={
+          list.hasFilters
+            ? "Try changing the search term or role filter."
+            : "Accounts appear here after their first sign-in."
+        }
+        sortBy={list.sortBy}
+        sortOrder={list.sortOrder}
+        onSort={list.toggleSort}
+        page={list.page}
+        pageSize={list.pageSize}
+        total={list.total}
+        totalPages={list.totalPages}
+        onPage={list.setPage}
+        onPageSize={list.setPageSize}
+      />
+
+      {pendingRoleChange && (
+        <ConfirmDialog
+          title={
+            pendingRoleChange.hasAdmin
+              ? "Revoke administrator access?"
+              : "Grant administrator access?"
+          }
+          body={
+            pendingRoleChange.hasAdmin ? (
+              <>
+                <p>
+                  <strong>{pendingRoleChange.user.email}</strong> will lose ADMIN
+                  role and immediately lose access to this admin console.
+                </p>
+                <p>
+                  This cannot be undone from the citizen site. Another
+                  administrator would have to grant the role again.
+                </p>
+              </>
+            ) : (
+              <>
+                <p>
+                  <strong>{pendingRoleChange.user.email}</strong> will gain full
+                  access to every admin screen, including schemes, sources, and
+                  other users' roles.
+                </p>
+                <p>Only grant this to people who should administer the platform.</p>
+              </>
+            )
+          }
+          confirmLabel={
+            pendingRoleChange.hasAdmin ? "Revoke admin" : "Grant admin"
+          }
+          danger={pendingRoleChange.hasAdmin}
+          busy={busyId === pendingRoleChange.user.user_id}
+          onConfirm={confirmRoleChange}
+          onCancel={() => setPendingRoleChange(null)}
+        />
+      )}
     </div>
   );
 }

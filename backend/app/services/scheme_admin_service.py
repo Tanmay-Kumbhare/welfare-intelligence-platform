@@ -186,6 +186,13 @@ class SchemeAdminService:
     # Queries
     # ------------------------------------------------------------------
 
+    SORT_FIELDS = {
+        "name": "scheme_name",
+        "status": "status",
+        "updated": "last_updated_at",
+        "verified": "last_verified_at",
+    }
+
     async def get(self, scheme_id: uuid.UUID) -> SchemeMaster:
         """Eager scheme load for read paths (groups + rules + documents)."""
         from app.repositories.scheme_repository import SchemeRepository
@@ -195,23 +202,107 @@ class SchemeAdminService:
             raise SchemeAdminError("Scheme not found", 404)
         return scheme
 
-    async def list(self) -> list[dict]:
-        """Scheme catalogue with rule/document counts for the admin table.
+    async def list_paged(
+        self,
+        *,
+        page: int = 1,
+        page_size: int = 25,
+        search: str | None = None,
+        status: str | None = None,
+        category: str | None = None,
+        verified: bool | None = None,
+        sort_by: str = "name",
+        sort_order: str = "asc",
+    ) -> tuple[list[dict], int]:
+        """One page of the scheme catalogue with rule/document counts.
 
-        Two grouped-count queries + one scheme query; no per-scheme N+1.
+        All search/filter/sort happens in SQL (the table can grow); the two
+        grouped-count queries run against the CURRENT PAGE's scheme ids so
+        they stay cheap at any catalogue size. EXPIRED is a supported status
+        filter value even though admins cannot SET it (it is derived state).
+        Returns (items, total). Callers wrap the page metadata around it.
         """
-        schemes = (
-            (await self.db.execute(select(SchemeMaster).order_by(SchemeMaster.scheme_name)))
-            .scalars()
-            .all()
+        from sqlalchemy import and_, exists, or_
+
+        clauses = []
+        if search is not None:
+            search = search.strip()
+            if search:
+                from app.utils.query_helpers import ilike_pattern
+
+                pattern = ilike_pattern(search)
+                clauses.append(
+                    or_(
+                        SchemeMaster.scheme_name.ilike(pattern, escape="\\"),
+                        SchemeMaster.department_name.ilike(pattern, escape="\\"),
+                        SchemeMaster.scheme_category.ilike(pattern, escape="\\"),
+                    )
+                )
+        if status is not None:
+            if status not in SCHEME_STATUSES:
+                raise SchemeAdminError(
+                    f"status filter must be one of: {', '.join(SCHEME_STATUSES)}", 400
+                )
+            clauses.append(SchemeMaster.status == status)
+        if category is not None:
+            if category not in SCHEME_CATEGORIES:
+                raise SchemeAdminError(
+                    f"scheme_category filter must be one of: {', '.join(SCHEME_CATEGORIES)}",
+                    400,
+                )
+            clauses.append(SchemeMaster.scheme_category == category)
+        if verified is not None:
+            # Verification facts come straight from the stored claim — never
+            # invented UI state.
+            clauses.append(
+                SchemeMaster.last_verified_at.is_not(None)
+                if verified
+                else SchemeMaster.last_verified_at.is_(None)
+            )
+
+        order_col = {
+            "scheme_name": SchemeMaster.scheme_name,
+            "status": SchemeMaster.status,
+            "last_updated_at": SchemeMaster.last_updated_at,
+            "last_verified_at": SchemeMaster.last_verified_at,
+        }.get(self.SORT_FIELDS.get(sort_by))
+        if order_col is None:
+            raise SchemeAdminError(
+                "sort_by must be one of: " + ", ".join(self.SORT_FIELDS), 400
+            )
+        direction = (sort_order or "asc").lower()
+        if direction not in ("asc", "desc"):
+            raise SchemeAdminError("sort_order must be 'asc' or 'desc'", 400)
+        order = (
+            order_col.desc().nulls_last()
+            if direction == "desc"
+            else order_col.asc().nulls_last()
         )
+        # Stable tiebreaker so pages never reshuffle on equal keys.
+        query = (
+            select(SchemeMaster)
+            .where(and_(*clauses))
+            .order_by(order, SchemeMaster.scheme_name)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+        schemes = (await self.db.execute(query)).scalars().all()
+
+        count_result = await self.db.execute(
+            select(func.count())
+            .select_from(SchemeMaster)
+            .where(and_(*clauses))
+        )
+        total = count_result.scalar_one()
+
+        ids = [scheme.scheme_id for scheme in schemes]
         rule_counts = dict(
-            await self._grouped_counts(SchemeEligibilityRule, SchemeEligibilityRule.rule_id)
+            await self._counts_for(SchemeEligibilityRule, SchemeEligibilityRule.rule_id, ids)
         )
         doc_counts = dict(
-            await self._grouped_counts(SchemeDocumentMaster, SchemeDocumentMaster.document_id)
+            await self._counts_for(SchemeDocumentMaster, SchemeDocumentMaster.document_id, ids)
         )
-        return [
+        items = [
             {
                 "scheme_id": scheme.scheme_id,
                 "scheme_name": scheme.scheme_name,
@@ -220,18 +311,24 @@ class SchemeAdminService:
                 "description": scheme.description,
                 "benefit_description": scheme.benefit_description,
                 "status": scheme.status,
-                "official_source_url": scheme.official_source_url,
-                "application_url": scheme.application_url,
                 "target_persona": scheme.target_persona,
+                "last_verified_at": scheme.last_verified_at,
+                "last_updated_at": scheme.last_updated_at,
                 "rule_count": rule_counts.get(scheme.scheme_id, 0),
                 "document_count": doc_counts.get(scheme.scheme_id, 0),
             }
             for scheme in schemes
         ]
+        return items, total
 
-    async def _grouped_counts(self, model, count_column):
+    async def _counts_for(self, model, count_column, scheme_ids: list[uuid.UUID]):
+        """Grouped count for the page's scheme ids only (efficient paging)."""
+        if not scheme_ids:
+            return []
         result = await self.db.execute(
-            select(model.scheme_id, func.count(count_column)).group_by(model.scheme_id)
+            select(model.scheme_id, func.count(count_column))
+            .where(model.scheme_id.in_(scheme_ids))
+            .group_by(model.scheme_id)
         )
         return result.all()
 
@@ -341,16 +438,15 @@ class SchemeAdminService:
         source_name: str | None = None,
         source_url: str | None = None,
         application_window_type: str | None = None,
-        last_verified_at: date | None = None,
     ) -> SchemeMaster:
         """Metadata-only update of an existing scheme.
 
         Validation happens against the NEW value before it is applied, and
         date consistency is checked against the effective (new-or-existing)
         pair. group_combining_operator is intentionally not editable here.
-        last_verified_at is applied only when the caller supplies it
-        explicitly (never implicitly by an edit); the canonical verification
-        record — setting last_verified_at_ts as well — remains verify().
+        Verification fields are NOT writable here at all: a metadata edit must
+        never create or move a verification claim. The only path that writes
+        last_verified_at / last_verified_at_ts together is verify().
         """
         scheme = await self.get(scheme_id)
 
@@ -388,7 +484,6 @@ class SchemeAdminService:
             ("source_name", source_name),
             ("source_url", self._url("source_url", source_url)),
             ("official_scheme_identifier", official_scheme_identifier),
-            ("last_verified_at", last_verified_at),
         ):
             if value is not None:
                 setattr(scheme, field, value)

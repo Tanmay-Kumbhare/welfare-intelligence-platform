@@ -206,9 +206,9 @@ export default function ChatWidget() {
   const [expanded, setExpanded] = useState(false);
   const [input, setInput] = useState("");
   const [selectedFile, setSelectedFile] = useState(null);
+  const [previewItem, setPreviewItem] = useState(null);
   const [loading, setLoading] = useState(false);
   const [listening, setListening] = useState(false);
-  const [voiceLang, setVoiceLang] = useState("en-IN");
   const [messages, setMessages] = useState([
     {
       role: "assistant",
@@ -220,6 +220,7 @@ export default function ChatWidget() {
   const endRef = useRef(null);
   const fileInputRef = useRef(null);
   const recognitionRef = useRef(null);
+  const baseInputRef = useRef("");
 
   useEffect(() => {
     if (open) {
@@ -256,18 +257,36 @@ export default function ChatWidget() {
     }
 
     const recognition = new SpeechRecognition();
-    recognition.lang = voiceLang;
-    recognition.interimResults = false;
+    recognition.lang = navigator.language || "en-IN";
+    recognition.interimResults = true;
     recognition.maxAlternatives = 1;
+    baseInputRef.current = input.trim();
 
     recognition.onstart = () => setListening(true);
     recognition.onresult = (event) => {
-      const transcript = event.results?.[0]?.[0]?.transcript || "";
-      if (transcript) {
-        setInput((prev) => (prev ? `${prev} ${transcript}` : transcript));
+      let transcript = "";
+      for (let i = 0; i < event.results.length; i += 1) {
+        transcript += event.results[i][0]?.transcript || "";
+      }
+      const combined = baseInputRef.current
+        ? `${baseInputRef.current} ${transcript.trim()}`
+        : transcript.trim();
+      setInput(combined);
+    };
+    recognition.onerror = (event) => {
+      setListening(false);
+      if (event?.error === "not-allowed" || event?.error === "service-not-allowed") {
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: "assistant",
+            content:
+              "Microphone permission was blocked. Please allow microphone access in your browser and try again.",
+            sources: [],
+          },
+        ]);
       }
     };
-    recognition.onerror = () => setListening(false);
     recognition.onend = () => setListening(false);
 
     recognitionRef.current = recognition;
@@ -277,7 +296,12 @@ export default function ChatWidget() {
   const handleFileChange = (e) => {
     const file = e.target.files?.[0];
     if (file) {
-      setSelectedFile(file);
+      setSelectedFile({
+        file,
+        name: file.name,
+        type: file.type,
+        previewUrl: URL.createObjectURL(file),
+      });
     }
     e.target.value = "";
   };
@@ -292,7 +316,8 @@ export default function ChatWidget() {
       .slice(-6)
       .map((m) => ({ role: m.role, content: m.content }));
 
-    const fileToSend = selectedFile;
+    const fileEntry = selectedFile;
+    const fileToSend = fileEntry?.file || null;
     const displayMsg = trimmed || `Uploaded ${fileToSend.name} for analysis`;
 
     setMessages((prev) => [
@@ -300,7 +325,9 @@ export default function ChatWidget() {
       {
         role: "user",
         content: displayMsg,
-        attachmentName: fileToSend?.name || null,
+        attachmentName: fileEntry?.name || null,
+        attachmentUrl: fileEntry?.previewUrl || null,
+        attachmentType: fileEntry?.type || "",
       },
     ]);
     setInput("");
@@ -389,9 +416,21 @@ export default function ChatWidget() {
                   }`}
                 >
                   {m.attachmentName && (
-                    <div className="mb-1 inline-flex items-center gap-1 rounded bg-amber-950/30 px-2 py-0.5 text-[11px] font-medium">
-                      <span>&#128206; {m.attachmentName}</span>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        m.attachmentUrl &&
+                        setPreviewItem({
+                          name: m.attachmentName,
+                          url: m.attachmentUrl,
+                          type: m.attachmentType,
+                        })
+                      }
+                      title="Click to preview document"
+                      className="mb-1 inline-flex items-center gap-1 rounded bg-amber-950/30 hover:bg-amber-950/50 px-2 py-0.5 text-[11px] font-medium underline-offset-2 hover:underline"
+                    >
+                      <span>{m.attachmentName}</span>
+                    </button>
                   )}
                   <div>
                     {m.role === "user"
@@ -447,9 +486,20 @@ export default function ChatWidget() {
           <div className="border-t border-stone-200 bg-white">
             {selectedFile && (
               <div className="px-3 pt-2 flex items-center justify-between text-xs text-amber-900 bg-amber-50/70 pb-1.5 border-b border-amber-100">
-                <span className="truncate font-medium">
-                  &#128206; {selectedFile.name}
-                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPreviewItem({
+                      name: selectedFile.name,
+                      url: selectedFile.previewUrl,
+                      type: selectedFile.type,
+                    })
+                  }
+                  className="truncate font-medium hover:underline text-left"
+                  title="Click to preview"
+                >
+                  {selectedFile.name}
+                </button>
                 <button
                   type="button"
                   onClick={() => setSelectedFile(null)}
@@ -489,18 +539,6 @@ export default function ChatWidget() {
                   <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
                 </svg>
               </button>
-              <select
-                value={voiceLang}
-                onChange={(e) => setVoiceLang(e.target.value)}
-                disabled={loading || listening}
-                title="Voice input language"
-                aria-label="Voice input language"
-                className="border border-stone-300 text-stone-700 bg-white rounded-lg px-1.5 py-1.5 text-xs font-medium focus:outline-none focus:border-amber-700 disabled:opacity-50"
-              >
-                <option value="en-IN">EN</option>
-                <option value="hi-IN">HI</option>
-                <option value="mr-IN">MR</option>
-              </select>
               <button
                 type="button"
                 onClick={toggleVoiceInput}
@@ -559,6 +597,46 @@ export default function ChatWidget() {
         >
           <span>Ask VidyaSetu AI</span>
         </button>
+      )}
+
+      {previewItem && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/70 flex items-center justify-center p-4"
+          onClick={() => setPreviewItem(null)}
+        >
+          <div
+            className="bg-white rounded-xl shadow-2xl max-w-3xl w-full max-h-[88vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-2.5 bg-amber-900 text-white flex items-center justify-between text-sm">
+              <span className="truncate font-medium">{previewItem.name}</span>
+              <button
+                type="button"
+                onClick={() => setPreviewItem(null)}
+                className="text-amber-100 hover:text-white text-lg leading-none px-1"
+                aria-label="Close preview"
+              >
+                &times;
+              </button>
+            </div>
+            <div className="p-3 overflow-auto flex-1 bg-stone-100 flex items-center justify-center">
+              {previewItem.type === "application/pdf" ||
+              previewItem.name.toLowerCase().endsWith(".pdf") ? (
+                <iframe
+                  src={previewItem.url}
+                  title={previewItem.name}
+                  className="w-full h-[72vh] rounded border border-stone-300 bg-white"
+                />
+              ) : (
+                <img
+                  src={previewItem.url}
+                  alt={previewItem.name}
+                  className="max-h-[75vh] max-w-full object-contain rounded"
+                />
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

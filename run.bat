@@ -74,20 +74,27 @@ if not exist "%FRONTEND_DIR%\node_modules" (
 
 :: 3. Start Backend using virtual environment
 echo Starting Backend Server (FastAPI / Uvicorn on port 8000)...
-start "VidyaSetu - Backend" /D "%BACKEND_DIR%" cmd /k "call venv\Scripts\activate.bat && uvicorn app.main:app --reload --host 127.0.0.1 --port 8000"
+start "VidyaSetu - Backend" /D "%BACKEND_DIR%" cmd /k "call "%BACKEND_DIR%\venv\Scripts\activate.bat" && python -m uvicorn app.main:app --host 127.0.0.1 --port 8000"
 
 :: 4. Start Frontend
 echo Starting Frontend Server (Vite on port 5173)...
 start "VidyaSetu - Frontend" /D "%FRONTEND_DIR%" cmd /k "npm run dev"
 
-:: 3. Wait briefly and open default browser
+:: 5. Wait for backend port 8000 to be ready, then open Frontend
 echo.
-echo Waiting for servers to initialize...
-ping 127.0.0.1 -n 4 >nul
+echo Waiting for backend server to initialize...
+set /a WAIT_COUNT=0
+:wait_backend
+powershell -NoProfile -Command "if ((New-Object System.Net.Sockets.TcpClient).ConnectAsync('127.0.0.1', 8000).Wait(500)) { exit 0 } else { exit 1 }" >nul 2>&1
+if %errorlevel%==0 goto backend_ready
+set /a WAIT_COUNT+=1
+if %WAIT_COUNT% geq 20 goto backend_ready
+ping 127.0.0.1 -n 2 >nul
+goto wait_backend
 
-echo Opening Frontend and Swagger API Docs in default browser...
+:backend_ready
+echo Opening Frontend in default browser...
 start http://localhost:5173
-start http://localhost:8000/docs
 
 echo.
 echo ==============================================================================

@@ -558,16 +558,101 @@ def _get_rapidocr():
     return RapidOCR()
 
 
-def _extract_with_rapidocr(image_bytes: bytes) -> str:
-    """Extract text lines from an image using local RapidOCR."""
+def _extract_with_rapidocr(image_bytes: bytes) -> tuple[str, float]:
+    """Extract 2D row-aligned text and average confidence using local RapidOCR."""
     try:
         ocr = _get_rapidocr()
         result, _ = ocr(image_bytes)
         if not result:
-            return ""
-        return "\n".join(line[1] for line in result if len(line) >= 2 and line[1]).strip()
+            return "", 0.0
+
+        # Filter out noisy/low-confidence detections and group by Y-row
+        items = []
+        confs = []
+        for entry in result:
+            if len(entry) < 3 or not entry[1]:
+                continue
+            bbox, txt, conf = entry[0], str(entry[1]).strip(), float(entry[2])
+            if conf < 0.45 or not txt:
+                continue
+            ys = [pt[1] for pt in bbox]
+            xs = [pt[0] for pt in bbox]
+            y_center = sum(ys) / len(ys)
+            x_left = min(xs)
+            items.append((y_center, x_left, txt, conf))
+            confs.append(conf)
+
+        if not items:
+            return "", 0.0
+
+        # Sort top-to-bottom, then cluster into rows within 18px vertical tolerance
+        items.sort(key=lambda t: (t[0], t[1]))
+        rows: List[List[tuple[float, float, str, float]]] = []
+        for item in items:
+            if not rows or abs(item[0] - rows[-1][0][0]) > 18:
+                rows.append([item])
+            else:
+                rows[-1].append(item)
+
+        lines = []
+        for row in rows:
+            row.sort(key=lambda t: t[1])
+            lines.append(" | ".join(t[2] for t in row))
+
+        avg_conf = sum(confs) / len(confs)
+        return "\n".join(lines).strip(), round(avg_conf, 3)
     except Exception as exc:
         logger.warning("RapidOCR failed: %s", exc)
+        return "", 0.0
+
+
+async def _extract_image_with_groq_vision(image_bytes: bytes, mime_type: str) -> str:
+    """Use Groq multimodal Vision model to read tables/fields accurately."""
+    settings = get_settings()
+    if not settings.GROQ_API_KEY:
+        return ""
+
+    b64 = base64.b64encode(image_bytes).decode("ascii")
+    data_url = f"data:{mime_type};base64,{b64}"
+    payload = {
+        "model": "meta-llama/llama-4-scout-17b-16e-instruct",
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": (
+                            "Carefully transcribe all text, numbers, and table rows from this document image. "
+                            "For marksheets, list every subject with its exact max marks and obtained marks, "
+                            "the exact printed Total Marks, exact Percentage, Result, Student Name, Seat No, and Board. "
+                            "Do NOT guess or calculate numbers that are not clearly visible; mark unclear fields as [unclear]."
+                        ),
+                    },
+                    {"type": "image_url", "image_url": {"url": data_url}},
+                ],
+            }
+        ],
+        "temperature": 0.1,
+        "max_tokens": 1100,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {settings.GROQ_API_KEY}",
+                },
+                json=payload,
+            )
+            if resp.status_code >= 400:
+                logger.warning("Groq Vision HTTP %s: %s", resp.status_code, resp.text[:250])
+                return ""
+            data = resp.json()
+        return (data["choices"][0]["message"]["content"] or "").strip()
+    except Exception as exc:
+        logger.warning("Groq Vision failed: %s", exc)
         return ""
 
 
@@ -577,7 +662,7 @@ async def extract_text_from_upload(
     content_type: str,
     citizen_id: Optional[uuid.UUID] = None,
 ) -> tuple[str, str]:
-    """Store uploaded PDF/image safely and extract text (PyMuPDF + RapidOCR + Gemini Vision fallback)."""
+    """Store uploaded PDF/image safely and extract text (PyMuPDF + Vision + 2D RapidOCR)."""
     settings = get_settings()
     upload_dir = settings.document_storage_path / "chat_uploads"
     if citizen_id:
@@ -603,31 +688,44 @@ async def extract_text_from_upload(
                     extracted_parts.append(txt)
 
             combined = "\n".join(extracted_parts).strip()
-            # Scanned PDF fallback: render first 3 pages as PNG and run RapidOCR / Vision
+            # Scanned PDF fallback: render first 3 pages as PNG and run Vision / RapidOCR
             if len(combined) < settings.OCR_MIN_DIGITAL_TEXT_CHARS:
                 ocr_parts: List[str] = []
                 for page in doc[:3]:
                     pix = page.get_pixmap(dpi=150)
                     png_bytes = pix.tobytes("png")
-                    ocr_txt = _extract_with_rapidocr(png_bytes)
-                    if len(ocr_txt) < 20:
-                        ocr_txt = await _extract_image_with_gemini_vision(png_bytes, "image/png")
-                    if ocr_txt:
-                        ocr_parts.append(ocr_txt)
+                    vis_txt = await _extract_image_with_groq_vision(png_bytes, "image/png")
+                    if not vis_txt:
+                        vis_txt = await _extract_image_with_gemini_vision(png_bytes, "image/png")
+                    if not vis_txt:
+                        vis_txt, _ = _extract_with_rapidocr(png_bytes)
+                    if vis_txt:
+                        ocr_parts.append(vis_txt)
                 if ocr_parts:
                     combined = "\n".join(ocr_parts).strip()
             return combined, str(stored_path)
         finally:
             doc.close()
 
-    # Image file: RapidOCR first (fast, local, zero external binary), then Gemini Vision fallback
+    # Image file: try Groq Vision / Gemini Vision first for 2D layout & tables,
+    # and always pair/fallback with 2D row-aligned RapidOCR + confidence score.
     mime = content_type if content_type.startswith("image/") else "image/jpeg"
-    local_ocr_text = _extract_with_rapidocr(file_bytes)
-    if len(local_ocr_text) >= 20:
-        return local_ocr_text, str(stored_path)
+    rapid_text, rapid_conf = _extract_with_rapidocr(file_bytes)
+    vision_text = await _extract_image_with_groq_vision(file_bytes, mime)
+    if not vision_text:
+        vision_text = await _extract_image_with_gemini_vision(file_bytes, mime)
 
-    vision_text = await _extract_image_with_gemini_vision(file_bytes, mime)
-    return (vision_text or local_ocr_text).strip(), str(stored_path)
+    if vision_text and rapid_text:
+        combined = (
+            f"[Vision Transcription]\n{vision_text}\n\n"
+            f"[OCR Row Check (avg confidence: {rapid_conf:.2f})]\n{rapid_text}"
+        )
+        return combined, str(stored_path)
+
+    best = (vision_text or rapid_text).strip()
+    if best and rapid_conf and rapid_conf < 0.70 and not vision_text:
+        best = f"[Low OCR Confidence: {rapid_conf:.2f} - verify numbers carefully]\n{best}"
+    return best, str(stored_path)
 
 
 async def generate_chat_response(

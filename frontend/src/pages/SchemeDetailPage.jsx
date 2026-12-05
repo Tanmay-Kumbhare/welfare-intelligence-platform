@@ -5,6 +5,8 @@ import Badge from "../components/ui/Badge";
 import Button from "../components/ui/Button";
 import Card from "../components/ui/Card";
 import { EmptyState, ErrorState, LoadingState } from "../components/ui/StatusStates";
+import { useLanguage } from "../i18n/LanguageContext";
+import { useTranslatedScheme } from "../i18n/useTranslatedData";
 import { schemeService } from "../services/api";
 import {
   categoryLabel,
@@ -28,25 +30,27 @@ function loadScheme(id, setScheme, setStatus) {
 }
 
 export default function SchemeDetailPage() {
+  const { t } = useLanguage();
   const { id } = useParams();
   const [scheme, setScheme] = useState(null);
   const [status, setStatus] = useState("loading");
+  const displayScheme = useTranslatedScheme(scheme);
 
   useEffect(() => {
     loadScheme(id, setScheme, setStatus);
   }, [id]);
 
   if (status === "loading" || (scheme && scheme.scheme_id !== id)) {
-    return <LoadingState label="Loading scheme details..." />;
+    return <LoadingState label={t("scheme_detail.loading")} />;
   }
   if (status === "not-found") {
-    return <EmptyState title="Scheme not found" message="This scheme is not available in the catalogue." action={<Button to="/schemes" variant="secondary" size="sm">Back to schemes</Button>} />;
+    return <EmptyState title={t("scheme_detail.not_found_title")} message={t("scheme_detail.not_found_msg")} action={<Button to="/schemes" variant="secondary" size="sm">{t("scheme_detail.back")}</Button>} />;
   }
   if (status === "error") {
     return (
       <ErrorState
-        title="Unable to load scheme"
-        message="We could not load this scheme right now. Please try again."
+        title={t("scheme_detail.error_title")}
+        message={t("scheme_detail.error_msg")}
         onRetry={() => {
           setStatus("loading");
           loadScheme(id, setScheme, setStatus);
@@ -54,26 +58,26 @@ export default function SchemeDetailPage() {
       />
     );
   }
-  if (!scheme) return <EmptyState title="Scheme not found" message="This scheme is not available in the catalogue." />;
+  if (!displayScheme) return <EmptyState title={t("scheme_detail.not_found_title")} message={t("scheme_detail.not_found_msg")} />;
 
   return (
     <div>
       <Link to="/schemes" className="inline-flex items-center gap-2 text-sm mb-7">
-        <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Back to schemes
+        <ArrowLeft className="h-4 w-4" aria-hidden="true" /> {t("scheme_detail.back")}
       </Link>
 
       <header className="border-b border-line pb-7 mb-8">
         <div className="flex flex-wrap items-center gap-2 mb-4">
-          <Badge variant="neutral">{categoryLabel(scheme.scheme_category)}</Badge>
-          <Badge variant={scheme.status === "ACTIVE" ? "ok" : "excl"}>{scheme.status}</Badge>
-          {scheme.target_persona && <Badge variant="neutral">For {scheme.target_persona.toLowerCase()} citizens</Badge>}
+          <Badge variant="neutral">{categoryLabel(displayScheme.scheme_category, t)}</Badge>
+          <Badge variant={displayScheme.status === "ACTIVE" ? "ok" : "excl"}>{t(`status.${displayScheme.status}`, displayScheme.status)}</Badge>
+          {displayScheme.target_persona && <Badge variant="neutral">{t("scheme_detail.for_citizens", { persona: displayScheme.target_persona.toLowerCase() })}</Badge>}
         </div>
-        <h1 className="text-[32px] leading-tight mb-3">{scheme.scheme_name}</h1>
-        {scheme.department_name && <p className="mb-3">{scheme.department_name}</p>}
-        {scheme.benefit_description && (
+        <h1 className="text-[32px] leading-tight mb-3">{displayScheme.scheme_name}</h1>
+        {displayScheme.department_name && <p className="mb-3">{displayScheme.department_name}</p>}
+        {displayScheme.benefit_description && (
           <div className="bg-accent-tint border border-line rounded-sm p-4 max-w-[75ch]">
-            <p className="font-mono text-xs text-ink-soft mb-1">WHAT YOU GET</p>
-            <p className="text-base text-ink mb-0">{scheme.benefit_description}</p>
+            <p className="font-mono text-xs text-ink-soft mb-1">{t("scheme_detail.what_you_get")}</p>
+            <p className="text-base text-ink mb-0">{displayScheme.benefit_description}</p>
           </div>
         )}
       </header>
@@ -81,36 +85,35 @@ export default function SchemeDetailPage() {
       <div className="grid lg:grid-cols-[minmax(0,1.5fr)_minmax(260px,1fr)] gap-8">
         <div className="space-y-8">
           <section>
-            <h2 className="text-2xl mb-3">Overview</h2>
-            {scheme.description && <p className="text-base mb-0">{scheme.description}</p>}
+            <h2 className="text-2xl mb-3">{t("scheme_detail.overview")}</h2>
+            {displayScheme.description && <p className="text-base mb-0">{displayScheme.description}</p>}
           </section>
 
           <section>
-            <h2 className="text-2xl mb-3">Eligibility criteria</h2>
+            <h2 className="text-2xl mb-3">{t("scheme_detail.criteria")}</h2>
             <p className="text-sm mb-5">
-              Every condition below is checked against your profile. Rule
-              groups are combined with <code className="font-mono text-xs">{scheme.group_combining_operator}</code>.
+              {t("scheme_detail.criteria_note")} <code className="font-mono text-xs">{displayScheme.group_combining_operator}</code>.
             </p>
             <div className="space-y-4">
-              {scheme.rule_groups.length === 0 ? (
-                <EmptyState title="No eligibility rules listed" />
-              ) : scheme.rule_groups.map((group) => (
+              {displayScheme.rule_groups.length === 0 ? (
+                <EmptyState title={t("scheme_detail.no_rules")} />
+              ) : displayScheme.rule_groups.map((group) => (
                 <Card key={group.group_id}>
                   <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line pb-3 mb-4">
                     <h3 className="text-base mb-0">{group.group_name}</h3>
-                    <span className="font-mono text-xs text-ink-soft">Rules: {group.intra_group_operator}</span>
+                    <span className="font-mono text-xs text-ink-soft">{t("scheme_detail.rules_operator")} {group.intra_group_operator}</span>
                   </div>
                   <ul className="space-y-4">
                     {group.rules.map((rule) => (
                       <li key={rule.rule_id} className="border-l-2 border-line pl-4">
                         <p className="text-sm text-ink mb-1">{rule.rule_description || describeRule(rule)}</p>
                         <p className="font-mono text-xs text-ink-soft mb-1 wrap-break-word">
-                          {parameterLabel(rule.parameter_name)} {rule.operator} {rule.required_value}
+                          {parameterLabel(rule.parameter_name, t)} {rule.operator} {rule.required_value}
                           {rule.operator !== "IN" && ` (${describeRequiredValue(rule)})`}
                         </p>
                         {rule.remedy_template && (
                           <p className="text-xs text-ink-soft italic mb-0">
-                            Not met? {rule.remedy_template}
+                            {t("scheme_detail.not_met")} {rule.remedy_template}
                           </p>
                         )}
                       </li>
@@ -124,34 +127,34 @@ export default function SchemeDetailPage() {
 
         <aside className="space-y-6">
           <section>
-            <h2 className="text-xl mb-3">Required documents</h2>
-            {scheme.documents.length === 0 ? (
-              <EmptyState title="No documents listed" />
+            <h2 className="text-xl mb-3">{t("scheme_detail.required_docs")}</h2>
+            {displayScheme.documents.length === 0 ? (
+              <EmptyState title={t("scheme_detail.no_docs")} />
             ) : (
               <>
                 <Card className="mb-4">
-                  <p className="font-mono text-xs text-ink-soft mb-3">MANDATORY</p>
+                  <p className="font-mono text-xs text-ink-soft mb-3">{t("scheme_detail.mandatory")}</p>
                   <ul className="space-y-4">
-                    {scheme.documents.filter((d) => d.mandatory_flag).map((document) => (
+                    {displayScheme.documents.filter((d) => d.mandatory_flag).map((document) => (
                       <li key={document.document_id} className="flex gap-3">
                         <FileText className="h-4 w-4 mt-1 text-accent-ink shrink-0" aria-hidden="true" />
                         <div>
-                          <p className="text-sm text-ink mb-1">{documentLabel(document.document_type)}</p>
+                          <p className="text-sm text-ink mb-1">{documentLabel(document.document_type, t)}</p>
                           {document.description && <p className="text-xs mt-2 mb-0">{document.description}</p>}
                         </div>
                       </li>
                     ))}
                   </ul>
                 </Card>
-                {scheme.documents.filter((d) => !d.mandatory_flag).length > 0 && (
+                {displayScheme.documents.filter((d) => !d.mandatory_flag).length > 0 && (
                   <Card>
-                    <p className="font-mono text-xs text-ink-soft mb-3">SUPPORTING</p>
+                    <p className="font-mono text-xs text-ink-soft mb-3">{t("scheme_detail.supporting")}</p>
                     <ul className="space-y-4">
-                      {scheme.documents.filter((d) => !d.mandatory_flag).map((document) => (
+                      {displayScheme.documents.filter((d) => !d.mandatory_flag).map((document) => (
                         <li key={document.document_id} className="flex gap-3">
                           <FileText className="h-4 w-4 mt-1 text-ink-soft shrink-0" aria-hidden="true" />
                           <div>
-                            <p className="text-sm text-ink mb-1">{documentLabel(document.document_type)}</p>
+                            <p className="text-sm text-ink mb-1">{documentLabel(document.document_type, t)}</p>
                             {document.description && <p className="text-xs mt-2 mb-0">{document.description}</p>}
                           </div>
                         </li>
@@ -164,23 +167,23 @@ export default function SchemeDetailPage() {
           </section>
 
           <section>
-            <h2 className="text-xl mb-3">Official information</h2>
+            <h2 className="text-xl mb-3">{t("scheme_detail.official_info")}</h2>
             <Card className="flex flex-col items-start gap-3">
-              {scheme.official_source_url && (
-                <Button href={scheme.official_source_url} target="_blank" rel="noreferrer" variant="secondary" size="sm">
-                  Official source <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+              {displayScheme.official_source_url && (
+                <Button href={displayScheme.official_source_url} target="_blank" rel="noreferrer" variant="secondary" size="sm">
+                  {t("schemes.official_source")} <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
                 </Button>
               )}
-              {scheme.application_url && (
-                <Button href={scheme.application_url} target="_blank" rel="noreferrer" variant="primary" size="sm">
-                  Application portal <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+              {displayScheme.application_url && (
+                <Button href={displayScheme.application_url} target="_blank" rel="noreferrer" variant="primary" size="sm">
+                  {t("scheme_detail.application_portal")} <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
                 </Button>
               )}
-              {scheme.last_verified_at && (
-                <p className="text-xs mb-0">Last verified: {scheme.last_verified_at}</p>
+              {displayScheme.last_verified_at && (
+                <p className="text-xs mb-0">{t("scheme_detail.last_verified")} {displayScheme.last_verified_at}</p>
               )}
-              {!scheme.official_source_url && !scheme.application_url && !scheme.last_verified_at && (
-                <p className="text-sm mb-0">No official links or verification date are listed.</p>
+              {!displayScheme.official_source_url && !displayScheme.application_url && !displayScheme.last_verified_at && (
+                <p className="text-sm mb-0">{t("scheme_detail.no_official_info")}</p>
               )}
             </Card>
           </section>

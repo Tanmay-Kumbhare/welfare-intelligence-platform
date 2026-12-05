@@ -1,9 +1,9 @@
 @import "tailwindcss";
 
 @theme {
-  /* Typography -- matches the faculty VidyaSetu mockup exactly */
-  --font-display: "Source Serif 4", Georgia, "Times New Roman", serif;
-  --font-sans: "IBM Plex Sans", Arial, ui-sans-serif, sans-serif;
+  /* Typography -- matches the faculty VidyaSetu mockup + regional script & Urdu fallback fonts */
+  --font-display: "Source Serif 4", "Noto Sans Devanagari", "Noto Sans Bengali", "Noto Sans Gujarati", "Noto Sans Kannada", "Noto Sans Malayalam", "Noto Sans Oriya", "Noto Sans Gurmukhi", "Noto Sans Tamil", "Noto Sans Telugu", "Noto Naskh Arabic", Georgia, "Times New Roman", serif;
+  --font-sans: "IBM Plex Sans", "Noto Sans Devanagari", "Noto Sans Bengali", "Noto Sans Gujarati", "Noto Sans Kannada", "Noto Sans Malayalam", "Noto Sans Oriya", "Noto Sans Gurmukhi", "Noto Sans Tamil", "Noto Sans Telugu", "Noto Naskh Arabic", Arial, ui-sans-serif, sans-serif;
   --font-mono: "IBM Plex Mono", Consolas, ui-monospace, monospace;
 
   /* Palette -- lifted directly from vidyasetu_ui_mockup.html :root tokens */
@@ -46,6 +46,24 @@
   :focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 2px;
+  }
+  [dir="rtl"] body {
+    direction: rtl;
+    text-align: right;
+  }
+  [dir="rtl"] th {
+    text-align: right;
+  }
+  [dir="rtl"] input[type="email"],
+  [dir="rtl"] input[type="url"],
+  [dir="rtl"] input[type="tel"],
+  [dir="rtl"] input[type="number"] {
+    direction: ltr;
+    text-align: left;
+  }
+  [dir="rtl"] .border-l-4 {
+    border-left-width: 0;
+    border-right-width: 4px;
   }
 }
 

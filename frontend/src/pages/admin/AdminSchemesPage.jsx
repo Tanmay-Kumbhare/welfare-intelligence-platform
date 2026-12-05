@@ -18,6 +18,7 @@ import {
   SCHEME_SOURCE_TYPES,
   SCHEME_STATUSES,
 } from "../../components/admin/rulesVocabulary";
+import { useLanguage } from "../../i18n/LanguageContext";
 
 const STATUS_BADGE_VARIANT = { ACTIVE: "ok", INACTIVE: "excl" };
 
@@ -29,6 +30,7 @@ function isValidIsoDate(value) {
 }
 
 export function CreateSchemeForm({ onCreated }) {
+  const { t } = useLanguage();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -83,7 +85,7 @@ export function CreateSchemeForm({ onCreated }) {
   if (!open) {
     return (
       <Button variant="secondary" onClick={() => setOpen(true)}>
-        + Create scheme
+        {t("admin.create_scheme", "+ Create scheme")}
       </Button>
     );
   }
@@ -120,37 +122,35 @@ export function CreateSchemeForm({ onCreated }) {
   return (
     <Card>
       <div className="flex items-start justify-between gap-3 mb-3">
-        <h3 className="text-lg text-ink">Create a scheme</h3>
+        <h3 className="text-lg text-ink">{t("admin.create_a_scheme", "Create a scheme")}</h3>
         <Button variant="ghost" size="sm" onClick={cancel}>
-          Close
+          {t("common.close", "Close")}
         </Button>
       </div>
       <p className="text-xs text-ink-soft mb-4 max-w-[70ch]">
-        Creates curated scheme metadata only — no eligibility rules and no
-        required documents yet. An active scheme with zero rules is evaluated
-        as not eligible for citizens until rules are added in the scheme's
-        detail view. Nothing here claims the scheme was verified against
-        official sources — that is a separate deliberate action.
+        {t("admin.create_scheme_note", "Creates curated scheme metadata only — no eligibility rules and no required documents yet. An active scheme with zero rules is evaluated as not eligible for citizens until rules are added in the scheme's detail view. Nothing here claims the scheme was verified against official sources — that is a separate deliberate action.")}
       </p>
       {error && <p className="text-sm text-excl-ink mb-3">{error}</p>}
       <div className="grid md:grid-cols-2 gap-x-5">
         <Input
           id="new-scheme-name"
-          label="Scheme name"
+          label={t("admin.scheme_name", "Scheme name")}
           required
+          translate="no"
           value={fields.scheme_name}
           error={fieldErrors.scheme_name}
           onChange={(e) => setField("scheme_name", e.target.value)}
         />
         <Input
           id="new-scheme-department"
-          label="Department"
+          label={t("admin.department", "Department")}
+          translate="no"
           value={fields.department_name}
           onChange={(e) => setField("department_name", e.target.value)}
         />
         <Select
           id="new-scheme-category"
-          label="Category"
+          label={t("schemes.category_label", "Category")}
           value={fields.scheme_category}
           onChange={(e) => setField("scheme_category", e.target.value)}
         >
@@ -160,7 +160,7 @@ export function CreateSchemeForm({ onCreated }) {
         </Select>
         <Select
           id="new-scheme-persona"
-          label="Target persona"
+          label={t("admin.target_persona", "Target persona")}
           value={fields.target_persona}
           onChange={(e) => setField("target_persona", e.target.value)}
         >
@@ -171,7 +171,8 @@ export function CreateSchemeForm({ onCreated }) {
         <div className="md:col-span-2">
           <Input
             id="new-scheme-description"
-            label="Description"
+            label={t("admin.description", "Description")}
+            translate="no"
             value={fields.description}
             onChange={(e) => setField("description", e.target.value)}
           />
@@ -179,7 +180,8 @@ export function CreateSchemeForm({ onCreated }) {
         <div className="md:col-span-2">
           <Input
             id="new-scheme-benefit"
-            label="Benefit description"
+            label={t("admin.benefit_desc", "Benefit description")}
+            translate="no"
             value={fields.benefit_description}
             onChange={(e) => setField("benefit_description", e.target.value)}
           />
@@ -284,10 +286,10 @@ export function CreateSchemeForm({ onCreated }) {
       </div>
       <div className="flex gap-2 mt-4">
         <Button onClick={create} disabled={!canSubmit}>
-          {saving ? "Creating…" : "Create scheme"}
+          {saving ? t("admin.creating", "Creating…") : t("admin.create_scheme_btn", "Create scheme")}
         </Button>
         <Button variant="secondary" onClick={cancel}>
-          Cancel
+          {t("common.cancel", "Cancel")}
         </Button>
       </div>
     </Card>
@@ -295,6 +297,7 @@ export function CreateSchemeForm({ onCreated }) {
 }
 
 export function SchemeRow({ scheme, onChanged, onError }) {
+  const { t } = useLanguage();
   const [confirming, setConfirming] = useState(null); // null | "archive" | "restore"
   const [busy, setBusy] = useState(false);
   const [rowError, setRowError] = useState("");
@@ -351,14 +354,14 @@ export function SchemeRow({ scheme, onChanged, onError }) {
         </div>
         <div className="flex gap-2">
           <Button size="sm" variant="ghost" to={`/admin/schemes/${scheme.scheme_id}`}>
-            Open detail
+            {t("admin.open_detail", "Open detail")}
           </Button>
           <Button
             size="sm"
             variant={active ? "secondary" : "primary"}
             onClick={() => setConfirming(active ? "archive" : "restore")}
           >
-            {active ? "Archive" : "Restore"}
+            {active ? t("admin.archive", "Archive") : t("admin.restore", "Restore")}
           </Button>
         </div>
       </div>
@@ -368,7 +371,7 @@ export function SchemeRow({ scheme, onChanged, onError }) {
       {confirming && (
         <ConfirmDialog
           danger={confirming === "archive"}
-          title={confirming === "archive" ? "Archive this scheme?" : "Restore this scheme?"}
+          title={confirming === "archive" ? t("admin.archive_confirm_title", "Archive this scheme?") : t("admin.restore_confirm_title", "Restore this scheme?")}
           busy={busy}
           onConfirm={runToggle}
           onCancel={() => setConfirming(null)}
@@ -400,6 +403,7 @@ export function SchemeRow({ scheme, onChanged, onError }) {
 }
 
 export default function AdminSchemesPage() {
+  const { t } = useLanguage();
   const [schemes, setSchemes] = useState(null);
   const [error, setError] = useState("");
   const [bannerError, setBannerError] = useState("");
@@ -441,17 +445,15 @@ export default function AdminSchemesPage() {
     <div>
       <div className="mb-6 flex items-start justify-between gap-4 flex-wrap">
         <div>
-          <h1 className="text-[30px] mb-2">Schemes</h1>
+          <h1 className="text-[30px] mb-2">{t("admin.schemes", "Schemes")}</h1>
           <p className="max-w-[60ch]">
-            Full catalogue — active and archived. Metadata editing, rules,
-            required documents, sources and verification live in each scheme's
-            detail view.
+            {t("admin.schemes_desc", "Full catalogue — active and archived. Metadata editing, rules, required documents, sources and verification live in each scheme's detail view.")}
           </p>
         </div>
         <CreateSchemeForm
           onCreated={(created) => {
             setActionNotice(
-              `Scheme “${created.scheme_name}” created — open it to add rules and required documents.`
+              t("admin.scheme_created_notice", "Scheme “{name}” created — open it to add rules and required documents.", { name: created.scheme_name })
             );
             load();
           }}
@@ -466,7 +468,7 @@ export default function AdminSchemesPage() {
             className="text-xs underline"
             onClick={() => setActionNotice("")}
           >
-            Dismiss
+            {t("admin.dismiss", "Dismiss")}
           </button>
         </div>
       )}
@@ -476,15 +478,15 @@ export default function AdminSchemesPage() {
         <div className="w-full md:w-72">
           <Input
             id="scheme-search"
-            label="Search"
-            placeholder="Name, department, category…"
+            label={t("admin.search", "Search")}
+            placeholder={t("admin.scheme_search_placeholder", "Name, department, category…")}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
         <Select
           id="scheme-status-filter"
-          label="Status"
+          label={t("admin.status", "Status")}
           className="w-44"
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
@@ -503,16 +505,16 @@ export default function AdminSchemesPage() {
       </div>
 
       {error && !schemes ? (
-        <ErrorState title="Unable to load schemes" message={error} onRetry={load} />
+        <ErrorState title={t("schemes.error_title", "Unable to load schemes")} message={error} onRetry={load} />
       ) : !schemes ? (
-        <LoadingState label="Loading schemes..." />
+        <LoadingState label={t("schemes.loading", "Loading schemes...")} />
       ) : visible.length === 0 ? (
         <EmptyState
-          title={schemes.length === 0 ? "No schemes yet" : "No schemes match"}
+          title={schemes.length === 0 ? t("admin.no_schemes_yet", "No schemes yet") : t("admin.no_schemes_match", "No schemes match")}
           message={
             schemes.length === 0
-              ? "Create the first scheme above."
-              : "Adjust the search or status filter."
+              ? t("admin.create_first_scheme", "Create the first scheme above.")
+              : t("admin.adjust_filters", "Adjust the search or status filter.")
           }
         />
       ) : (

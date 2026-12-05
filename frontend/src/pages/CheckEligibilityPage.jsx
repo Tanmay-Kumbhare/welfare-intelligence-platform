@@ -38,13 +38,15 @@ import {
   storedAnswersByQuestionId,
   percentage,
 } from "../components/forms/formLogic";
-import { categoryLabel } from "../utils/ruleFormat";
+import { categoryLabel, documentLabel, valueLabel } from "../utils/ruleFormat";
+import { useLanguage } from "../i18n/LanguageContext";
+import { useTranslatedForm, useTranslatedSchemes } from "../i18n/useTranslatedData";
 
 const FORM_CODE = "GENERAL_CITIZEN_PROFILE";
 const TODAY = new Date().toISOString().slice(0, 10);
 
-function formatTimestamp(ts) {
-  if (!ts) return "Just now";
+function formatTimestamp(ts, t) {
+  if (!ts) return t ? t("elig.just_now", "Just now") : "Just now";
   try {
     const d = new Date(ts);
     return d.toLocaleDateString("en-IN", {
@@ -68,29 +70,31 @@ function answersPayload(answersMap) {
     .map(([question_id, value]) => ({ question_id, value, source: "USER_INPUT" }));
 }
 
-function SchemeMeta({ scheme }) {
+function SchemeMeta({ scheme, t }) {
   if (!scheme) return null;
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">
       {scheme.department_name && <span className="font-medium text-ink">{scheme.department_name}</span>}
-      {scheme.scheme_category && <Badge variant="neutral">{categoryLabel(scheme.scheme_category)}</Badge>}
-      <Badge variant={scheme.status === "ACTIVE" ? "ok" : "excl"}>{scheme.status}</Badge>
+      {scheme.scheme_category && <Badge variant="neutral">{categoryLabel(scheme.scheme_category, t)}</Badge>}
+      <Badge variant={scheme.status === "ACTIVE" ? "ok" : "excl"}>
+        {t ? t(`status.${scheme.status}`, scheme.status) : scheme.status}
+      </Badge>
     </div>
   );
 }
 
-function SchemeDocuments({ item }) {
+function SchemeDocuments({ item, t, language }) {
   if (!item?.scheme_documents || item.scheme_documents.length === 0) return null;
   const missingCount = item.scheme_documents.filter((d) => d.required && d.status !== "VALID").length;
 
   return (
     <div className="mt-4 pt-4 border-t border-line">
       <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-soft mb-2.5 flex items-center justify-between">
-        <span>Required Documents</span>
+        <span>{t("elig.required_docs", "Required Documents")}</span>
         {item.document_status === "COMPLETE" ? (
-          <Badge variant="ok">All Documents Verified ✓</Badge>
+          <Badge variant="ok">{t("elig.all_docs_verified", "All Documents Verified ✓")}</Badge>
         ) : (
-          <Badge variant="excl">Action Needed ({missingCount} Pending)</Badge>
+          <Badge variant="excl">{t("elig.action_needed_count", "Action Needed ({count} Pending)", { count: missingCount })}</Badge>
         )}
       </h4>
       <ul className="space-y-2 mb-3">
@@ -99,6 +103,7 @@ function SchemeDocuments({ item }) {
           const isInvalid = d.status === "INVALID" || d.status === "REJECTED";
           const isReviewRequired = d.status === "REVIEW_REQUIRED";
           const isMissing = d.status === "MISSING";
+          const docName = language === "en" ? (d.name || documentLabel(d.document_type, t)) : documentLabel(d.document_type, t);
           return (
             <li key={d.document_type} className="text-xs flex items-center justify-between gap-2 p-1.5 rounded bg-surface/50 border border-line/60">
               <div className="flex items-center gap-2">
@@ -110,7 +115,7 @@ function SchemeDocuments({ item }) {
                   <AlertTriangle className="h-3.5 w-3.5 text-amber-500 shrink-0" />
                 )}
                 <span className="text-ink font-medium">
-                  {d.name} {!d.required && <span className="text-ink-soft font-normal text-[11px]">(Optional)</span>}
+                  {docName} {!d.required && <span className="text-ink-soft font-normal text-[11px]">({t("common.optional", "Optional")})</span>}
                 </span>
               </div>
               <span className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${
@@ -121,28 +126,30 @@ function SchemeDocuments({ item }) {
                   : "bg-amber-500/15 text-amber-700 border-amber-300"
               }`}>
                 {isValid
-                  ? "✓ Verified"
+                  ? `✓ ${t("elig.doc_verified", "Verified")}`
                   : isInvalid
-                  ? "✕ Invalid"
+                  ? `✕ ${t("elig.doc_invalid", "Invalid")}`
                   : isReviewRequired
-                  ? "⚠ Review Required"
+                  ? `⚠ ${t("dash.review_required", "Review Required")}`
                   : isMissing
-                  ? "⚠ Missing"
-                  : "⚠ Pending"}
+                  ? `⚠ ${t("elig.doc_missing", "Missing")}`
+                  : `⚠ ${t("elig.doc_pending", "Pending")}`}
               </span>
             </li>
           );
         })}
       </ul>
       <Button to="/documents" variant="secondary" size="sm">
-        {missingCount > 0 ? "Upload Missing Documents" : "View Documents"}
+        {missingCount > 0 ? t("elig.upload_missing_docs", "Upload Missing Documents") : t("results.view_docs", "View Documents")}
       </Button>
     </div>
   );
 }
 
-function MatchScoreBadge({ score, label = "Rule Match Score" }) {
+function MatchScoreBadge({ score, label }) {
+  const { t } = useLanguage();
   if (score === null || score === undefined) return null;
+  const displayLabel = label || t("elig.rule_match_score", "Rule Match Score");
   const numScore = Math.round(Number(score));
 
   const isHigh = numScore >= 90;
@@ -154,7 +161,7 @@ function MatchScoreBadge({ score, label = "Rule Match Score" }) {
   return (
     <div className="my-2.5 p-2.5 rounded-lg bg-surface-soft/60 border border-line">
       <div className="flex items-center justify-between text-xs font-medium mb-1.5">
-        <span className="text-ink font-semibold">{label}</span>
+        <span className="text-ink font-semibold">{displayLabel}</span>
         <span className={textClasses}>{numScore}%</span>
       </div>
       <div className="w-full bg-line/80 h-2 rounded-full overflow-hidden">
@@ -170,6 +177,7 @@ function MatchScoreBadge({ score, label = "Rule Match Score" }) {
 
 
 export default function CheckEligibilityPage() {
+  const { t, language } = useLanguage();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const modeParam = searchParams.get("mode"); // 'form' to view questionnaire mode
@@ -298,12 +306,12 @@ export default function CheckEligibilityPage() {
       setPhase("results");
     } catch (err) {
       console.error("Eligibility check failed:", err);
-      const errMsg = err.response?.data?.detail?.message || "Unable to complete eligibility check. Please try again.";
+      const errMsg = err.response?.data?.detail?.message || t("elig.eval_failed", "Unable to complete eligibility check. Please try again.");
       setMessage(errMsg);
     } finally {
       setEvaluating(false);
     }
-  }, [citizen]);
+  }, [citizen, t]);
 
   // 4. Form Evaluation & Submission Helpers for questionnaire mode
   const ensureSubmission = useCallback(async () => {
@@ -342,21 +350,49 @@ export default function CheckEligibilityPage() {
   }, [phase, citizen, form, submission, ensureSubmission]);
 
   // Derived Form Mappings (Safe with null fallbacks)
+  const translatedForm = useTranslatedForm(form);
+  const activeForm = translatedForm || form;
+
   const applicable = useMemo(
-    () => (form ? computeApplicableMap(form.sections, answers) : new Map()),
-    [form, answers]
+    () => (activeForm ? computeApplicableMap(activeForm.sections, answers) : new Map()),
+    [activeForm, answers]
   );
   const progress = useMemo(
-    () => (form ? computeProgress(form.sections, answers, applicable) : { total: 0, answered: 0, missingRequired: [] }),
-    [form, answers, applicable]
+    () => (activeForm ? computeProgress(activeForm.sections, answers, applicable) : { total: 0, answered: 0, missingRequired: [] }),
+    [activeForm, answers, applicable]
   );
   const completion = percentage(progress.answered, progress.total);
-  const sectionsCount = form?.sections?.length ?? 0;
-  const currentSection = form?.sections?.[currentStep] ?? null;
+  const sectionsCount = activeForm?.sections?.length ?? 0;
+  const currentSection = activeForm?.sections?.[currentStep] ?? null;
 
   // Derived Scheme Results (Safe with null fallbacks)
-  const eligibleSchemes = useMemo(() => resultsData?.eligible_schemes || [], [resultsData]);
-  const ineligibleSchemes = useMemo(() => resultsData?.ineligible_schemes || [], [resultsData]);
+  const rawEligibleSchemes = useMemo(() => resultsData?.eligible_schemes || [], [resultsData]);
+  const rawIneligibleSchemes = useMemo(() => resultsData?.ineligible_schemes || [], [resultsData]);
+  const resultSchemeObjects = useMemo(
+    () => [...rawEligibleSchemes, ...rawIneligibleSchemes].map((item) => item?.scheme).filter(Boolean),
+    [rawEligibleSchemes, rawIneligibleSchemes]
+  );
+  const translatedResultSchemes = useTranslatedSchemes(resultSchemeObjects);
+  const translatedSchemeById = useMemo(
+    () => new Map((translatedResultSchemes || []).map((s) => [String(s.scheme_id), s])),
+    [translatedResultSchemes]
+  );
+  const eligibleSchemes = useMemo(
+    () =>
+      rawEligibleSchemes.map((item) => ({
+        ...item,
+        scheme: translatedSchemeById.get(String(item.scheme?.scheme_id)) || item.scheme,
+      })),
+    [rawEligibleSchemes, translatedSchemeById]
+  );
+  const ineligibleSchemes = useMemo(
+    () =>
+      rawIneligibleSchemes.map((item) => ({
+        ...item,
+        scheme: translatedSchemeById.get(String(item.scheme?.scheme_id)) || item.scheme,
+      })),
+    [rawIneligibleSchemes, translatedSchemeById]
+  );
 
   const answerQuestion = useCallback((question, value) => {
     setAnswers((current) => {
@@ -403,25 +439,25 @@ export default function CheckEligibilityPage() {
     } catch (err) {
       console.error(err);
       setPhase("form");
-      setMessage("Failed to submit form answers.");
+      setMessage(t("elig.submit_failed", "Failed to submit form answers."));
     } finally {
       setEvaluating(false);
     }
-  }, [citizen, submission, form, runEligibilityCheck]);
+  }, [citizen, submission, form, runEligibilityCheck, t]);
 
   // ---------------------------------------------------------------------------
   // CONDITIONAL VIEW RENDERING AFTER ALL HOOKS
   // ---------------------------------------------------------------------------
 
   if (phase === "loading") {
-    return <LoadingState label="Loading your profile & eligibility..." />;
+    return <LoadingState label={t("elig.loading", "Loading your profile & eligibility...")} />;
   }
 
   if (phase === "form-error") {
     return (
       <ErrorState
-        title="Unable to load eligibility service"
-        message="The service is currently reconnecting. Please retry."
+        title={t("elig.service_error_title", "Unable to load eligibility service")}
+        message={t("elig.service_error_msg", "The service is currently reconnecting. Please retry.")}
         onRetry={() => {
           setPhase("loading");
           setLoadKey((k) => k + 1);
@@ -438,13 +474,13 @@ export default function CheckEligibilityPage() {
           <div className="h-14 w-14 rounded-full bg-brand-soft/30 text-brand flex items-center justify-center mx-auto mb-2">
             <Sparkles className="h-7 w-7" />
           </div>
-          <h1 className="text-2xl font-bold text-ink">Check Your Eligibility</h1>
+          <h1 className="text-2xl font-bold text-ink">{t("elig.gate_title", "Check Your Eligibility")}</h1>
           <p className="text-sm text-ink-soft max-w-md mx-auto leading-relaxed">
-            Sign in to securely check which welfare schemes and scholarships you qualify for based on your canonical citizen profile.
+            {t("elig.gate_desc", "Sign in to securely check which welfare schemes and scholarships you qualify for based on your canonical citizen profile.")}
           </p>
           <div className="pt-4 flex justify-center">
             <Button to="/login" variant="primary" size="lg" className="px-8">
-              Login / Register
+              {t("elig.login_register", "Login / Register")}
             </Button>
           </div>
         </Card>
@@ -456,22 +492,27 @@ export default function CheckEligibilityPage() {
   if (phase === "incomplete-profile" || (citizen && citizen.profile_status !== "COMPLETE" && phase !== "form" && phase !== "results")) {
     const missing = citizen?.missing_fields?.length
       ? citizen.missing_fields
-      : ["Education Details", "Annual Income", "Social Category", "State / Location"];
+      : [
+          t("elig.missing_edu", "Education Details"),
+          t("elig.missing_income", "Annual Income"),
+          t("elig.missing_cat", "Social Category"),
+          t("elig.missing_loc", "State / Location"),
+        ];
     const completionRate = citizen?.profile_completion || 0;
 
     return (
       <div className="max-w-2xl mx-auto py-8 space-y-6">
         <div>
-          <h1 className="text-3xl font-bold text-ink mb-1">Complete Your Profile</h1>
+          <h1 className="text-3xl font-bold text-ink mb-1">{t("elig.complete_title", "Complete Your Profile")}</h1>
           <p className="text-ink-soft text-sm">
-            Add your education, income, category, and location details so we can accurately evaluate scheme eligibility.
+            {t("elig.complete_desc", "Add your education, income, category, and location details so we can accurately evaluate scheme eligibility.")}
           </p>
         </div>
 
         <Card className="p-6 border-l-4 border-l-amber-500">
           <div className="space-y-4">
             <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-ink">Profile Completion</span>
+              <span className="text-sm font-semibold text-ink">{t("elig.profile_completion", "Profile Completion")}</span>
               <span className="text-xs font-bold px-2.5 py-0.5 rounded bg-amber-500/10 text-amber-700 border border-amber-300">
                 {completionRate}%
               </span>
@@ -486,7 +527,7 @@ export default function CheckEligibilityPage() {
 
             <div className="bg-surface-soft p-4 rounded-lg border border-line space-y-2">
               <p className="text-xs font-semibold text-ink-soft uppercase tracking-wider">
-                Required for Scheme Eligibility:
+                {t("elig.required_for_elig", "Required for Scheme Eligibility:")}
               </p>
               <ul className="space-y-1.5 text-xs text-ink">
                 {missing.map((field, idx) => (
@@ -500,7 +541,7 @@ export default function CheckEligibilityPage() {
 
             <div className="pt-2 flex items-center justify-between gap-3">
               <Button to="/profile" variant="primary" size="md">
-                Complete My Profile <ChevronRight className="h-4 w-4 ml-1" />
+                {t("elig.complete_my_profile", "Complete My Profile")} <ChevronRight className="h-4 w-4 ml-1" />
               </Button>
             </div>
           </div>
@@ -510,23 +551,23 @@ export default function CheckEligibilityPage() {
   }
 
   // 2. Questionnaire Form View (if mode=form)
-  if (phase === "form" && form && currentSection) {
+  if (phase === "form" && activeForm && currentSection) {
     return (
       <div className="max-w-3xl mx-auto py-4">
         <div className="flex items-center justify-between mb-4">
           <Button variant="ghost" size="sm" onClick={() => setPhase("ready")}>
-            <ChevronLeft className="h-4 w-4 mr-1" /> Back to Profile Summary
+            <ChevronLeft className="h-4 w-4 mr-1" /> {t("elig.back_summary", "Back to Profile Summary")}
           </Button>
           <span className="text-xs text-ink-soft">
-            Section {currentStep + 1} of {sectionsCount}
+            {t("elig.section_of", "Section {current} of {total}", { current: currentStep + 1, total: sectionsCount })}
           </span>
         </div>
         <div className="mb-6">
-          <h1 className="text-2xl font-bold text-ink mb-1">{form.form_name}</h1>
-          <p className="text-xs text-ink-soft">{form.description}</p>
+          <h1 className="text-2xl font-bold text-ink mb-1">{activeForm.form_name}</h1>
+          <p className="text-xs text-ink-soft">{activeForm.description}</p>
           <div className="mt-4">
             <FormProgress
-              sections={form.sections}
+              sections={activeForm.sections}
               currentStep={currentStep}
               applicable={applicable}
               answers={answers}
@@ -536,7 +577,7 @@ export default function CheckEligibilityPage() {
         </div>
         {message && (
           <div className="mb-4">
-            <ErrorState title="Error" message={message} />
+            <ErrorState title={t("elig.error_title", "Error")} message={message} />
           </div>
         )}
         <Card className="p-6">
@@ -556,16 +597,16 @@ export default function CheckEligibilityPage() {
               onClick={() => goToStep(currentStep - 1)}
               disabled={currentStep === 0}
             >
-              <ChevronLeft className="h-4 w-4 mr-1" /> Back
+              <ChevronLeft className="h-4 w-4 mr-1" /> {t("common.back", "Back")}
             </Button>
             <div className="flex items-center gap-2">
               {currentStep < sectionsCount - 1 ? (
                 <Button onClick={() => goToStep(currentStep + 1)}>
-                  Next Section <ChevronRight className="h-4 w-4 ml-1" />
+                  {t("elig.next_section", "Next Section")} <ChevronRight className="h-4 w-4 ml-1" />
                 </Button>
               ) : (
                 <Button onClick={submitFormAndEvaluate} disabled={evaluating}>
-                  {evaluating ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : null} Submit &amp; Evaluate
+                  {evaluating ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : null} {t("elig.submit_evaluate", "Submit & Evaluate")}
                 </Button>
               )}
             </div>
@@ -580,9 +621,9 @@ export default function CheckEligibilityPage() {
     <div className="max-w-3xl mx-auto py-6 space-y-6">
       {/* Title */}
       <div>
-        <h1 className="text-3xl font-bold text-ink mb-1">Check Scheme Eligibility</h1>
+        <h1 className="text-3xl font-bold text-ink mb-1">{t("elig.page_title", "Check Scheme Eligibility")}</h1>
         <p className="text-ink-soft text-sm">
-          Instantly evaluate which government welfare schemes and scholarships match your profile.
+          {t("elig.page_desc", "Instantly evaluate which government welfare schemes and scholarships match your profile.")}
         </p>
       </div>
 
@@ -592,19 +633,19 @@ export default function CheckEligibilityPage() {
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1.5">
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-xs font-bold uppercase tracking-wider text-brand">Citizen Profile</span>
+                <span className="text-xs font-bold uppercase tracking-wider text-brand">{t("elig.citizen_profile", "Citizen Profile")}</span>
                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-ok-ink bg-ok-soft/30 px-2 py-0.5 rounded-full border border-ok-soft">
-                  <Check className="h-3 w-3 text-ok" /> Profile Complete ✓
+                  <Check className="h-3 w-3 text-ok" /> {t("elig.profile_complete_badge", "Profile Complete ✓")}
                 </span>
-                <span className="text-xs text-ink-soft bg-surface px-2 py-0.5 rounded border border-line">
+                <span className="text-xs text-ink-soft bg-surface px-2 py-0.5 rounded border border-line notranslate" translate="no">
                   v{citizen.profile_version || 1}
                 </span>
               </div>
 
               <div className="flex flex-wrap items-baseline gap-2">
-                <h2 className="text-xl font-bold text-ink">{citizen.full_name}</h2>
+                <h2 className="text-xl font-bold text-ink notranslate" translate="no">{citizen.full_name}</h2>
                 <span className="text-xs text-ink-soft">
-                  {citizen.gender ? `${citizen.gender} · ` : ""}DOB: {citizen.date_of_birth || "N/A"}
+                  {citizen.gender ? `${valueLabel(citizen.gender, t)} · ` : ""}{t("elig.dob_prefix", "DOB:")} <span className="notranslate" translate="no">{citizen.date_of_birth || t("common.not_provided", "N/A")}</span>
                 </span>
               </div>
 
@@ -612,25 +653,25 @@ export default function CheckEligibilityPage() {
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
                 {(citizen.profile_types || ["GENERAL"]).map((type) => (
                   <Badge key={type} variant="brand">
-                    {type}
+                    {valueLabel(type, t)}
                   </Badge>
                 ))}
                 {citizen.demographic?.social_category && (
-                  <Badge variant="neutral">{citizen.demographic.social_category}</Badge>
+                  <Badge variant="neutral">{valueLabel(citizen.demographic.social_category, t)}</Badge>
                 )}
                 {citizen.location?.state && (
-                  <Badge variant="neutral">{citizen.location.state}</Badge>
+                  <Badge variant="neutral" className="notranslate" translate="no">{citizen.location.state}</Badge>
                 )}
                 {citizen.demographic?.education_level && (
-                  <Badge variant="neutral">{citizen.demographic.education_level}</Badge>
+                  <Badge variant="neutral">{valueLabel(citizen.demographic.education_level, t)}</Badge>
                 )}
                 {citizen.financial?.is_bpl_card_holder && <Badge variant="ok">BPL</Badge>}
               </div>
 
               <p className="text-xs text-ink-soft pt-1">
-                Last Updated:{" "}
-                <span className="font-medium text-ink">
-                  {formatTimestamp(citizen.updated_at || citizen.created_at || citizen.registration_date)}
+                {t("elig.last_updated", "Last Updated:")}{" "}
+                <span className="font-medium text-ink notranslate" translate="no">
+                  {formatTimestamp(citizen.updated_at || citizen.created_at || citizen.registration_date, t)}
                 </span>
               </p>
             </div>
@@ -646,23 +687,23 @@ export default function CheckEligibilityPage() {
                 {evaluating ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                    Checking...
+                    {t("elig.checking", "Checking...")}
                   </>
                 ) : resultsData ? (
                   <>
                     <RefreshCw className="h-4 w-4 mr-2" />
-                    Re-check Eligibility
+                    {t("elig.recheck", "Re-check Eligibility")}
                   </>
                 ) : (
                   <>
                     <Sparkles className="h-4 w-4 mr-2" />
-                    Check My Eligibility
+                    {t("home.cta_check", "Check My Eligibility")}
                   </>
                 )}
               </Button>
 
               <Button to="/profile" variant="secondary" size="sm" className="justify-center">
-                Review My Profile
+                {t("elig.review_profile", "Review My Profile")}
               </Button>
             </div>
           </div>
@@ -673,9 +714,9 @@ export default function CheckEligibilityPage() {
       {evaluating && (
         <Card className="p-8 text-center bg-brand-soft/10 border border-brand/20">
           <Loader2 className="h-8 w-8 animate-spin text-brand mx-auto mb-3" />
-          <h3 className="text-lg font-semibold text-ink">Checking your eligibility...</h3>
+          <h3 className="text-lg font-semibold text-ink">{t("elig.evaluating_title", "Checking your eligibility...")}</h3>
           <p className="text-xs text-ink-soft max-w-md mx-auto mt-1">
-            Evaluating active central and state welfare rules against your canonical profile facts.
+            {t("elig.evaluating_desc", "Evaluating active central and state welfare rules against your canonical profile facts.")}
           </p>
         </Card>
       )}
@@ -683,7 +724,7 @@ export default function CheckEligibilityPage() {
       {/* Error Message */}
       {message && (
         <div>
-          <ErrorState title="Evaluation Error" message={message} onRetry={() => runEligibilityCheck()} />
+          <ErrorState title={t("elig.eval_error_title", "Evaluation Error")} message={message} onRetry={() => runEligibilityCheck()} />
         </div>
       )}
 
@@ -697,7 +738,7 @@ export default function CheckEligibilityPage() {
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="h-5 w-5 text-ok" />
                   <h2 className="text-xl font-bold text-ink">
-                    Eligible for You <span className="text-sm font-normal text-ink-soft">({eligibleSchemes.length} matching)</span>
+                    {t("elig.eligible_for_you", "Eligible for You")} <span className="text-sm font-normal text-ink-soft">{t("elig.matching_count", "({count} matching)", { count: eligibleSchemes.length })}</span>
                   </h2>
                 </div>
               </div>
@@ -713,10 +754,10 @@ export default function CheckEligibilityPage() {
                           </span>
                           <h3 className="text-lg font-bold text-ink">{item.scheme.scheme_name}</h3>
                         </div>
-                        <SchemeMeta scheme={item.scheme} />
+                        <SchemeMeta scheme={item.scheme} t={t} />
                       </div>
                       <Button to={`/schemes/${item.scheme.scheme_id}`} variant="primary" size="sm">
-                        View Scheme <ArrowRight className="h-3.5 w-3.5 ml-1" />
+                        {t("elig.view_scheme", "View Scheme")} <ArrowRight className="h-3.5 w-3.5 ml-1" />
                       </Button>
                     </div>
 
@@ -730,7 +771,7 @@ export default function CheckEligibilityPage() {
                     <MatchScoreBadge score={item.match_score} />
 
                     {/* Required Documents Section */}
-                    <SchemeDocuments item={item} />
+                    <SchemeDocuments item={item} t={t} language={language} />
                   </Card>
                 ))}
               </div>
@@ -742,21 +783,21 @@ export default function CheckEligibilityPage() {
                 <div className="h-12 w-12 rounded-full bg-surface-soft border border-line flex items-center justify-center mx-auto mb-3 text-ink-soft">
                   <HelpCircle className="h-6 w-6" />
                 </div>
-                <h3 className="text-lg font-bold text-ink mb-1">No matching schemes found yet</h3>
+                <h3 className="text-lg font-bold text-ink mb-1">{t("elig.no_matches_title", "No matching schemes found yet")}</h3>
                 <p className="text-xs text-ink-soft mb-4">
-                  We checked available schemes against your profile. You may not meet specific criteria for currently published schemes.
+                  {t("elig.no_matches_desc", "We checked available schemes against your profile. You may not meet specific criteria for currently published schemes.")}
                 </p>
 
                 <div className="text-left bg-surface-soft p-3.5 rounded-lg border border-line text-xs text-ink space-y-1.5 mb-4">
-                  <p className="font-semibold text-ink-soft uppercase tracking-wider text-[11px]">Possible reasons:</p>
-                  <p>• Missing profile information (e.g. academic marks, farmer type)</p>
-                  <p>• Required education level or branch criteria</p>
-                  <p>• Income threshold limits</p>
-                  <p>• Social category or location restrictions</p>
+                  <p className="font-semibold text-ink-soft uppercase tracking-wider text-[11px]">{t("elig.possible_reasons", "Possible reasons:")}</p>
+                  <p>{t("elig.reason_missing", "• Missing profile information (e.g. academic marks, farmer type)")}</p>
+                  <p>{t("elig.reason_edu", "• Required education level or branch criteria")}</p>
+                  <p>{t("elig.reason_income", "• Income threshold limits")}</p>
+                  <p>{t("elig.reason_cat", "• Social category or location restrictions")}</p>
                 </div>
 
                 <Button to="/profile" variant="primary">
-                  Review &amp; Update Profile
+                  {t("elig.review_update_profile", "Review & Update Profile")}
                 </Button>
               </div>
             </Card>
@@ -770,7 +811,7 @@ export default function CheckEligibilityPage() {
                 onClick={() => setShowNonMatching((prev) => !prev)}
                 className="w-full flex items-center justify-between p-3.5 bg-surface-soft hover:bg-line/40 rounded-lg border border-line text-xs font-semibold text-ink-soft hover:text-ink transition-colors"
               >
-                <span>Why other schemes didn't match ({ineligibleSchemes.length})</span>
+                <span>{t("elig.why_not_matched", "Why other schemes didn't match ({count})", { count: ineligibleSchemes.length })}</span>
                 {showNonMatching ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
               </button>
 
@@ -789,18 +830,18 @@ export default function CheckEligibilityPage() {
                               <h4 className="text-sm font-semibold text-ink">{item.scheme.scheme_name}</h4>
                               {numScore !== null && (
                                 <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-surface-soft text-ink-soft border border-line">
-                                  {numScore}% Match
+                                  {t("elig.match_pct", "{score}% Match", { score: numScore })}
                                 </span>
                               )}
                             </div>
                             <span className="text-xs text-ink-soft">{item.scheme.department_name}</span>
                           </div>
                           <Button to={`/schemes/${item.scheme.scheme_id}`} variant="ghost" size="sm">
-                            View Details
+                            {t("home.view_details", "View Details")}
                           </Button>
                         </div>
                         <p className="text-xs text-excl-ink font-medium mt-2 mb-0">
-                          Reason: {item.reason || "Eligibility conditions were not satisfied."}
+                          {t("elig.reason_label", "Reason:")} {item.reason || t("elig.default_excl_reason", "Eligibility conditions were not satisfied.")}
                         </p>
                       </Card>
                     );

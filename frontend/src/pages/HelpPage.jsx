@@ -1,4 +1,3 @@
-import { Link } from "react-router-dom";
 import {
   CheckCircle,
   HelpCircle,
@@ -10,22 +9,21 @@ import {
   ClipboardList,
   AlertTriangle,
   ArrowRight,
-  ExternalLink,
 } from "lucide-react";
 import Card from "../components/ui/Card";
 import Badge from "../components/ui/Badge";
 import Button from "../components/ui/Button";
+import { useLanguage } from "../i18n/LanguageContext";
 
 export default function HelpPage() {
+  const { t } = useLanguage();
   return (
     <div className="max-w-4xl mx-auto space-y-10 pb-12">
       {/* Header */}
       <header className="border-b border-line pb-6">
-        <h1 className="text-[32px] font-bold text-ink mb-3">Help &amp; About VidyaSetu</h1>
+        <h1 className="text-[32px] font-bold text-ink mb-3">{t("help.title")}</h1>
         <p className="text-base text-ink-soft max-w-[70ch] leading-relaxed">
-          VidyaSetu is a deterministic welfare intelligence platform designed to help citizens discover
-          government welfare schemes and check eligibility with mathematical certainty — never approximations,
-          unverified estimates, or generative AI guesses.
+          {t("help.intro")}
         </p>
       </header>
 
@@ -33,28 +31,25 @@ export default function HelpPage() {
       <section aria-labelledby="principles-heading">
         <h2 id="principles-heading" className="text-xl font-semibold text-ink mb-4 flex items-center gap-2">
           <ShieldCheck className="h-5 w-5 text-accent" aria-hidden="true" />
-          Core Platform Principles
+          {t("help.principles_title")}
         </h2>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <Card className="h-full">
-            <h3 className="text-base font-semibold text-ink mb-2">Deterministic Evaluation</h3>
+            <h3 className="text-base font-semibold text-ink mb-2">{t("help.principle1_title")}</h3>
             <p className="text-sm text-ink-soft mb-0 leading-relaxed">
-              Every scheme rule is audited from official government gazettes and evaluated using structured logic
-              trees. The same profile always yields the exact same auditable outcome.
+              {t("help.principle1_body")}
             </p>
           </Card>
           <Card className="h-full">
-            <h3 className="text-base font-semibold text-ink mb-2">Tri-State Accuracy</h3>
+            <h3 className="text-base font-semibold text-ink mb-2">{t("help.principle2_title")}</h3>
             <p className="text-sm text-ink-soft mb-0 leading-relaxed">
-              We never assume an unstated fact is false. If information is missing, evaluation reports
-              insufficient information rather than disqualifying you prematurely.
+              {t("help.principle2_body")}
             </p>
           </Card>
           <Card className="h-full">
-            <h3 className="text-base font-semibold text-ink mb-2">Citizen Privacy &amp; Ownership</h3>
+            <h3 className="text-base font-semibold text-ink mb-2">{t("help.principle3_title")}</h3>
             <p className="text-sm text-ink-soft mb-0 leading-relaxed">
-              Your profile is bound directly to your authenticated citizen account. Only you can access or
-              re-evaluate your eligibility records.
+              {t("help.principle3_body")}
             </p>
           </Card>
         </div>
@@ -64,11 +59,10 @@ export default function HelpPage() {
       <section aria-labelledby="tristate-heading">
         <h2 id="tristate-heading" className="text-xl font-semibold text-ink mb-3 flex items-center gap-2">
           <ClipboardList className="h-5 w-5 text-accent" aria-hidden="true" />
-          Understanding Your Eligibility Results
+          {t("help.tristate_title")}
         </h2>
         <p className="text-sm text-ink-soft mb-4 max-w-[75ch] leading-relaxed">
-          VidyaSetu evaluates your profile against both Abstract Syntax Tree (AST) logical rule trees and official
-          baseline criteria. Every assessment outcome falls into one of three distinct statuses:
+          {t("help.tristate_intro")}
         </p>
 
         <div className="space-y-4">
@@ -76,12 +70,11 @@ export default function HelpPage() {
           <div className="p-4 bg-paper-raised rounded-lg border border-line border-l-4 border-l-ok">
             <div className="flex items-center gap-2 mb-2">
               <CheckCircle className="h-5 w-5 text-ok shrink-0" aria-hidden="true" />
-              <h3 className="text-base font-semibold text-ink mb-0">ELIGIBLE</h3>
-              <Badge variant="ok" className="ml-auto">Qualified</Badge>
+              <h3 className="text-base font-semibold text-ink mb-0">{t("results.eligible")}</h3>
+              <Badge variant="ok" className="ml-auto">{t("help.qualified_badge", "Qualified")}</Badge>
             </div>
             <p className="text-sm text-ink-soft mb-0 leading-relaxed">
-              All mandatory conditions and criteria defined in the active scheme rule version are satisfied by your
-              stored profile facts. You meet the official criteria to submit an application through the government portal.
+              {t("help.eligible_desc")}
             </p>
           </div>
 
@@ -89,18 +82,16 @@ export default function HelpPage() {
           <div className="p-4 bg-paper-raised rounded-lg border border-line border-l-4 border-l-amber-500">
             <div className="flex items-center gap-2 mb-2">
               <HelpCircle className="h-5 w-5 text-amber-500 shrink-0" aria-hidden="true" />
-              <h3 className="text-base font-semibold text-ink mb-0">INSUFFICIENT INFORMATION</h3>
+              <h3 className="text-base font-semibold text-ink mb-0">{t("help.insufficient_heading", "INSUFFICIENT INFORMATION")}</h3>
               <Badge variant="neutral" className="bg-amber-100 text-amber-800 border-amber-300 ml-auto font-medium">
-                Information Needed
+                {t("results.info_needed_heading")}
               </Badge>
             </div>
             <p className="text-sm text-ink-soft mb-2 leading-relaxed">
-              The scheme requires specific information that is currently missing from your profile (for example,
-              annual family income, land holding size, or caste category).
+              {t("help.insufficient_desc")}
             </p>
             <p className="text-xs text-amber-800 dark:text-amber-300 mb-0 font-medium">
-              Action to take: Look at the highlighted missing fields on the Results card and click &quot;Provide missing info&quot;
-              to update your profile questionnaire.
+              {t("help.insufficient_action")}
             </p>
           </div>
 
@@ -108,13 +99,11 @@ export default function HelpPage() {
           <div className="p-4 bg-paper-raised rounded-lg border border-line border-l-4 border-l-excl">
             <div className="flex items-center gap-2 mb-2">
               <XCircle className="h-5 w-5 text-excl shrink-0" aria-hidden="true" />
-              <h3 className="text-base font-semibold text-ink mb-0">NOT ELIGIBLE</h3>
-              <Badge variant="excl" className="ml-auto">Disqualified</Badge>
+              <h3 className="text-base font-semibold text-ink mb-0">{t("results.not_eligible")}</h3>
+              <Badge variant="excl" className="ml-auto">{t("help.disqualified_badge", "Disqualified")}</Badge>
             </div>
             <p className="text-sm text-ink-soft mb-0 leading-relaxed">
-              Based on your stored profile facts, one or more mandatory eligibility requirements were not met (such
-              as an income ceiling exceeded, age outside the eligible range, or state jurisdiction mismatch). The card
-              explains the exact criterion that was not satisfied.
+              {t("help.not_eligible_desc")}
             </p>
           </div>
         </div>
@@ -124,22 +113,19 @@ export default function HelpPage() {
       <section aria-labelledby="accounts-heading">
         <h2 id="accounts-heading" className="text-xl font-semibold text-ink mb-3 flex items-center gap-2">
           <UserCheck className="h-5 w-5 text-accent" aria-hidden="true" />
-          Accounts &amp; Dynamic Profile Questionnaires
+          {t("help.accounts_title")}
         </h2>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <Card>
-            <h3 className="text-base font-semibold text-ink mb-2">User Authentication &amp; Identity</h3>
+            <h3 className="text-base font-semibold text-ink mb-2">{t("help.auth_card_title")}</h3>
             <p className="text-sm text-ink-soft mb-0 leading-relaxed">
-              Citizens create private accounts using email and password. Each account is securely associated with
-              a unique Citizen Identity (citizen_id). Your evaluations and profile details are encrypted and
-              accessible only by you.
+              {t("help.auth_card_body")}
             </p>
           </Card>
           <Card>
-            <h3 className="text-base font-semibold text-ink mb-2">Dynamic Questionnaires</h3>
+            <h3 className="text-base font-semibold text-ink mb-2">{t("help.dynamic_forms_title")}</h3>
             <p className="text-sm text-ink-soft mb-0 leading-relaxed">
-              Questions are loaded dynamically from the platform database rather than hardcoded in the frontend.
-              Answers are normalized into structured profile facts with version-pinned history and audit provenance.
+              {t("help.dynamic_forms_body")}
             </p>
           </Card>
         </div>
@@ -149,41 +135,40 @@ export default function HelpPage() {
       <section aria-labelledby="explore-heading">
         <h2 id="explore-heading" className="text-xl font-semibold text-ink mb-3 flex items-center gap-2">
           <Search className="h-5 w-5 text-accent" aria-hidden="true" />
-          Explore Schemes &amp; Multi-Dimensional Filtering
+          {t("help.explore_title")}
         </h2>
         <Card>
           <p className="text-sm text-ink-soft mb-4 leading-relaxed">
-            Citizens can browse and discover government welfare schemes across India using our five-dimensional
-            filtering engine:
+            {t("help.explore_intro")}
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 text-xs mb-4">
             <div className="p-2.5 bg-surface-soft rounded border border-line">
-              <strong className="block text-ink mb-1">Keyword Search</strong>
-              <span className="text-ink-soft">Search scheme names, descriptions, and official program codes.</span>
+              <strong className="block text-ink mb-1">{t("explore.search_label")}</strong>
+              <span className="text-ink-soft">{t("help.explore_search_desc", "Search scheme names, descriptions, and official program codes.")}</span>
             </div>
             <div className="p-2.5 bg-surface-soft rounded border border-line">
-              <strong className="block text-ink mb-1">Target Persona</strong>
-              <span className="text-ink-soft">Filter schemes tailored for Farmers, Students, Women, Seniors, and more.</span>
+              <strong className="block text-ink mb-1">{t("explore.persona_label")}</strong>
+              <span className="text-ink-soft">{t("help.explore_persona_desc", "Filter schemes tailored for Farmers, Students, Women, Seniors, and more.")}</span>
             </div>
             <div className="p-2.5 bg-surface-soft rounded border border-line">
-              <strong className="block text-ink mb-1">Annual Income</strong>
-              <span className="text-ink-soft">Match schemes where your annual family income falls within the threshold.</span>
+              <strong className="block text-ink mb-1">{t("help.annual_income_title", "Annual Income")}</strong>
+              <span className="text-ink-soft">{t("help.explore_income_desc", "Match schemes where your annual family income falls within the threshold.")}</span>
             </div>
             <div className="p-2.5 bg-surface-soft rounded border border-line">
-              <strong className="block text-ink mb-1">State Jurisdiction</strong>
-              <span className="text-ink-soft">Find schemes specific to your state as well as nationwide Central schemes.</span>
+              <strong className="block text-ink mb-1">{t("explore.state_label")}</strong>
+              <span className="text-ink-soft">{t("help.explore_state_desc", "Find schemes specific to your state as well as nationwide Central schemes.")}</span>
             </div>
             <div className="p-2.5 bg-surface-soft rounded border border-line">
-              <strong className="block text-ink mb-1">Age Limits</strong>
-              <span className="text-ink-soft">Ensure your age satisfies the minimum and maximum eligibility limits.</span>
+              <strong className="block text-ink mb-1">{t("explore.age_label")}</strong>
+              <span className="text-ink-soft">{t("help.explore_age_desc", "Ensure your age satisfies the minimum and maximum eligibility limits.")}</span>
             </div>
             <div className="p-2.5 bg-surface-soft rounded border border-line">
-              <strong className="block text-ink mb-1">Scheme Category</strong>
-              <span className="text-ink-soft">Browse by sector: Agriculture, Education, Health, Social Welfare, and Housing.</span>
+              <strong className="block text-ink mb-1">{t("explore.category_label")}</strong>
+              <span className="text-ink-soft">{t("help.explore_cat_desc", "Browse by sector: Agriculture, Education, Health, Social Welfare, and Housing.")}</span>
             </div>
           </div>
           <Button to="/explore" variant="secondary" size="sm" className="gap-1.5">
-            Open Scheme Explorer <ArrowRight className="h-3.5 w-3.5" />
+            {t("home.cta_explore")} <ArrowRight className="h-3.5 w-3.5" />
           </Button>
         </Card>
       </section>
@@ -192,17 +177,14 @@ export default function HelpPage() {
       <section aria-labelledby="simulation-heading">
         <h2 id="simulation-heading" className="text-xl font-semibold text-ink mb-3 flex items-center gap-2">
           <HelpCircle className="h-5 w-5 text-accent" aria-hidden="true" />
-          What-If Eligibility Simulation
+          {t("help.sim_title")}
         </h2>
         <Card>
           <p className="text-sm text-ink-soft mb-3 leading-relaxed">
-            On your Results page, the <strong>What-If Eligibility Simulation</strong> tool allows you to test hypothetical
-            profile adjustments (such as simulated annual income, educational enrollment, or marital status) to explore
-            future eligibility opportunities without altering your verified citizen profile.
+            {t("help.sim_body1")}
           </p>
           <p className="text-xs text-ink-soft mb-0">
-            Simulations execute the deterministic evaluation engine against temporary in-memory overrides, displaying
-            comparative before-and-after results without modifying saved database records.
+            {t("help.sim_body2")}
           </p>
         </Card>
       </section>
@@ -211,32 +193,31 @@ export default function HelpPage() {
       <section aria-labelledby="docs-heading">
         <h2 id="docs-heading" className="text-xl font-semibold text-ink mb-3 flex items-center gap-2">
           <FileText className="h-5 w-5 text-accent" aria-hidden="true" />
-          Document Readiness vs. Eligibility Facts
+          {t("help.docs_title")}
         </h2>
         <Card>
           <p className="text-sm text-ink-soft mb-3 leading-relaxed">
-            In VidyaSetu, <strong>eligibility facts</strong> and <strong>document readiness</strong> are strictly separate:
+            {t("help.docs_intro", "In VidyaSetu, eligibility facts and document readiness are strictly separate:")}
           </p>
           <ul className="space-y-2 text-sm text-ink-soft mb-4">
             <li className="flex items-start gap-2">
               <span className="text-accent font-bold">•</span>
               <span>
-                <strong className="text-ink">Eligibility Facts:</strong> Criteria such as income, age, land ownership,
-                and state residence that determine whether you qualify under the published scheme rules.
+                <strong className="text-ink">{t("help.docs_facts_label", "Eligibility Facts:")}</strong>{" "}
+                {t("help.docs_facts_body", "Criteria such as income, age, land ownership, and state residence that determine whether you qualify under the published scheme rules.")}
               </span>
             </li>
             <li className="flex items-start gap-2">
               <span className="text-accent font-bold">•</span>
               <span>
-                <strong className="text-ink">Document Readiness:</strong> Uploading the required physical proofs (e.g.
-                Aadhaar card, 7/12 Land Record, Income Certificate) at the Document Center to ensure you are ready
-                when applying.
+                <strong className="text-ink">{t("help.docs_readiness_label", "Document Readiness:")}</strong>{" "}
+                {t("help.docs_readiness_body", "Uploading the required physical proofs (e.g. Aadhaar card, 7/12 Land Record, Income Certificate) at the Document Center to ensure you are ready when applying.")}
               </span>
             </li>
           </ul>
           <p className="text-xs text-ink-soft mb-0">
-            A scheme marked <Badge variant="ok" className="text-[11px] py-0 px-1.5">ELIGIBLE</Badge> indicates that your
-            profile qualifies. You may still need to gather or verify mandatory documents before final submission.
+            {t("help.docs_eligible_note_pre", "A scheme marked")} <Badge variant="ok" className="text-[11px] py-0 px-1.5">{t("results.eligible")}</Badge>{" "}
+            {t("help.docs_eligible_note_post", "indicates that your profile qualifies. You may still need to gather or verify mandatory documents before final submission.")}
           </p>
         </Card>
       </section>
@@ -247,13 +228,10 @@ export default function HelpPage() {
           <AlertTriangle className="h-5 w-5 text-accent-ink shrink-0 mt-0.5" aria-hidden="true" />
           <div className="space-y-1.5 text-xs text-ink-soft">
             <h3 id="disclaimer-heading" className="text-sm font-semibold text-ink mb-0">
-              Official Disclaimer &amp; Advisory Scope
+              {t("help.disclaimer_title")}
             </h3>
             <p className="leading-relaxed mb-0">
-              VidyaSetu is an independent pre-application advisory and intelligence platform. We do not process government
-              applications, disburse funds, or grant official statutory approvals. Eligibility assessments are based on published
-              rules and stored profile data. Final scheme benefits are determined exclusively by the respective government
-              departments and implementing agencies following official verification.
+              {t("help.disclaimer_body")}
             </p>
           </div>
         </div>
@@ -262,16 +240,16 @@ export default function HelpPage() {
       {/* Quick Navigation Footer */}
       <div className="pt-6 border-t border-line flex flex-wrap gap-3">
         <Button to="/explore" variant="primary">
-          Explore All Schemes
+          {t("help.explore_all_schemes", "Explore All Schemes")}
         </Button>
         <Button to="/check-eligibility" variant="secondary">
-          Check Eligibility
+          {t("nav.check_eligibility")}
         </Button>
         <Button to="/documents" variant="secondary">
-          Document Center
+          {t("nav.documents")}
         </Button>
         <Button to="/profile" variant="secondary">
-          My Profile
+          {t("nav.profile")}
         </Button>
       </div>
     </div>

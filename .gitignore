@@ -39,5 +39,9 @@ Thumbs.db
 # Logs
 *.log
 
+# Caches & local translation DB
+.cache/
+*.sqlite3
+
 # Agent tooling (local only)
 .freebuff/

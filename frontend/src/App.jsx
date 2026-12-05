@@ -1,5 +1,6 @@
 import { lazy, Suspense } from "react";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { LanguageProvider } from "./i18n/LanguageContext";
 import Layout from "./components/layout/Layout";
 import AuthLayout from "./components/auth/AuthLayout";
 import HomePage from "./pages/HomePage";
@@ -39,48 +40,50 @@ function RouteLoader() {
 
 function App() {
   return (
-    <BrowserRouter>
-      <Suspense fallback={<RouteLoader />}>
-        <Routes>
-          {/* Citizen area: shared Layout with the citizen Header/Footer. */}
-          <Route element={<Layout />}>
-            <Route path="/login" element={<LoginPage />} />
-            <Route path="/register" element={<RegisterPage />} />
-            <Route path="/auth/callback" element={<OAuthCallbackPage />} />
+    <LanguageProvider>
+      <BrowserRouter>
+        <Suspense fallback={<RouteLoader />}>
+          <Routes>
+            {/* Citizen area: shared Layout with the citizen Header/Footer. */}
+            <Route element={<Layout />}>
+              <Route path="/login" element={<LoginPage />} />
+              <Route path="/register" element={<RegisterPage />} />
+              <Route path="/auth/callback" element={<OAuthCallbackPage />} />
 
-            <Route path="/" element={<HomePage />} />
+              <Route path="/" element={<HomePage />} />
 
-            <Route element={<AuthLayout />}>
-              <Route path="/profile" element={<ProfilePage />} />
-              <Route path="/documents" element={<DocumentsPage />} />
-              <Route element={<ProfileCompletionGate />}>
-                <Route path="/dashboard" element={<DashboardPage />} />
-                <Route path="/schemes" element={<SchemesPage />} />
-                <Route path="/schemes/:id" element={<SchemeDetailPage />} />
-                <Route path="/explore" element={<ExplorePage />} />
-                <Route path="/help" element={<HelpPage />} />
-                <Route path="/results/:citizenId" element={<ResultsPage />} />
-                <Route path="/why-excluded/:citizenId/:schemeId" element={<WhyExcludedPage />} />
+              <Route element={<AuthLayout />}>
+                <Route path="/profile" element={<ProfilePage />} />
+                <Route path="/documents" element={<DocumentsPage />} />
+                <Route element={<ProfileCompletionGate />}>
+                  <Route path="/dashboard" element={<DashboardPage />} />
+                  <Route path="/schemes" element={<SchemesPage />} />
+                  <Route path="/schemes/:id" element={<SchemeDetailPage />} />
+                  <Route path="/explore" element={<ExplorePage />} />
+                  <Route path="/help" element={<HelpPage />} />
+                  <Route path="/results/:citizenId" element={<ResultsPage />} />
+                  <Route path="/why-excluded/:citizenId/:schemeId" element={<WhyExcludedPage />} />
+                </Route>
               </Route>
+
+              <Route path="/check-eligibility" element={<CheckEligibilityPage />} />
             </Route>
 
-            <Route path="/check-eligibility" element={<CheckEligibilityPage />} />
-          </Route>
+            {/* Admin area: completely separate shell */}
+            <Route path="/admin" element={<AdminLayout />}>
+              <Route index element={<AdminOverviewPage />} />
+              <Route path="users" element={<AdminUsersPage />} />
+              <Route path="schemes" element={<AdminSchemesPage />} />
+              <Route path="schemes/:id" element={<AdminSchemeDetailPage />} />
+              <Route path="submissions" element={<AdminSubmissionsPage />} />
+              <Route path="sources" element={<AdminSourcesPage />} />
+            </Route>
 
-          {/* Admin area: completely separate shell */}
-          <Route path="/admin" element={<AdminLayout />}>
-            <Route index element={<AdminOverviewPage />} />
-            <Route path="users" element={<AdminUsersPage />} />
-            <Route path="schemes" element={<AdminSchemesPage />} />
-            <Route path="schemes/:id" element={<AdminSchemeDetailPage />} />
-            <Route path="submissions" element={<AdminSubmissionsPage />} />
-            <Route path="sources" element={<AdminSourcesPage />} />
-          </Route>
-
-          <Route path="*" element={<NotFoundPage />} />
-        </Routes>
-      </Suspense>
-    </BrowserRouter>
+            <Route path="*" element={<NotFoundPage />} />
+          </Routes>
+        </Suspense>
+      </BrowserRouter>
+    </LanguageProvider>
   );
 }
 

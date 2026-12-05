@@ -3,15 +3,17 @@ import { useEffect, useRef, useState } from "react";
 import { User, LogOut, HelpCircle, ShieldCheck } from "lucide-react";
 import { getUser, clearAuth } from "../../services/auth";
 import { authService } from "../../services/api";
+import { useLanguage } from "../../i18n/LanguageContext";
+import LanguageSelector from "./LanguageSelector";
 
 const PRIMARY_LINKS = [
-  { to: "/", label: "Home", end: true },
-  { to: "/dashboard", label: "Dashboard" },
-  { to: "/schemes", label: "Schemes" },
-  { to: "/explore", label: "Explore" },
-  { to: "/check-eligibility", label: "Check Eligibility" },
-  { to: "/documents", label: "Documents" },
-  { to: "/profile", label: "My Profile" },
+  { to: "/", key: "nav.home", label: "Home", end: true },
+  { to: "/dashboard", key: "nav.dashboard", label: "Dashboard" },
+  { to: "/schemes", key: "nav.schemes", label: "Schemes" },
+  { to: "/explore", key: "nav.explore", label: "Explore" },
+  { to: "/check-eligibility", key: "nav.check_eligibility", label: "Check Eligibility" },
+  { to: "/documents", key: "nav.documents", label: "Documents" },
+  { to: "/profile", key: "nav.profile", label: "My Profile" },
 ];
 
 function navClasses({ isActive }) {
@@ -22,7 +24,7 @@ function navClasses({ isActive }) {
   }`;
 }
 
-function UserMenu({ user, onLogout }) {
+function UserMenu({ user, onLogout, t }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
@@ -57,7 +59,7 @@ function UserMenu({ user, onLogout }) {
       <button
         type="button"
         className="flex items-center justify-center h-9 w-9 rounded-full bg-accent-tint text-accent-ink hover:bg-accent hover:text-white transition-colors"
-        aria-label="Account menu"
+        aria-label={t("nav.account_menu")}
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
@@ -66,7 +68,7 @@ function UserMenu({ user, onLogout }) {
       {open && (
         <div className="absolute right-0 mt-2 w-52 bg-paper-raised border border-line rounded-sm shadow-md z-20">
           <div className="border-b border-line py-2 px-3">
-            <p className="text-xs text-ink-soft truncate" title={user?.email}>
+            <p className="text-xs text-ink-soft truncate notranslate" translate="no" title={user?.email}>
               {user?.email}
             </p>
           </div>
@@ -75,14 +77,14 @@ function UserMenu({ user, onLogout }) {
             className="block px-3 py-2 text-sm text-ink hover:bg-accent-tint"
             onClick={() => setOpen(false)}
           >
-            My profile
+            {t("nav.profile")}
           </NavLink>
           <button
             type="button"
             className="w-full text-left px-3 py-2 text-sm text-excl-ink hover:bg-excl-tint"
             onClick={handleLogout}
           >
-            <LogOut className="h-4 w-4 inline mr-2" /> Sign out
+            <LogOut className="h-4 w-4 inline mr-2" /> {t("nav.sign_out")}
           </button>
         </div>
       )}
@@ -91,6 +93,7 @@ function UserMenu({ user, onLogout }) {
 }
 
 export default function Header() {
+  const { t } = useLanguage();
   const [user, setUser] = useState(getUser);
   const [loggingOut, setLoggingOut] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
@@ -154,17 +157,17 @@ export default function Header() {
           <nav aria-label="Site pages" className="flex items-center gap-1 flex-wrap">
             {PRIMARY_LINKS.map((link) => (
               <NavLink key={link.to} to={link.to} end={link.end} className={navClasses}>
-                {link.label}
+                {t(link.key, link.label)}
               </NavLink>
             ))}
             {isAdmin && (
               <NavLink
                 to="/admin"
                 className={navClasses}
-                title="Administration"
+                title={t("nav.admin")}
               >
                 <ShieldCheck className="h-4 w-4 inline mr-1 -mt-0.5" />
-                Admin
+                {t("nav.admin")}
               </NavLink>
             )}
             <NavLink
@@ -172,11 +175,13 @@ export default function Header() {
               className="flex items-center gap-1 font-sans text-sm px-3 py-2 text-ink-soft hover:text-ink"
             >
               <HelpCircle className="h-4 w-4" />
-              Help
+              {t("nav.help")}
             </NavLink>
           </nav>
 
-          {user && <UserMenu user={user} onLogout={handleLogout} />}
+          <LanguageSelector variant="citizen" />
+
+          {user && <UserMenu user={user} onLogout={handleLogout} t={t} />}
 
           {!user && (
             <div className="flex items-center gap-2">
@@ -188,7 +193,7 @@ export default function Header() {
                   aria-haspopup="menu"
                   onClick={() => setLoginOpen((v) => !v)}
                 >
-                  Login ▾
+                  {t("nav.login")} ▾
                 </button>
                 {loginOpen && (
                   <div
@@ -201,9 +206,9 @@ export default function Header() {
                       className="block px-4 py-3 text-sm text-ink hover:bg-accent-tint"
                       onClick={() => setLoginOpen(false)}
                     >
-                      Citizen Login
+                      {t("nav.citizen_login")}
                       <span className="block text-xs text-ink-soft mt-0.5">
-                        Check schemes &amp; manage your profile
+                        {t("nav.citizen_login_desc")}
                       </span>
                     </NavLink>
                     <NavLink
@@ -213,9 +218,9 @@ export default function Header() {
                       onClick={() => setLoginOpen(false)}
                     >
                       <ShieldCheck className="h-4 w-4 inline mr-1.5 -mt-0.5" />
-                      Admin Login
+                      {t("nav.admin_login")}
                       <span className="block text-xs text-ink-soft mt-0.5">
-                        Platform administration dashboard
+                        {t("nav.admin_login_desc")}
                       </span>
                     </NavLink>
                   </div>
@@ -225,7 +230,7 @@ export default function Header() {
                 to="/register"
                 className="font-sans text-sm px-4 py-2 rounded-sm border border-accent text-accent-ink hover:bg-accent-tint transition-colors font-medium"
               >
-                Register
+                {t("nav.register")}
               </NavLink>
             </div>
           )}

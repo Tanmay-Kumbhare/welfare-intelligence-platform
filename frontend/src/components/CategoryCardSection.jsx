@@ -8,11 +8,14 @@ import {
   Layers,
   ArrowRight,
 } from "lucide-react";
+import { useLanguage } from "../i18n/LanguageContext";
 import { countSchemesByCitizenType, countSchemesByLens } from "../utils/schemeInsights";
 
 const CATEGORIES = [
   {
     id: "college-student",
+    titleKey: "home.cat.college_student",
+    descKey: "home.cat.college_student_desc",
     title: "College Student",
     description: "Higher education, scholarships & course assistance",
     image: "/College Students.webp",
@@ -23,6 +26,8 @@ const CATEGORIES = [
   },
   {
     id: "school-student",
+    titleKey: "home.cat.school_student",
+    descKey: "home.cat.school_student_desc",
     title: "School Student",
     description: "School education, stipends & student welfare",
     image: "/School Student Image_1.webp",
@@ -33,6 +38,8 @@ const CATEGORIES = [
   },
   {
     id: "farmer",
+    titleKey: "home.cat.farmer",
+    descKey: "home.cat.farmer_desc",
     title: "Farmer",
     description: "Agriculture, crop insurance & landholding support",
     image: "/Farmers.webp",
@@ -43,6 +50,8 @@ const CATEGORIES = [
   },
   {
     id: "pensioner",
+    titleKey: "home.cat.pensioner",
+    descKey: "home.cat.pensioner_desc",
     title: "Senior Citizen / Pensioner",
     description: "Old age pension, financial security & assistance",
     image: "/pensioners.webp",
@@ -53,6 +62,8 @@ const CATEGORIES = [
   },
   {
     id: "divyang",
+    titleKey: "home.cat.divyang",
+    descKey: "home.cat.divyang_desc",
     title: "Divyang / PwD",
     description: "Disability assistance, aid & inclusive welfare",
     image: "/Divyang_new.webp",
@@ -63,6 +74,8 @@ const CATEGORIES = [
   },
   {
     id: "other",
+    titleKey: "home.cat.other",
+    descKey: "home.cat.other_desc",
     title: "Other Citizen Schemes",
     description: "General welfare, employment, health & family support",
     image: "/others images.webp",
@@ -74,6 +87,7 @@ const CATEGORIES = [
 ];
 
 export default function CategoryCardSection({ schemes, schemesWithRules }) {
+  const { t } = useLanguage();
   const navigate = useNavigate();
 
   const getSchemeCount = (cat) => {
@@ -105,10 +119,10 @@ export default function CategoryCardSection({ schemes, schemesWithRules }) {
       <div className="flex items-baseline justify-between gap-4 mb-4 flex-wrap">
         <div>
           <h2 className="text-2xl font-semibold text-ink tracking-tight mb-1">
-            Explore schemes by category
+            {t("home.cat_title")}
           </h2>
           <p className="text-sm text-ink-soft max-w-[65ch]">
-            Browse welfare schemes tailored to your profile, occupation, or specific eligibility requirements.
+            {t("home.cat_subtitle")}
           </p>
         </div>
       </div>
@@ -117,6 +131,8 @@ export default function CategoryCardSection({ schemes, schemesWithRules }) {
         {CATEGORIES.map((cat) => {
           const Icon = cat.icon;
           const count = getSchemeCount(cat);
+          const catTitle = t(cat.titleKey, cat.title);
+          const catDesc = t(cat.descKey, cat.description);
 
           return (
             <div
@@ -135,7 +151,7 @@ export default function CategoryCardSection({ schemes, schemesWithRules }) {
               {/* Background Image with lazy loading */}
               <img
                 src={cat.image}
-                alt={cat.title}
+                alt={catTitle}
                 loading="lazy"
                 className="absolute inset-0 h-full w-full object-cover object-center group-hover:scale-105 transition-transform duration-300 ease-out brightness-[0.85]"
               />
@@ -154,18 +170,18 @@ export default function CategoryCardSection({ schemes, schemesWithRules }) {
                   </div>
                   {count !== null && (
                     <span className="text-xs font-mono font-medium px-2 py-0.5 rounded bg-black/50 text-amber-200 border border-amber-400/30 backdrop-blur-sm">
-                      {String(count).padStart(2, "0")} Schemes
+                      {t("home.cat_schemes_count", { count: String(count).padStart(2, "0") })}
                     </span>
                   )}
                 </div>
 
                 <h3 className="text-lg font-semibold text-white mb-1 group-hover:text-amber-200 transition-colors flex items-center justify-between">
-                  <span>{cat.title}</span>
+                  <span>{catTitle}</span>
                   <ArrowRight className="h-4 w-4 opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all text-amber-300" />
                 </h3>
 
                 <p className="text-xs text-slate-200 line-clamp-2 leading-relaxed opacity-90 mb-0">
-                  {cat.description}
+                  {catDesc}
                 </p>
               </div>
             </div>

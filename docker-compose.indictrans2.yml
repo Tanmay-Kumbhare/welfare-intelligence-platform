@@ -1,0 +1,35 @@
+# Optional Linux backend container profile with CPU IndicTrans2 support.
+# Connects to isolated local Postgres (5435) and Redis (6379) on the host.
+services:
+  backend-indictrans2:
+    image: welfare-backend-indictrans2:latest
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.indictrans2
+    container_name: welfare-backend-indictrans2
+    ports:
+      - "127.0.0.1:8000:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      APP_ENV: development
+      DATABASE_URL: ${WELFARE_TEST_DATABASE_URL:?Set WELFARE_TEST_DATABASE_URL to an isolated local PostgreSQL database}
+      REDIS_URL: redis://host.docker.internal:6379/0
+      TRANSLATION_ENABLED: "true"
+      TRANSLATION_PROVIDER: indictrans2
+      INDICTRANS2_MODEL_ID: ai4bharat/indictrans2-en-indic-dist-200M
+      INDICTRANS2_MODEL_DIR: /app/.cache/models/indictrans2-en-indic-dist-200M
+      INDICTRANS2_DEVICE: cpu
+      INDICTRANS2_QUANTIZE_INT8: "true"
+      INDICTRANS2_CPU_THREADS: "4"
+      INDICTRANS2_NUM_BEAMS: "1"
+      INDICTRANS2_MAX_BATCH_SIZE: "16"
+      INDICTRANS2_MAX_LENGTH: "256"
+      INDICTRANS2_MIN_FREE_RAM_MB: "1000"
+      TRANSLATION_DAILY_CHAR_LIMIT: "2000000"
+      TRANSLATION_MONTHLY_CHAR_LIMIT: "10000000"
+      TRANSLATION_SQLITE_CACHE_PATH: /app/.cache/indictrans2_cache.sqlite3
+      HF_HOME: /app/.cache/hf_home
+      GOOGLE_TRANSLATE_API_KEY: ""
+    volumes:
+      - ./backend:/app

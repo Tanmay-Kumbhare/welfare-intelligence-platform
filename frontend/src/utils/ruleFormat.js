@@ -144,18 +144,39 @@ export function describeRequiredValue(rule) {
   return suffix ? `${valueLabel} ${suffix}` : valueLabel;
 }
 
-export function parameterLabel(paramName) {
+export function parameterLabel(paramName, t) {
+  if (typeof t === "function" && PARAMETER_LABELS[paramName]) {
+    return t(`param.${paramName}`, PARAMETER_LABELS[paramName]);
+  }
   return PARAMETER_LABELS[paramName] || paramName.replace(/_/g, " ");
 }
 
-export function documentLabel(documentType) {
-  return documentType
+export function valueLabel(raw, t) {
+  const key = String(raw);
+  if (typeof t === "function" && VALUE_LABELS[key]) {
+    if (key === "true") return t("common.yes", "Yes");
+    if (key === "false") return t("common.no", "No");
+    return t(`val_label.${key}`, VALUE_LABELS[key]);
+  }
+  return VALUE_LABELS[key] || key.replace(/_/g, " ");
+}
+
+export function documentLabel(documentType, t) {
+  const fallback = documentType
     .split("_")
     .map((w) => w.charAt(0) + w.slice(1).toLowerCase())
     .join(" ");
+  if (typeof t === "function") {
+    return t(`doc_type.${documentType}`, fallback);
+  }
+  return fallback;
 }
 
-export function categoryLabel(category) {
-  if (!category) return "Other";
-  return category.charAt(0) + category.slice(1).toLowerCase();
+export function categoryLabel(category, t) {
+  if (!category) return typeof t === "function" ? t("cat.OTHER", "Other") : "Other";
+  const fallback = category.charAt(0) + category.slice(1).toLowerCase();
+  if (typeof t === "function") {
+    return t(`cat.${String(category).toUpperCase()}`, fallback);
+  }
+  return fallback;
 }

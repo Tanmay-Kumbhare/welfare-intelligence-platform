@@ -7,6 +7,8 @@ import SectionHeader from "../components/ui/SectionHeader";
 import { LoadingState, ErrorState, EmptyState } from "../components/ui/StatusStates";
 import CitizenTypeSelector from "../components/CitizenTypeSelector";
 import CategoryCardSection from "../components/CategoryCardSection";
+import { useLanguage } from "../i18n/LanguageContext";
+import { useTranslatedSchemes } from "../i18n/useTranslatedData";
 import { schemeService } from "../services/api";
 import { deriveCategoryCounts } from "../utils/schemeInsights";
 import { categoryLabel } from "../utils/ruleFormat";
@@ -16,30 +18,40 @@ const FEATURED_LIMIT = 3;
 const HOW_IT_WORKS = [
   {
     icon: ClipboardList,
+    titleKey: "home.step1_title",
+    bodyKey: "home.step1_body",
     title: "Tell us about yourself",
     body: "Answer a short structured profile -- the same fields the eligibility engine actually checks.",
   },
   {
     icon: Scale,
+    titleKey: "home.step2_title",
+    bodyKey: "home.step2_body",
     title: "Match against scheme rules",
     body: "Your profile is evaluated against every active scheme's stored rules, deterministically.",
   },
   {
     icon: Lightbulb,
+    titleKey: "home.step3_title",
+    bodyKey: "home.step3_body",
     title: "Understand why you qualify (or don't)",
     body: "See the exact rule, your value, and the required value -- for every eligible and excluded scheme.",
   },
   {
     icon: ArrowUpRight,
+    titleKey: "home.step4_title",
+    bodyKey: "home.step4_body",
     title: "Continue to official application",
     body: "Apply directly through the scheme's real government portal, with the required documents in hand.",
   },
 ];
 
 export default function HomePage() {
+  const { t } = useLanguage();
   const [schemes, setSchemes] = useState(null);
   const [schemeDetails, setSchemeDetails] = useState(null);
   const [status, setStatus] = useState("loading"); // loading | ready | error
+  const translatedSchemes = useTranslatedSchemes(schemes);
 
   const loadSchemes = () => {
     schemeService
@@ -65,8 +77,9 @@ export default function HomePage() {
     loadSchemes();
   }, []);
 
+  const displaySchemes = translatedSchemes || schemes;
   const categoryCounts = schemes ? deriveCategoryCounts(schemes) : [];
-  const featured = schemes ? schemes.slice(0, FEATURED_LIMIT) : [];
+  const featured = displaySchemes ? displaySchemes.slice(0, FEATURED_LIMIT) : [];
   const officialSources = schemes
     ? [...new Set(schemes.map((s) => s.official_source_url).filter(Boolean))].slice(0, 4)
     : [];
@@ -76,67 +89,59 @@ export default function HomePage() {
       {/* HERO */}
       <div className="pb-9 border-b border-line mb-9">
         <h1 className="text-[38px] leading-tight max-w-[16ch] mb-4.5">
-          Know exactly why, not just whether.
+          {t("home.hero_title")}
         </h1>
         <p className="max-w-[62ch] text-[15px]">
-          VidyaSetu helps citizens discover government welfare schemes and
-          checks which ones you qualify for using structured, deterministic
-          scheme rules -- stored in a real database, not estimated. If you
-          don't qualify for a scheme, you can see the specific rule behind
-          that result.
+          {t("home.hero_body")}
         </p>
         <div className="flex gap-3 flex-wrap mt-2">
           <Button to="/check-eligibility" variant="primary" size="lg">
-            Check My Eligibility
+            {t("home.cta_check")}
           </Button>
           <Button to="/schemes" variant="secondary" size="lg">
-            Explore Schemes
+            {t("home.cta_explore")}
           </Button>
         </div>
       </div>
 
       {/* VISUAL CATEGORY SECTION */}
-      <CategoryCardSection schemes={schemes} schemesWithRules={schemeDetails} />
+      <CategoryCardSection schemes={displaySchemes} schemesWithRules={schemeDetails} />
 
       {/* CITIZEN TYPE DISCOVERY */}
       <div className="mb-11">
-        <SectionHeader title="What best describes you?" />
+        <SectionHeader title={t("home.citizen_type_title")} />
         <CitizenTypeSelector schemesWithRules={schemeDetails} />
         <p className="text-xs text-ink-soft mt-3 mb-0">
-          Student, Farmer, Senior Citizen and General Citizen start a profile
-          matched to your actual citizen record. The other categories filter
-          schemes by real eligibility factors already in the database (like
-          gender, area type, or employment status) rather than a guaranteed
-          eligibility outcome.
+          {t("home.citizen_type_note")}
         </p>
       </div>
 
       {/* FEATURED SCHEMES */}
       <div className="mb-11">
         <SectionHeader
-          title="Available schemes"
+          title={t("home.available_schemes")}
           count={schemes ? schemes.length : undefined}
           action={
             <Button to="/schemes" variant="ghost" size="sm">
-              View all schemes →
+              {t("home.view_all_schemes")}
             </Button>
           }
         />
 
-        {status === "loading" && <LoadingState label="Loading schemes from the database..." />}
+        {status === "loading" && <LoadingState label={t("home.loading_schemes")} />}
 
         {status === "error" && (
           <ErrorState
-            title="Couldn't load schemes"
-            message="The scheme catalogue couldn't be reached right now."
+            title={t("home.load_error_title")}
+            message={t("home.load_error_msg")}
             onRetry={loadSchemes}
           />
         )}
 
         {status === "ready" && featured.length === 0 && (
           <EmptyState
-            title="No active schemes yet"
-            message="Once schemes are added to the database, they'll appear here automatically."
+            title={t("home.no_active_title")}
+            message={t("home.no_active_msg")}
           />
         )}
 
@@ -145,7 +150,7 @@ export default function HomePage() {
             {featured.map((s) => (
               <Card key={s.scheme_id} className="flex flex-col">
                 <Badge variant="neutral" className="mb-3 self-start">
-                  {categoryLabel(s.scheme_category)}
+                  {categoryLabel(s.scheme_category, t)}
                 </Badge>
                 <h3 className="mb-1 text-base">{s.scheme_name}</h3>
                 {s.department_name && (
@@ -153,7 +158,7 @@ export default function HomePage() {
                 )}
                 <p className="text-sm mb-4 flex-1">{s.benefit_description || s.description}</p>
                 <Button to={`/schemes/${s.scheme_id}`} variant="secondary" size="sm">
-                  View details
+                  {t("home.view_details")}
                 </Button>
               </Card>
             ))}
@@ -163,21 +168,21 @@ export default function HomePage() {
 
       {/* HOW IT WORKS */}
       <div className="mb-11">
-        <SectionHeader title="How it works" />
+        <SectionHeader title={t("home.how_it_works")} />
         <div className="grid sm:grid-cols-2 gap-4">
           {HOW_IT_WORKS.map((step, i) => {
             const Icon = step.icon;
             return (
-              <Card key={step.title} className="flex gap-4">
+              <Card key={step.titleKey} className="flex gap-4">
                 <div className="shrink-0 h-9 w-9 rounded-full bg-accent-tint flex items-center justify-center font-mono text-sm text-accent-ink">
                   {i + 1}
                 </div>
                 <div>
                   <h3 className="text-sm mb-1 flex items-center gap-2">
                     <Icon className="h-4 w-4 text-accent-ink" />
-                    {step.title}
+                    {t(step.titleKey, step.title)}
                   </h3>
-                  <p className="text-sm mb-0">{step.body}</p>
+                  <p className="text-sm mb-0">{t(step.bodyKey, step.body)}</p>
                 </div>
               </Card>
             );
@@ -187,25 +192,21 @@ export default function HomePage() {
 
       {/* TRUST / SOURCE */}
       <div>
-        <SectionHeader title="Where this data comes from" />
+        <SectionHeader title={t("home.trust_title")} />
         <Card>
           <div className="flex gap-4">
             <ShieldCheck className="h-6 w-6 text-ok shrink-0" />
             <div>
               <p className="mb-3">
-                Every scheme's eligibility rules, benefit description, and
-                required documents are stored ahead of time from official
-                government sources -- the same rules are applied to every
-                citizen who checks eligibility, so results are consistent
-                and repeatable.
+                {t("home.trust_body")}
               </p>
               {categoryCounts.length > 0 && (
                 <p className="text-sm mb-3">
-                  Schemes currently span{" "}
-                  {categoryCounts
-                    .map((c) => categoryLabel(c.category).toLowerCase())
-                    .join(", ")}
-                  .
+                  {t("home.trust_span", {
+                    categories: categoryCounts
+                      .map((c) => categoryLabel(c.category, t).toLowerCase())
+                      .join(", "),
+                  })}
                 </p>
               )}
               {officialSources.length > 0 && (

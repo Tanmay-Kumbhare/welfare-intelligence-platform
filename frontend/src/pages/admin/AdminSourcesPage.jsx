@@ -5,6 +5,7 @@ import Input from "../../components/ui/Input";
 import { ErrorState, LoadingState } from "../../components/ui/StatusStates";
 import { extractApiErrorMessage } from "../../utils/apiError";
 import { api } from "../../services/api";
+import { useLanguage } from "../../i18n/LanguageContext";
 
 const SOURCE_TYPES = [
   "GOVERNMENT_WEBSITE",
@@ -22,6 +23,7 @@ const RUN_STATUS_STYLES = {
 };
 
 function RunDetail({ runId }) {
+  const { t } = useLanguage();
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState("");
 
@@ -35,7 +37,7 @@ function RunDetail({ runId }) {
   }, [runId]);
 
   if (error) return <p className="text-sm text-excl-ink mt-2">{error}</p>;
-  if (!detail) return <p className="text-sm text-ink-soft mt-2">Loading snapshot…</p>;
+  if (!detail) return <p className="text-sm text-ink-soft mt-2">{t("admin.loading_snapshot", "Loading snapshot…")}</p>;
 
   const latestContent = detail.contents?.[0];
 
@@ -43,27 +45,27 @@ function RunDetail({ runId }) {
     <div className="mt-3 border border-line rounded-sm p-4 bg-paper space-y-3">
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
         <div>
-          <p className="text-ink-soft">Started</p>
-          <p className="text-ink">{new Date(detail.started_at).toLocaleString()}</p>
+          <p className="text-ink-soft">{t("admin.started", "Started")}</p>
+          <p className="text-ink notranslate" translate="no">{new Date(detail.started_at).toLocaleString()}</p>
         </div>
         <div>
-          <p className="text-ink-soft">Finished</p>
-          <p className="text-ink">
+          <p className="text-ink-soft">{t("admin.finished", "Finished")}</p>
+          <p className="text-ink notranslate" translate="no">
             {detail.completed_at ? new Date(detail.completed_at).toLocaleString() : "—"}
           </p>
         </div>
         <div>
-          <p className="text-ink-soft">Documents</p>
+          <p className="text-ink-soft">{t("nav.documents", "Documents")}</p>
           <p className="text-ink">{detail.documents?.length ?? 0}</p>
         </div>
         <div>
-          <p className="text-ink-soft">Records created</p>
+          <p className="text-ink-soft">{t("admin.records_created", "Records created")}</p>
           <p className="text-ink">{detail.records_created}</p>
         </div>
       </div>
 
       {(detail.documents || []).map((doc) => (
-        <div key={doc.source_document_id} className="text-xs border-t border-line pt-2">
+        <div key={doc.source_document_id} className="text-xs border-t border-line pt-2 notranslate" translate="no">
           <p className="text-ink">
             {doc.document_name} <span className="text-ink-soft">v{doc.version}</span>
           </p>
@@ -83,20 +85,21 @@ function RunDetail({ runId }) {
       {latestContent?.raw_content ? (
         <details>
           <summary className="text-xs text-accent-ink cursor-pointer">
-            View raw snapshot ({latestContent.raw_content.length.toLocaleString()} chars)
+            {t("admin.view_raw_snapshot", "View raw snapshot")} ({latestContent.raw_content.length.toLocaleString()} chars)
           </summary>
-          <pre className="mt-2 max-h-72 overflow-auto text-[11px] leading-relaxed bg-white border border-line rounded-sm p-3 whitespace-pre-wrap break-all">
+          <pre className="mt-2 max-h-72 overflow-auto text-[11px] leading-relaxed bg-white border border-line rounded-sm p-3 whitespace-pre-wrap break-all notranslate" translate="no">
             {latestContent.raw_content}
           </pre>
         </details>
       ) : (
-        <p className="text-xs text-ink-soft">No raw snapshot stored for this run.</p>
+        <p className="text-xs text-ink-soft">{t("admin.no_raw_snapshot", "No raw snapshot stored for this run.")}</p>
       )}
     </div>
   );
 }
 
 function SourceRow({ source, onChanged }) {
+  const { t } = useLanguage();
   const [editing, setEditing] = useState(false);
   const [fetching, setFetching] = useState(false);
   const [lastRun, setLastRun] = useState(null);
@@ -207,17 +210,17 @@ function SourceRow({ source, onChanged }) {
             onClick={triggerFetch}
             disabled={fetching || source.status !== "ACTIVE"}
           >
-            {fetching ? "Fetching…" : "Fetch now"}
+            {fetching ? t("admin.fetching", "Fetching…") : t("admin.fetch_now", "Fetch now")}
           </Button>
           <Button size="sm" variant="ghost" onClick={toggleRuns}>
-            {showRuns ? "Hide runs" : "Runs"}
+            {showRuns ? t("admin.hide_runs", "Hide runs") : t("admin.runs", "Runs")}
           </Button>
           <Button
             size="sm"
             variant={editing ? "secondary" : "ghost"}
             onClick={() => (editing ? save() : setEditing(true))}
           >
-            {editing ? "Save" : "Edit"}
+            {editing ? t("common.save", "Save") : t("common.edit", "Edit")}
           </Button>
         </div>
       </div>
@@ -329,6 +332,7 @@ function RunRow({ run }) {
 }
 
 function AddSourceForm({ onCreated }) {
+  const { t } = useLanguage();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState({
     source_name: "",
@@ -342,7 +346,7 @@ function AddSourceForm({ onCreated }) {
   if (!open) {
     return (
       <Button variant="secondary" onClick={() => setOpen(true)}>
-        + Register source
+        {t("admin.register_source", "+ Register source")}
       </Button>
     );
   }
@@ -355,7 +359,7 @@ function AddSourceForm({ onCreated }) {
       setOpen(false);
       onCreated();
     } catch (requestError) {
-      setError(extractApiErrorMessage(requestError, "Could not create source."));
+      setError(extractApiErrorMessage(requestError, t("admin.err_create_source", "Could not create source.")));
     } finally {
       setSaving(false);
     }
@@ -363,17 +367,18 @@ function AddSourceForm({ onCreated }) {
 
   return (
     <Card>
-      <h3 className="text-lg text-ink mb-3">Register a scheme source</h3>
+      <h3 className="text-lg text-ink mb-3">{t("admin.register_source_heading", "Register a scheme source")}</h3>
       {error && <p className="text-sm text-excl-ink mb-3">{error}</p>}
       <div className="grid md:grid-cols-2 gap-x-5">
         <Input
           id="new-source-name"
-          label="Source name"
+          label={t("admin.source_name", "Source name")}
+          translate="no"
           value={draft.source_name}
           onChange={(e) => setDraft({ ...draft, source_name: e.target.value })}
         />
         <label className="block text-[13px] font-medium text-ink mb-1.5">
-          Source type
+          {t("admin.source_type", "Source type")}
           <select
             value={draft.source_type}
             onChange={(e) => setDraft({ ...draft, source_type: e.target.value })}
@@ -386,28 +391,31 @@ function AddSourceForm({ onCreated }) {
         </label>
         <Input
           id="new-source-url"
-          label="Base URL (https://…)"
+          label={t("admin.base_url_hint", "Base URL (https://…)")}
+          translate="no"
           value={draft.base_url}
           onChange={(e) => setDraft({ ...draft, base_url: e.target.value })}
         />
         <Input
           id="new-source-authority"
-          label="Authority name"
+          label={t("admin.authority_name", "Authority name")}
+          translate="no"
           value={draft.authority_name}
           onChange={(e) => setDraft({ ...draft, authority_name: e.target.value })}
         />
       </div>
       <div className="flex gap-2 mt-4">
         <Button onClick={create} disabled={saving || !draft.source_name || !draft.base_url}>
-          {saving ? "Creating…" : "Create source"}
+          {saving ? t("admin.creating", "Creating…") : t("admin.create_source_btn", "Create source")}
         </Button>
-        <Button variant="secondary" onClick={() => setOpen(false)}>Cancel</Button>
+        <Button variant="secondary" onClick={() => setOpen(false)}>{t("common.cancel", "Cancel")}</Button>
       </div>
     </Card>
   );
 }
 
 export default function AdminSourcesPage() {
+  const { t } = useLanguage();
   const [sources, setSources] = useState(null);
   const [error, setError] = useState("");
 
@@ -416,30 +424,28 @@ export default function AdminSourcesPage() {
       .get("/admin/sources")
       .then((response) => setSources(response.data))
       .catch((requestError) =>
-        setError(extractApiErrorMessage(requestError, "Could not load sources."))
+        setError(extractApiErrorMessage(requestError, t("admin.err_load_sources", "Could not load sources.")))
       );
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     load();
   }, [load]);
 
   if (error && !sources) {
-    return <ErrorState title="Unable to load sources" message={error} />;
+    return <ErrorState title={t("admin.err_sources_title", "Unable to load sources")} message={error} />;
   }
   if (!sources) {
-    return <LoadingState label="Loading sources..." />;
+    return <LoadingState label={t("admin.loading_sources", "Loading sources...")} />;
   }
 
   return (
     <div>
       <div className="mb-6 flex items-start justify-between gap-4 flex-wrap">
         <div>
-          <h1 className="text-[30px] mb-2">Sources</h1>
+          <h1 className="text-[30px] mb-2">{t("admin.sources", "Sources")}</h1>
           <p className="max-w-[60ch]">
-            Authoritative government sources for scheme information. Fetching
-            stores a verbatim raw snapshot with a SHA-256 hash for provenance —
-            it never modifies published scheme rules.
+            {t("admin.sources_desc", "Authoritative government sources for scheme information. Fetching stores a verbatim raw snapshot with a SHA-256 hash for provenance — it never modifies published scheme rules.")}
           </p>
         </div>
         <AddSourceForm onCreated={load} />
@@ -449,7 +455,7 @@ export default function AdminSourcesPage() {
         {sources.length === 0 ? (
           <Card>
             <p className="text-sm text-ink-soft py-2">
-              No sources registered yet. Register one to start ingesting.
+              {t("admin.no_sources_yet", "No sources registered yet. Register one to start ingesting.")}
             </p>
           </Card>
         ) : (

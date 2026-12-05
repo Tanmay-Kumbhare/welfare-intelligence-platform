@@ -21,13 +21,14 @@ import RuleManager from "../../components/admin/RuleManager";
 import DocumentManager from "../../components/admin/DocumentManager";
 import SourceLinkPanel from "../../components/admin/SourceLinkPanel";
 import VerificationPanel from "../../components/admin/VerificationPanel";
+import { useLanguage } from "../../i18n/LanguageContext";
 
 const TABS = [
-  { key: "overview", label: "Overview" },
-  { key: "rules", label: "Eligibility rules" },
-  { key: "documents", label: "Required documents" },
-  { key: "sources", label: "Sources / provenance" },
-  { key: "verification", label: "Verification" },
+  { key: "overview", i18nKey: "admin.overview", label: "Overview" },
+  { key: "rules", i18nKey: "admin.tab_rules", label: "Eligibility rules" },
+  { key: "documents", i18nKey: "admin.tab_documents", label: "Required documents" },
+  { key: "sources", i18nKey: "admin.tab_sources", label: "Sources / provenance" },
+  { key: "verification", i18nKey: "admin.tab_verification", label: "Verification" },
 ];
 
 function isoOrNull(value) {
@@ -35,6 +36,7 @@ function isoOrNull(value) {
 }
 
 function MetaEditForm({ scheme, onSaved, onCancel }) {
+  const { t } = useLanguage();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [savedNotice, setSavedNotice] = useState("");
@@ -76,10 +78,10 @@ function MetaEditForm({ scheme, onSaved, onCancel }) {
     }
     try {
       await adminService.updateScheme(scheme.scheme_id, payload);
-      setSavedNotice("Saved. This was metadata only — the scheme was NOT verified.");
+      setSavedNotice(t("admin.saved_meta_notice", "Saved. This was metadata only — the scheme was NOT verified."));
       onSaved();
     } catch (requestError) {
-      setError(extractApiErrorMessage(requestError, "Save failed."));
+      setError(extractApiErrorMessage(requestError, t("admin.err_save_failed", "Save failed.")));
     } finally {
       setSaving(false);
     }
@@ -87,14 +89,15 @@ function MetaEditForm({ scheme, onSaved, onCancel }) {
 
   return (
     <form onSubmit={save} className="mt-4 border border-line rounded-sm p-4 bg-paper-raised">
-      <h3 className="text-lg text-ink mb-3">Edit metadata</h3>
+      <h3 className="text-lg text-ink mb-3">{t("admin.edit_metadata", "Edit metadata")}</h3>
       {savedNotice && <p className="text-sm text-ok-ink mb-3">{savedNotice}</p>}
       {error && <p className="text-sm text-excl-ink mb-3">{error}</p>}
       <div className="grid md:grid-cols-2 gap-x-5">
         <Input
           id="edit-scheme-name"
-          label="Scheme name"
+          label={t("admin.scheme_name", "Scheme name")}
           required
+          translate="no"
           value={fields.scheme_name}
           onChange={(e) => setField("scheme_name", e.target.value)}
         />
@@ -225,7 +228,7 @@ function MetaEditForm({ scheme, onSaved, onCancel }) {
       </div>
       <div className="flex gap-2 mt-4">
         <Button type="submit" disabled={saving}>
-          {saving ? "Saving…" : "Save metadata"}
+          {saving ? t("common.saving", "Saving…") : t("admin.save_metadata", "Save metadata")}
         </Button>
         <Button
           type="button"
@@ -235,11 +238,11 @@ function MetaEditForm({ scheme, onSaved, onCancel }) {
             onCancel();
           }}
         >
-          Cancel
+          {t("common.cancel", "Cancel")}
         </Button>
         {!saving && (
           <span className="self-center text-xs text-ink-soft">
-            {dirty ? "Unsaved changes" : "All fields optional except the name"}
+            {dirty ? t("admin.unsaved_changes", "Unsaved changes") : t("admin.all_optional_except_name", "All fields optional except the name")}
           </span>
         )}
       </div>
@@ -267,6 +270,7 @@ const OVERVIEW_FIELD_LABELS = [
 ];
 
 export default function AdminSchemeDetailPage() {
+  const { t } = useLanguage();
   const { id } = useParams();
   const [scheme, setScheme] = useState(null);
   const [error, setError] = useState("");
@@ -313,14 +317,14 @@ export default function AdminSchemeDetailPage() {
     return (
       <div>
         <Link to="/admin/schemes" className="text-sm text-accent-ink underline">
-          ← All schemes
+          {t("admin.all_schemes_back", "← All schemes")}
         </Link>
-        <ErrorState title="Unable to load scheme" message={error} onRetry={load} />
+        <ErrorState title={t("schemes.error_title", "Unable to load scheme")} message={error} onRetry={load} />
       </div>
     );
   }
   if (!scheme) {
-    return <LoadingState label="Loading scheme..." />;
+    return <LoadingState label={t("scheme_detail.loading", "Loading scheme...")} />;
   }
 
   const active = scheme.status === "ACTIVE";
@@ -332,7 +336,7 @@ export default function AdminSchemeDetailPage() {
     <div>
       <div className="mb-4">
         <Link to="/admin/schemes" className="text-sm text-accent-ink underline">
-          ← All schemes
+          {t("admin.all_schemes_back", "← All schemes")}
         </Link>
       </div>
 
@@ -341,31 +345,31 @@ export default function AdminSchemeDetailPage() {
           <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-[26px]">{scheme.scheme_name}</h1>
             <Badge variant={active ? "ok" : "excl"}>{scheme.status}</Badge>
-            {verifying && <Badge variant="neutral">Verified {verifying}</Badge>}
+            {verifying && <Badge variant="neutral">{t("admin.verified_prefix", "Verified")} {verifying}</Badge>}
           </div>
           <p className="text-xs text-ink-soft mt-1">
-            {scheme.department_name || "No department"} ·{" "}
+            {scheme.department_name || t("admin.no_department", "No department")} ·{" "}
             {scheme.rule_count ?? 0} rule(s) · {scheme.document_count ?? 0}{" "}
             required document(s) · scheme_version {scheme.scheme_version}
           </p>
         </div>
         <div className="flex gap-2 flex-wrap">
           <Button size="sm" variant="ghost" onClick={() => setEditing((v) => !v)}>
-            {editing ? "Close editor" : "Edit metadata"}
+            {editing ? t("admin.close_editor", "Close editor") : t("admin.edit_metadata", "Edit metadata")}
           </Button>
           <Button
             size="sm"
             variant={active ? "secondary" : "primary"}
             onClick={() => setConfirming(active ? "archive" : "restore")}
           >
-            {active ? "Archive" : "Restore"}
+            {active ? t("admin.archive", "Archive") : t("admin.restore", "Restore")}
           </Button>
           <Button
             size="sm"
             variant="danger"
             onClick={() => setConfirming("delete")}
           >
-            Delete
+            {t("common.delete", "Delete")}
           </Button>
         </div>
       </div>
@@ -379,10 +383,10 @@ export default function AdminSchemeDetailPage() {
           danger={confirming === "delete" || confirming === "archive"}
           title={
             confirming === "delete"
-              ? "Delete this scheme?"
+              ? t("admin.delete_confirm_title", "Delete this scheme?")
               : confirming === "archive"
-                ? "Archive this scheme?"
-                : "Restore this scheme?"
+                ? t("admin.archive_confirm_title", "Archive this scheme?")
+                : t("admin.restore_confirm_title", "Restore this scheme?")
           }
           busy={busy}
           onConfirm={runLifecycle}
@@ -429,7 +433,7 @@ export default function AdminSchemeDetailPage() {
       )}
 
       <nav aria-label="Scheme sections" className="flex gap-1 flex-wrap border-b border-line mb-5">
-        {TABS.map(({ key, label }) => (
+        {TABS.map(({ key, i18nKey, label }) => (
           <button
             key={key}
             type="button"
@@ -441,7 +445,7 @@ export default function AdminSchemeDetailPage() {
             }`}
             onClick={() => setTab(key)}
           >
-            {label}
+            {t(i18nKey, label)}
           </button>
         ))}
       </nav>
@@ -451,7 +455,7 @@ export default function AdminSchemeDetailPage() {
           {scheme.description && (
             <Card className="mb-4">
               <h3 className="text-sm font-semibold text-ink mb-1.5">
-                Description
+                {t("admin.description", "Description")}
               </h3>
               <p className="text-sm text-ink-soft max-w-[80ch]">
                 {scheme.description}
@@ -460,14 +464,14 @@ export default function AdminSchemeDetailPage() {
           )}
           {scheme.benefit_description && (
             <Card className="mb-4">
-              <h3 className="text-sm font-semibold text-ink mb-1.5">Benefit</h3>
+              <h3 className="text-sm font-semibold text-ink mb-1.5">{t("admin.benefit", "Benefit")}</h3>
               <p className="text-sm text-ink-soft max-w-[80ch]">
                 {scheme.benefit_description}
               </p>
             </Card>
           )}
           <Card>
-            <h3 className="text-sm font-semibold text-ink mb-3">Record</h3>
+            <h3 className="text-sm font-semibold text-ink mb-3">{t("admin.record", "Record")}</h3>
             <dl className="grid md:grid-cols-2 gap-x-8 gap-y-2 text-sm">
               {OVERVIEW_FIELD_LABELS.map(([key, label]) => (
                 <div key={key} className="flex justify-between gap-4 border-b border-line/60 py-1">

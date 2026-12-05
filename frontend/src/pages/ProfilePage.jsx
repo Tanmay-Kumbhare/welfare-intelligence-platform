@@ -37,6 +37,7 @@ import {
   calculateAge,
   hasNoErrors,
   splitFullName,
+  translateValidationError,
   validateDob,
   validateFirstName,
   validateIncome,
@@ -45,16 +46,29 @@ import {
   validateMobile,
   validatePincode,
 } from "../utils/profileValidation";
+import { useLanguage } from "../i18n/LanguageContext";
+import { valueLabel } from "../utils/ruleFormat";
 
 const FORM_CODE = "GENERAL_CITIZEN_PROFILE";
 
-function Row({ label, value }) {
+const STEP_TITLE_KEYS = {
+  1: "profile.step_basic",
+  2: "profile.step_education",
+  3: "profile.step_financial",
+  4: "profile.step_social",
+  5: "profile.step_location",
+  6: "profile.step_specifics",
+  7: "profile.step_review",
+};
+
+function Row({ label, value, notranslate = false }) {
+  const { t } = useLanguage();
   return (
     <div className="flex flex-col sm:flex-row sm:justify-between gap-1 py-3 first:pt-0 last:pb-0">
       <dt className="text-xs font-medium text-ink-soft">{label}</dt>
-      <dd className="text-sm text-ink sm:text-right font-medium">
+      <dd className={`text-sm text-ink sm:text-right font-medium ${notranslate ? "notranslate" : ""}`} translate={notranslate ? "no" : undefined}>
         {value === null || value === undefined || value === "" ? (
-          <span className="text-ink-soft/60 font-normal italic">Not provided</span>
+          <span className="text-ink-soft/60 font-normal italic">{t("common.not_provided", "Not provided")}</span>
         ) : (
           String(value)
         )}
@@ -64,13 +78,14 @@ function Row({ label, value }) {
 }
 
 function Section({ title, onEdit, children }) {
+  const { t } = useLanguage();
   return (
     <section>
       <div className="flex items-center justify-between mb-3">
         <h2 className="text-lg font-semibold">{title}</h2>
         {onEdit && (
           <Button size="sm" variant="secondary" onClick={onEdit}>
-            Edit
+            {t("common.edit", "Edit")}
           </Button>
         )}
       </div>
@@ -86,15 +101,15 @@ function formatEducationLevel(level) {
   return match ? match.label : level;
 }
 
-function formatOption(options, value) {
-  if (!value) return "Not provided";
+function formatOption(options, value, t) {
+  if (!value) return t ? t("common.not_provided", "Not provided") : "Not provided";
   const match = options.find((o) => o.value === value);
   return match ? match.label : value;
 }
 
-function formatAnswer(value) {
-  if (value === null || value === undefined || value === "") return "Not provided";
-  if (typeof value === "boolean") return value ? "Yes" : "No";
+function formatAnswer(value, t) {
+  if (value === null || value === undefined || value === "") return t ? t("common.not_provided", "Not provided") : "Not provided";
+  if (typeof value === "boolean") return value ? (t ? t("common.yes", "Yes") : "Yes") : (t ? t("common.no", "No") : "No");
   if (Array.isArray(value)) {
     return value
       .map((item) =>
@@ -183,6 +198,7 @@ function initProfileState(citizen = {}, authenticatedEmail = "") {
 // Education Record Form Dialog/Card
 // ---------------------------------------------------------------------------
 function EducationRecordEditor({ initialRecord, onSave, onCancel, saving }) {
+  const { t } = useLanguage();
   const [level, setLevel] = useState(initialRecord?.level || "UNDERGRADUATE");
   const [isCurrent, setIsCurrent] = useState(Boolean(initialRecord?.is_current));
   const [passingYear, setPassingYear] = useState(initialRecord?.passing_year ?? "");
@@ -198,7 +214,7 @@ function EducationRecordEditor({ initialRecord, onSave, onCancel, saving }) {
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!level) {
-      setError("Please select an education level.");
+      setError(t("profile.err_select_edu_level", "Please select an education level."));
       return;
     }
 
@@ -224,10 +240,12 @@ function EducationRecordEditor({ initialRecord, onSave, onCancel, saving }) {
     <div className="bg-paper border border-line p-5 rounded-md mb-6 shadow-sm">
       <div className="flex justify-between items-center mb-4 pb-2 border-b border-line">
         <h3 className="text-base font-semibold text-ink">
-          {initialRecord?.record_id ? "Edit Qualification" : "Add New Qualification"}
+          {initialRecord?.record_id
+            ? t("profile.edit_qualification", "Edit Qualification")
+            : t("profile.new_qualification", "Add New Qualification")}
         </h3>
         <Button size="sm" variant="secondary" onClick={onCancel} disabled={saving}>
-          ✕ Close
+          ✕ {t("common.close", "Close")}
         </Button>
       </div>
 
@@ -237,7 +255,7 @@ function EducationRecordEditor({ initialRecord, onSave, onCancel, saving }) {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-1">
           <Select
             id="edu-level"
-            label="Education Level"
+            label={t("profile.edu_level_label", "Education Level")}
             required
             value={level}
             onChange={(e) => {
@@ -265,7 +283,7 @@ function EducationRecordEditor({ initialRecord, onSave, onCancel, saving }) {
               onChange={(e) => setIsCurrent(e.target.checked)}
             />
             <label htmlFor="edu-is-current" className="text-sm font-medium text-ink cursor-pointer">
-              Currently Pursuing this Qualification
+              {t("profile.currently_pursuing", "Currently Pursuing this Qualification")}
             </label>
           </div>
 
@@ -625,7 +643,7 @@ function EducationRecordEditor({ initialRecord, onSave, onCancel, saving }) {
           {/* Academic Performance & Evaluation Type (CGPA vs Percentage) */}
           <div className="col-span-full border-t border-line pt-3 mt-2">
             <label className="block text-[13px] font-medium text-ink mb-2">
-              Academic Performance Evaluation Type
+              {t("profile.eval_type_label", "Academic Performance Evaluation Type")}
             </label>
             <div className="flex gap-6 mb-3">
               <label className="flex items-center gap-2 cursor-pointer text-sm font-medium">
@@ -637,7 +655,7 @@ function EducationRecordEditor({ initialRecord, onSave, onCancel, saving }) {
                   onChange={() => setEvaluationType("CGPA")}
                   className="accent-accent-ink"
                 />
-                CGPA / SGPA (Grading Scale)
+                {t("profile.eval_cgpa", "CGPA / SGPA (Grading Scale)")}
               </label>
               <label className="flex items-center gap-2 cursor-pointer text-sm font-medium">
                 <input
@@ -648,7 +666,7 @@ function EducationRecordEditor({ initialRecord, onSave, onCancel, saving }) {
                   onChange={() => setEvaluationType("PERCENTAGE")}
                   className="accent-accent-ink"
                 />
-                Percentage (%) / Marks
+                {t("profile.eval_percentage", "Percentage (%) / Marks")}
               </label>
             </div>
           </div>
@@ -657,7 +675,7 @@ function EducationRecordEditor({ initialRecord, onSave, onCancel, saving }) {
             <>
               <Input
                 id="edu-cgpa-score"
-                label="CGPA / SGPA Score"
+                label={t("profile.cgpa_score", "CGPA / SGPA Score")}
                 type="number"
                 step="0.01"
                 min={0}
@@ -675,7 +693,7 @@ function EducationRecordEditor({ initialRecord, onSave, onCancel, saving }) {
               />
               <Input
                 id="edu-cgpa-scale"
-                label="Max Scale (Base)"
+                label={t("profile.cgpa_scale", "Max Scale (Base)")}
                 type="number"
                 value={details.cgpa_scale || 10}
                 placeholder="10"
@@ -685,7 +703,7 @@ function EducationRecordEditor({ initialRecord, onSave, onCancel, saving }) {
           ) : (
             <Input
               id="edu-percentage-val"
-              label="Percentage Score (%)"
+              label={t("profile.percentage_score", "Percentage Score (%)")}
               type="number"
               step="0.01"
               min={0}
@@ -698,7 +716,7 @@ function EducationRecordEditor({ initialRecord, onSave, onCancel, saving }) {
 
           <Input
             id="edu-passing-year"
-            label={isCurrent ? "Expected Year of Graduation" : "Passing Year"}
+            label={isCurrent ? t("profile.expected_grad_year", "Expected Year of Graduation") : t("profile.passing_year", "Passing Year")}
             type="number"
             min={1960}
             max={2035}
@@ -709,7 +727,7 @@ function EducationRecordEditor({ initialRecord, onSave, onCancel, saving }) {
 
           <Select
             id="edu-result-status"
-            label="Result Status"
+            label={t("profile.result_status", "Result Status")}
             value={details.result_status || (isCurrent ? "PURSUING" : "PASSED")}
             onChange={(e) => updateDetail("result_status", e.target.value)}
           >
@@ -723,16 +741,16 @@ function EducationRecordEditor({ initialRecord, onSave, onCancel, saving }) {
 
         <div className="flex justify-end gap-3 mt-5 pt-3 border-t border-line">
           <Button type="button" variant="secondary" size="sm" onClick={onCancel} disabled={saving}>
-            Cancel
+            {t("common.cancel", "Cancel")}
           </Button>
           <Button type="submit" size="sm" disabled={saving}>
             {saving
               ? initialRecord?.record_id
-                ? "Updating..."
-                : "Adding..."
+                ? t("profile.updating_qual", "Updating...")
+                : t("profile.adding_qual", "Adding...")
               : initialRecord?.record_id
-              ? "Update Qualification"
-              : "Add Qualification"}
+              ? t("profile.update_qual", "Update Qualification")
+              : t("profile.add_qual_btn", "Add Qualification")}
           </Button>
         </div>
       </form>
@@ -744,6 +762,7 @@ function EducationRecordEditor({ initialRecord, onSave, onCancel, saving }) {
 // Main Profile Wizard Component
 // ---------------------------------------------------------------------------
 export default function ProfilePage() {
+  const { t } = useLanguage();
   const navigate = useNavigate();
   const [citizen, setCitizen] = useState(null);
   const [citizenId, setCitizenId] = useState(null);
@@ -971,7 +990,7 @@ export default function ProfilePage() {
       setCurrentStep((s) => Math.min(s + 1, 7));
       window.scrollTo({ top: 0, behavior: "smooth" });
     } else {
-      setError("Please correct the highlighted fields before proceeding.");
+      setError(t("profile.err_highlighted_next", "Please correct the highlighted fields before proceeding."));
     }
   };
 
@@ -1055,10 +1074,10 @@ export default function ProfilePage() {
         setCitizen(response.data);
         setCitizenId(response.data.citizen_id);
       }
-      setSaveSuccessMsg("Draft saved successfully.");
+      setSaveSuccessMsg(t("profile.draft_saved", "Draft saved successfully."));
       setTimeout(() => setSaveSuccessMsg(""), 4000);
     } catch (err) {
-      setError(extractApiErrorMessage(err, "Could not save draft."));
+      setError(extractApiErrorMessage(err, t("profile.err_save_draft", "Could not save draft.")));
     } finally {
       setSavingDraft(false);
     }
@@ -1083,7 +1102,7 @@ export default function ProfilePage() {
 
     setFieldErrors(errors);
     if (!hasNoErrors(errors)) {
-      setError("Please fix the highlighted validation errors before submitting.");
+      setError(t("profile.err_highlighted_submit", "Please fix the highlighted validation errors before submitting."));
       return;
     }
 
@@ -1114,21 +1133,21 @@ export default function ProfilePage() {
       setStatus("ready");
       await reloadProfile();
     } catch (err) {
-      setError(extractApiErrorMessage(err, "Failed to submit profile. Please try again."));
+      setError(extractApiErrorMessage(err, t("profile.err_submit_profile", "Failed to submit profile. Please try again.")));
     } finally {
       setSubmitting(false);
     }
   };
 
   if (status === "loading") {
-    return <LoadingState label="Loading citizen profile..." />;
+    return <LoadingState label={t("profile.loading", "Loading citizen profile...")} />;
   }
 
   if (status === "error") {
     return (
       <ErrorState
-        title="Unable to load profile"
-        message="We couldn't load your citizen record. Please try again."
+        title={t("profile.err_load_title", "Unable to load profile")}
+        message={t("profile.err_load_msg", "We couldn't load your citizen record. Please try again.")}
         onRetry={reloadProfile}
       />
     );
@@ -1137,11 +1156,11 @@ export default function ProfilePage() {
   if (status === "empty" || (!citizenId && status !== "needs-profile")) {
     return (
       <EmptyState
-        title="Sign in required"
-        message="Please sign in or register to access and manage your citizen profile."
+        title={t("profile.sign_in_required", "Sign in required")}
+        message={t("profile.sign_in_msg", "Please sign in or register to access and manage your citizen profile.")}
         action={
           <Button to="/login" variant="primary">
-            Sign in
+            {t("auth.sign_in", "Sign in")}
           </Button>
         }
       />
@@ -1165,19 +1184,20 @@ export default function ProfilePage() {
         return (
           <section className="space-y-4">
             <div className="border-b border-line pb-3 mb-4">
-              <h2 className="text-xl font-semibold text-ink">Step 1 — Basic Information</h2>
-              <p className="text-xs text-ink-soft">Enter your legal identity and demographic details.</p>
+              <h2 className="text-xl font-semibold text-ink">{t("profile.step1_heading", "Step 1 — Basic Information")}</h2>
+              <p className="text-xs text-ink-soft">{t("profile.step1_desc", "Enter your legal identity and demographic details.")}</p>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-x-5">
               <Input
                 id="wizard-first-name"
-                label="First Name"
+                label={t("profile.first_name", "First Name")}
                 required
+                translate="no"
                 placeholder={placeholders.firstName || placeholders.first_name}
                 hint={helpTexts.firstName || helpTexts.first_name}
                 value={draft.firstName}
-                error={fieldErrors?.firstName}
+                error={translateValidationError(fieldErrors?.firstName, t)}
                 onChange={(e) => {
                   const v = e.target.value;
                   setDraft((cur) => ({ ...cur, firstName: v }));
@@ -1187,11 +1207,12 @@ export default function ProfilePage() {
               />
               <Input
                 id="wizard-middle-name"
-                label="Middle Name"
+                label={t("profile.middle_name", "Middle Name")}
+                translate="no"
                 placeholder={placeholders.middleName || placeholders.middle_name}
                 hint={helpTexts.middleName || helpTexts.middle_name}
                 value={draft.middleName}
-                error={fieldErrors?.middleName}
+                error={translateValidationError(fieldErrors?.middleName, t)}
                 onChange={(e) => {
                   const v = e.target.value;
                   setDraft((cur) => ({ ...cur, middleName: v }));
@@ -1201,12 +1222,13 @@ export default function ProfilePage() {
               />
               <Input
                 id="wizard-last-name"
-                label="Last Name"
+                label={t("profile.last_name", "Last Name")}
                 required
+                translate="no"
                 placeholder={placeholders.lastName || placeholders.last_name}
                 hint={helpTexts.lastName || helpTexts.last_name}
                 value={draft.lastName}
-                error={fieldErrors?.lastName}
+                error={translateValidationError(fieldErrors?.lastName, t)}
                 onChange={(e) => {
                   const v = e.target.value;
                   setDraft((cur) => ({ ...cur, lastName: v }));
@@ -1220,12 +1242,13 @@ export default function ProfilePage() {
               <div>
                 <Input
                   id="wizard-dob"
-                  label="Date of Birth"
+                  label={t("profile.dob", "Date of Birth")}
                   required
                   type="date"
+                  translate="no"
                   max={new Date().toISOString().slice(0, 10)}
                   value={draft.date_of_birth}
-                  error={fieldErrors?.date_of_birth}
+                  error={translateValidationError(fieldErrors?.date_of_birth, t)}
                   onChange={(e) => {
                     const v = e.target.value;
                     setDraft((cur) => ({ ...cur, date_of_birth: v }));
@@ -1235,36 +1258,36 @@ export default function ProfilePage() {
                 />
                 {age !== null && !fieldErrors?.date_of_birth && (
                   <p className="text-xs text-ink-soft -mt-3 mb-4">
-                    Derived Age: <strong className="text-ink font-semibold">{age} years</strong>
+                    {t("profile.derived_age", "Derived Age:")} <strong className="text-ink font-semibold notranslate" translate="no">{age} {t("reg.years_unit", "years")}</strong>
                   </p>
                 )}
               </div>
 
               <Select
                 id="wizard-gender"
-                label="Gender"
+                label={t("profile.gender", "Gender")}
                 required
                 value={draft.gender || ""}
                 onChange={(e) => setDraft((cur) => ({ ...cur, gender: e.target.value || null }))}
               >
-                <option value="">Select Gender</option>
+                <option value="">{t("profile.select_gender", "Select Gender")}</option>
                 {GENDER_OPTIONS.map((g) => (
                   <option key={g.value} value={g.value}>
-                    {g.label}
+                    {valueLabel(g.value, t)}
                   </option>
                 ))}
               </Select>
 
               <Select
                 id="wizard-citizen-type"
-                label="Primary Citizen Category"
+                label={t("profile.primary_category", "Primary Citizen Category")}
                 required
                 value={draft.citizen_type}
                 onChange={(e) => setDraft((cur) => ({ ...cur, citizen_type: e.target.value }))}
               >
                 {CITIZEN_TYPE_OPTIONS.map((c) => (
                   <option key={c.value} value={c.value}>
-                    {c.label}
+                    {valueLabel(c.value, t)}
                   </option>
                 ))}
               </Select>
@@ -1273,15 +1296,16 @@ export default function ProfilePage() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-5">
               <Input
                 id="wizard-mobile"
-                label="Mobile Number (10 digits)"
+                label={t("profile.mobile_10_digits", "Mobile Number (10 digits)")}
                 required
                 type="tel"
                 inputMode="numeric"
                 maxLength={10}
+                translate="no"
                 placeholder={placeholders.mobile_number || placeholders.mobile}
-                hint={helpTexts.mobile_number || "Used for scheme notifications & verification"}
+                hint={helpTexts.mobile_number || t("profile.mobile_hint", "Used for scheme notifications & verification")}
                 value={draft.mobile_number || ""}
-                error={fieldErrors?.mobile_number}
+                error={translateValidationError(fieldErrors?.mobile_number, t)}
                 onChange={(e) => {
                   const v = e.target.value.replace(/\D/g, "").slice(0, 10);
                   setDraft((cur) => ({ ...cur, mobile_number: v || null }));
@@ -1292,21 +1316,22 @@ export default function ProfilePage() {
 
               <Input
                 id="wizard-email"
-                label="Registered Email"
+                label={t("profile.email", "Registered Email")}
                 type="email"
+                translate="no"
                 value={authenticatedEmail || draft.email_id || ""}
                 readOnly
                 className="opacity-80 bg-paper cursor-not-allowed font-mono text-xs"
-                hint="Linked with your sign-in account. Email cannot be changed here."
+                hint={t("profile.email_hint", "Linked with your sign-in account. Email cannot be changed here.")}
               />
             </div>
 
             <div className="mt-4 p-4 border border-line rounded-md bg-paper">
               <label className="block text-sm font-semibold text-ink mb-1">
-                Profile Types (Select all that apply to you)
+                {t("profile.profile_types_heading", "Profile Types (Select all that apply to you)")}
               </label>
               <p className="text-xs text-ink-soft mb-3">
-                Selecting multiple roles unlocks cross-category schemes (e.g. Student + PWD, Farmer + Senior Citizen).
+                {t("profile.profile_types_hint", "Selecting multiple roles unlocks cross-category schemes (e.g. Student + PWD, Farmer + Senior Citizen).")}
               </p>
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
                 {PROFILE_TYPE_OPTIONS.map((opt) => {
@@ -1350,9 +1375,9 @@ export default function ProfilePage() {
           <section className="space-y-4">
             <div className="flex flex-wrap items-center justify-between border-b border-line pb-3 mb-4 gap-2">
               <div>
-                <h2 className="text-xl font-semibold text-ink">Step 2 — Education History</h2>
+                <h2 className="text-xl font-semibold text-ink">{t("profile.step2_heading", "Step 2 — Education History")}</h2>
                 <p className="text-xs text-ink-soft">
-                  Canonical educational records (SSC, HSC, Diploma, Degree, etc.). Add multiple qualifications.
+                  {t("profile.step2_desc", "Canonical educational records (SSC, HSC, Diploma, Degree, etc.). Add multiple qualifications.")}
                 </p>
               </div>
               {!isAddingEdu && !editingEduRecord && (
@@ -1363,7 +1388,7 @@ export default function ProfilePage() {
                     setIsAddingEdu(true);
                   }}
                 >
-                  + Add Qualification
+                  {t("profile.add_qualification", "+ Add Qualification")}
                 </Button>
               )}
             </div>
@@ -1382,9 +1407,9 @@ export default function ProfilePage() {
 
             {educationRecords.length === 0 && !isAddingEdu && (
               <div className="text-center py-10 px-4 border-2 border-dashed border-line rounded-md">
-                <p className="text-sm font-medium text-ink mb-2">No education records added yet.</p>
+                <p className="text-sm font-medium text-ink mb-2">{t("profile.no_edu_yet", "No education records added yet.")}</p>
                 <p className="text-xs text-ink-soft mb-4">
-                  Add your 10th (SSC), 12th (HSC), Diploma, or Degree qualifications to match scholarship criteria.
+                  {t("profile.no_edu_hint", "Add your 10th (SSC), 12th (HSC), Diploma, or Degree qualifications to match scholarship criteria.")}
                 </p>
                 <Button
                   size="sm"
@@ -1393,7 +1418,7 @@ export default function ProfilePage() {
                     setIsAddingEdu(true);
                   }}
                 >
-                  + Add Qualification
+                  {t("profile.add_qualification", "+ Add Qualification")}
                 </Button>
               </div>
             )}
@@ -1495,7 +1520,7 @@ export default function ProfilePage() {
                           }}
                           disabled={isDeleting}
                         >
-                          Edit
+                          {t("common.edit", "Edit")}
                         </Button>
                         <Button
                           size="sm"
@@ -1504,7 +1529,7 @@ export default function ProfilePage() {
                           onClick={() => handleDeleteEducationRecord(rec)}
                           disabled={isDeleting}
                         >
-                          {isDeleting ? "Deleting..." : "Remove"}
+                          {isDeleting ? t("docs.deleting", "Deleting...") : t("common.remove", "Remove")}
                         </Button>
                       </div>
                     </div>
@@ -1519,21 +1544,21 @@ export default function ProfilePage() {
         return (
           <section className="space-y-4">
             <div className="border-b border-line pb-3 mb-4">
-              <h2 className="text-xl font-semibold text-ink">Step 3 — Family &amp; Income</h2>
-              <p className="text-xs text-ink-soft">Financial criteria for scholarships and welfare entitlement.</p>
+              <h2 className="text-xl font-semibold text-ink">{t("profile.step3_heading", "Step 3 — Family & Income")}</h2>
+              <p className="text-xs text-ink-soft">{t("profile.step3_desc", "Financial criteria for scholarships and welfare entitlement.")}</p>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-5">
               <Input
                 id="wizard-income"
-                label="Annual Family Income (₹)"
+                label={t("profile.annual_income", "Annual Family Income (₹)")}
                 type="number"
                 min={0}
                 inputMode="numeric"
                 placeholder={placeholders.annual_income || placeholders.income || "e.g. 150000"}
-                hint={helpTexts.annual_income || "Total gross family income from all sources in ₹"}
+                hint={helpTexts.annual_income || t("profile.income_hint", "Total gross family income from all sources in ₹")}
                 value={draft.financial?.annual_income ?? ""}
-                error={fieldErrors?.annual_income}
+                error={translateValidationError(fieldErrors?.annual_income, t)}
                 onChange={(e) => {
                   const v = e.target.value;
                   nested("financial", "annual_income", v === "" ? null : Number(v));
@@ -1543,25 +1568,25 @@ export default function ProfilePage() {
 
               <Select
                 id="wizard-employment-status"
-                label="Employment Status"
+                label={t("profile.employment_status", "Employment Status")}
                 value={draft.financial?.employment_status || ""}
                 onChange={(e) => nested("financial", "employment_status", e.target.value)}
               >
-                <option value="">Select Employment Status</option>
+                <option value="">{t("profile.select_emp_status", "Select Employment Status")}</option>
                 {EMPLOYMENT_STATUS_OPTIONS.map((e) => (
                   <option key={e.value} value={e.value}>
-                    {e.label}
+                    {valueLabel(e.value, t)}
                   </option>
                 ))}
               </Select>
 
               <Select
                 id="wizard-income-source"
-                label="Primary Income Source"
+                label={t("profile.income_source", "Primary Income Source")}
                 value={draft.financial?.income_source || ""}
                 onChange={(e) => nested("financial", "income_source", e.target.value)}
               >
-                <option value="">Select Income Source</option>
+                <option value="">{t("profile.select_income_source", "Select Income Source")}</option>
                 {INCOME_SOURCE_OPTIONS.map((s) => (
                   <option key={s.value} value={s.value}>
                     {s.label}
@@ -1571,21 +1596,21 @@ export default function ProfilePage() {
 
               <Select
                 id="wizard-poverty-cat"
-                label="Poverty / Ration Category"
+                label={t("profile.poverty_category", "Poverty / Ration Category")}
                 value={draft.financial?.poverty_category || ""}
                 onChange={(e) => nested("financial", "poverty_category", e.target.value)}
               >
-                <option value="">Select Category</option>
+                <option value="">{t("profile.select_category", "Select Category")}</option>
                 {POVERTY_CATEGORY_OPTIONS.map((p) => (
                   <option key={p.value} value={p.value}>
-                    {p.label}
+                    {valueLabel(p.value, t)}
                   </option>
                 ))}
               </Select>
 
               <Input
                 id="wizard-family-size"
-                label="Total Family Members"
+                label={t("profile.family_size", "Total Family Members")}
                 type="number"
                 min={1}
                 max={30}
@@ -1602,7 +1627,7 @@ export default function ProfilePage() {
 
               <Input
                 id="wizard-land"
-                label="Agricultural Land Holding (Hectares)"
+                label={t("profile.land_holding", "Agricultural Land Holding (Hectares)")}
                 type="number"
                 step="0.01"
                 min={0}
@@ -1619,22 +1644,22 @@ export default function ProfilePage() {
 
               <Select
                 id="wizard-bpl"
-                label="BPL (Below Poverty Line) Card Holder"
+                label={t("profile.bpl_holder_long", "BPL (Below Poverty Line) Card Holder")}
                 value={String(draft.financial?.is_bpl_card_holder)}
                 onChange={(e) => nested("financial", "is_bpl_card_holder", e.target.value === "true")}
               >
-                <option value="false">No</option>
-                <option value="true">Yes</option>
+                <option value="false">{t("common.no", "No")}</option>
+                <option value="true">{t("common.yes", "Yes")}</option>
               </Select>
 
               <Select
                 id="wizard-tax"
-                label="Income Tax Payer in Family"
+                label={t("profile.tax_payer_family", "Income Tax Payer in Family")}
                 value={String(draft.financial?.is_income_tax_payer)}
                 onChange={(e) => nested("financial", "is_income_tax_payer", e.target.value === "true")}
               >
-                <option value="false">No</option>
-                <option value="true">Yes</option>
+                <option value="false">{t("common.no", "No")}</option>
+                <option value="true">{t("common.yes", "Yes")}</option>
               </Select>
             </div>
           </section>
@@ -1644,18 +1669,18 @@ export default function ProfilePage() {
         return (
           <section className="space-y-4">
             <div className="border-b border-line pb-3 mb-4">
-              <h2 className="text-xl font-semibold text-ink">Step 4 — Social &amp; Special Categories</h2>
-              <p className="text-xs text-ink-soft">Reservation, category, and disability benefits.</p>
+              <h2 className="text-xl font-semibold text-ink">{t("profile.step4_heading", "Step 4 — Social & Special Categories")}</h2>
+              <p className="text-xs text-ink-soft">{t("profile.step4_desc", "Reservation, category, and disability benefits.")}</p>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-5">
               <Select
                 id="wizard-social-category"
-                label="Social Category / Caste Group"
+                label={t("profile.social_cat_caste", "Social Category / Caste Group")}
                 value={draft.demographic?.social_category || ""}
                 onChange={(e) => nested("demographic", "social_category", e.target.value)}
               >
-                <option value="">Select Social Category</option>
+                <option value="">{t("profile.select_social_cat", "Select Social Category")}</option>
                 {SOCIAL_CATEGORIES.map((s) => (
                   <option key={s.value} value={s.value}>
                     {s.label}
@@ -1666,8 +1691,8 @@ export default function ProfilePage() {
               {draft.demographic?.social_category === "OTHER" && (
                 <Input
                   id="wizard-social-category-other"
-                  label="Specify Social Category"
-                  placeholder="Enter social category name"
+                  label={t("profile.specify_social_cat", "Specify Social Category")}
+                  placeholder={t("profile.specify_social_placeholder", "Enter social category name")}
                   value={draft.demographic?.other_social_category || ""}
                   onChange={(e) => nested("demographic", "other_social_category", e.target.value)}
                 />
@@ -1675,27 +1700,27 @@ export default function ProfilePage() {
 
               <Select
                 id="wizard-marital-status"
-                label="Marital Status"
+                label={t("profile.marital_status", "Marital Status")}
                 value={draft.demographic?.marital_status || ""}
                 onChange={(e) => nested("demographic", "marital_status", e.target.value)}
               >
-                <option value="">Select Marital Status</option>
+                <option value="">{t("profile.select_marital", "Select Marital Status")}</option>
                 {MARITAL_STATUS_OPTIONS.map((m) => (
                   <option key={m.value} value={m.value}>
-                    {m.label}
+                    {t(`marital.${m.value}`, m.label)}
                   </option>
                 ))}
               </Select>
 
               <Select
                 id="wizard-disability-status"
-                label="Disability Status"
+                label={t("profile.disability_status", "Disability Status")}
                 value={draft.demographic?.disability_status || "NONE"}
                 onChange={(e) => nested("demographic", "disability_status", e.target.value)}
               >
                 {DISABILITY_STATUS_OPTIONS.map((d) => (
                   <option key={d.value} value={d.value}>
-                    {d.label}
+                    {valueLabel(d.value, t)}
                   </option>
                 ))}
               </Select>
@@ -1703,25 +1728,25 @@ export default function ProfilePage() {
 
             {draft.demographic?.disability_status !== "NONE" && (
               <div className="mt-4 p-4 border border-line rounded-md bg-paper space-y-4">
-                <h3 className="text-sm font-semibold text-ink">Disability Details (Divyangjan)</h3>
+                <h3 className="text-sm font-semibold text-ink">{t("profile.disability_details", "Disability Details (Divyangjan)")}</h3>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-x-4">
                   <Select
                     id="wizard-disability-type"
-                    label="Disability Type"
+                    label={t("profile.disability_type", "Disability Type")}
                     value={draft.demographic?.disability_type || ""}
                     onChange={(e) => nested("demographic", "disability_type", e.target.value)}
                   >
-                    <option value="">Select Disability Type</option>
-                    {DISABILITY_TYPE_OPTIONS.map((t) => (
-                      <option key={t.value} value={t.value}>
-                        {t.label}
+                    <option value="">{t("profile.select_disability_type", "Select Disability Type")}</option>
+                    {DISABILITY_TYPE_OPTIONS.map((dt) => (
+                      <option key={dt.value} value={dt.value}>
+                        {dt.label}
                       </option>
                     ))}
                   </Select>
 
                   <Input
                     id="wizard-disability-pct"
-                    label="Disability Percentage (%)"
+                    label={t("profile.disability_pct", "Disability Percentage (%)")}
                     type="number"
                     min={1}
                     max={100}
@@ -1738,7 +1763,8 @@ export default function ProfilePage() {
 
                   <Input
                     id="wizard-udid"
-                    label="UDID / Certificate No."
+                    label={t("profile.udid_no", "UDID / Certificate No.")}
+                    translate="no"
                     placeholder="e.g. MH1234567890"
                     value={draft.demographic?.udid_number || ""}
                     onChange={(e) => nested("demographic", "udid_number", e.target.value)}
@@ -1753,35 +1779,38 @@ export default function ProfilePage() {
         return (
           <section className="space-y-6">
             <div className="border-b border-line pb-3 mb-4">
-              <h2 className="text-xl font-semibold text-ink">Step 5 — Address &amp; Location</h2>
+              <h2 className="text-xl font-semibold text-ink">{t("profile.step5_heading", "Step 5 — Address & Location")}</h2>
               <p className="text-xs text-ink-soft">
-                Permanent domicile and current communication addresses.
+                {t("profile.step5_desc", "Permanent domicile and current communication addresses.")}
               </p>
             </div>
 
             {/* Permanent Address */}
             <div className="p-4 bg-white border border-line rounded-md space-y-4">
               <h3 className="text-sm font-semibold text-ink border-b border-line pb-2">
-                A. Permanent Address (Domicile)
+                {t("profile.perm_address_title", "A. Permanent Address (Domicile)")}
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-x-5">
                 <Input
                   id="perm-addr-1"
-                  label="Address Line 1 (House No. / Street)"
+                  label={t("profile.addr_line1", "Address Line 1 (House No. / Street)")}
+                  translate="no"
                   placeholder="e.g. Flat 101, Shivneri Heights"
                   value={draft.location?.address_line_1 || ""}
                   onChange={(e) => nested("location", "address_line_1", e.target.value)}
                 />
                 <Input
                   id="perm-addr-2"
-                  label="Address Line 2 (Landmark / Area)"
+                  label={t("profile.addr_line2", "Address Line 2 (Landmark / Area)")}
+                  translate="no"
                   placeholder="e.g. Near Ganpati Temple"
                   value={draft.location?.address_line_2 || ""}
                   onChange={(e) => nested("location", "address_line_2", e.target.value)}
                 />
                 <Select
                   id="perm-state"
-                  label="Permanent State"
+                  label={t("profile.perm_state", "Permanent State")}
+                  translate="no"
                   value={draft.location?.state || ""}
                   onChange={(e) => {
                     const newState = e.target.value;
@@ -1820,7 +1849,8 @@ export default function ProfilePage() {
                 ) : (
                   <Input
                     id="perm-district-text"
-                    label="District"
+                    label={t("profile.district", "District")}
+                    translate="no"
                     placeholder="Enter district name"
                     value={draft.location?.district || ""}
                     onChange={(e) => nested("location", "district", e.target.value)}
@@ -1829,7 +1859,8 @@ export default function ProfilePage() {
 
                 <Input
                   id="perm-city"
-                  label="Village / Town / City"
+                  label={t("profile.village_town_city", "Village / Town / City")}
+                  translate="no"
                   placeholder="e.g. Pune / Baramati"
                   value={draft.location?.village_city || ""}
                   onChange={(e) => nested("location", "village_city", e.target.value)}
@@ -1837,12 +1868,13 @@ export default function ProfilePage() {
 
                 <Input
                   id="perm-pincode"
-                  label="PIN Code (6 digits)"
+                  label={t("profile.pincode_6", "PIN Code (6 digits)")}
                   type="tel"
                   maxLength={6}
+                  translate="no"
                   placeholder="e.g. 411005"
                   value={draft.location?.pincode || ""}
-                  error={fieldErrors?.pincode}
+                  error={translateValidationError(fieldErrors?.pincode, t)}
                   onChange={(e) => {
                     const val = e.target.value.replace(/\D/g, "").slice(0, 6);
                     nested("location", "pincode", val);
@@ -1852,13 +1884,13 @@ export default function ProfilePage() {
 
                 <Select
                   id="perm-area-type"
-                  label="Area Type"
+                  label={t("profile.area_type", "Area Type")}
                   value={draft.location?.area_type || "URBAN"}
                   onChange={(e) => nested("location", "area_type", e.target.value)}
                 >
                   {AREA_TYPE_OPTIONS.map((a) => (
                     <option key={a.value} value={a.value}>
-                      {a.label}
+                      {valueLabel(a.value, t)}
                     </option>
                   ))}
                 </Select>
@@ -1955,7 +1987,8 @@ export default function ProfilePage() {
 
                   <Input
                     id="curr-city"
-                    label="Current City / Town"
+                    label={t("profile.curr_city", "Current City / Town")}
+                    translate="no"
                     placeholder="e.g. Mumbai / Pune"
                     value={draft.location?.current_address?.village_city || ""}
                     onChange={(e) => nestedCurrentAddress("village_city", e.target.value)}
@@ -1963,12 +1996,13 @@ export default function ProfilePage() {
 
                   <Input
                     id="curr-pincode"
-                    label="Current PIN Code (6 digits)"
+                    label={t("profile.curr_pincode_6", "Current PIN Code (6 digits)")}
                     type="tel"
                     maxLength={6}
+                    translate="no"
                     placeholder="e.g. 400001"
                     value={draft.location?.current_address?.pincode || ""}
-                    error={fieldErrors?.current_pincode}
+                    error={translateValidationError(fieldErrors?.current_pincode, t)}
                     onChange={(e) => {
                       const val = e.target.value.replace(/\D/g, "").slice(0, 6);
                       nestedCurrentAddress("pincode", val);
@@ -1978,13 +2012,13 @@ export default function ProfilePage() {
 
                   <Select
                     id="curr-area-type"
-                    label="Area Type"
+                    label={t("profile.area_type", "Area Type")}
                     value={draft.location?.current_address?.area_type || "URBAN"}
                     onChange={(e) => nestedCurrentAddress("area_type", e.target.value)}
                   >
                     {AREA_TYPE_OPTIONS.map((a) => (
                       <option key={a.value} value={a.value}>
-                        {a.label}
+                        {valueLabel(a.value, t)}
                       </option>
                     ))}
                   </Select>
@@ -1998,16 +2032,16 @@ export default function ProfilePage() {
         return (
           <section className="space-y-4">
             <div className="border-b border-line pb-3 mb-4">
-              <h2 className="text-xl font-semibold text-ink">Step 6 — Additional &amp; Category Specifics</h2>
+              <h2 className="text-xl font-semibold text-ink">{t("profile.step6_heading", "Step 6 — Additional & Category Specifics")}</h2>
               <p className="text-xs text-ink-soft">
-                Contextual details based on your selected profile roles (Student, Farmer, Business, etc.).
+                {t("profile.step6_desc", "Contextual details based on your selected profile roles (Student, Farmer, Business, etc.).")}
               </p>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-5">
               <Input
                 id="wizard-occupation"
-                label="General Occupation / Designation"
+                label={t("profile.general_occupation", "General Occupation / Designation")}
                 placeholder={placeholders.occupation || "e.g. Software Engineer / Farming / Student"}
                 value={draft.demographic?.occupation || ""}
                 onChange={(e) => nested("demographic", "occupation", e.target.value)}
@@ -2017,30 +2051,30 @@ export default function ProfilePage() {
 
             {isStudent && (
               <div className="p-4 border border-line rounded-md bg-paper space-y-3">
-                <h3 className="text-sm font-semibold text-ink">Student Specifics</h3>
+                <h3 className="text-sm font-semibold text-ink">{t("profile.student_specifics", "Student Specifics")}</h3>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4">
                   <Select
                     id="wizard-hostel"
-                    label="Accommodation Type"
+                    label={t("profile.accommodation_type", "Accommodation Type")}
                     value={draft.demographic?.student_hostel_status || ""}
                     onChange={(e) => nested("demographic", "student_hostel_status", e.target.value)}
                   >
-                    <option value="">Select Accommodation</option>
-                    <option value="DAY_SCHOLAR">Day Scholar</option>
-                    <option value="GOVERNMENT_HOSTEL">Government Hostel</option>
-                    <option value="PRIVATE_HOSTEL_RENT">Private Hostel / PG</option>
+                    <option value="">{t("profile.select_accommodation", "Select Accommodation")}</option>
+                    <option value="DAY_SCHOLAR">{t("profile.day_scholar", "Day Scholar")}</option>
+                    <option value="GOVERNMENT_HOSTEL">{t("profile.govt_hostel", "Government Hostel")}</option>
+                    <option value="PRIVATE_HOSTEL_RENT">{t("profile.private_hostel", "Private Hostel / PG")}</option>
                   </Select>
 
                   <Select
                     id="wizard-admission-quota"
-                    label="Admission Category / Quota"
+                    label={t("profile.admission_quota", "Admission Category / Quota")}
                     value={draft.demographic?.student_admission_quota || ""}
                     onChange={(e) => nested("demographic", "student_admission_quota", e.target.value)}
                   >
-                    <option value="">Select Admission Quota</option>
-                    <option value="CAP_ROUND_MERIT">CAP Round / Government Merit</option>
-                    <option value="MANAGEMENT_QUOTA">Management Quota</option>
-                    <option value="SPORTS_QUOTA">Sports / Special Quota</option>
+                    <option value="">{t("profile.select_quota", "Select Admission Quota")}</option>
+                    <option value="CAP_ROUND_MERIT">{t("profile.quota_cap", "CAP Round / Government Merit")}</option>
+                    <option value="MANAGEMENT_QUOTA">{t("profile.quota_mgmt", "Management Quota")}</option>
+                    <option value="SPORTS_QUOTA">{t("profile.quota_sports", "Sports / Special Quota")}</option>
                   </Select>
                 </div>
               </div>
@@ -2048,36 +2082,36 @@ export default function ProfilePage() {
 
             {isFarmer && (
               <div className="p-4 border border-line rounded-md bg-paper space-y-3">
-                <h3 className="text-sm font-semibold text-ink">Farmer Specifics</h3>
+                <h3 className="text-sm font-semibold text-ink">{t("profile.farmer_specifics", "Farmer Specifics")}</h3>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-x-4">
                   <Select
                     id="wizard-farmer-cat"
-                    label="Farmer Category"
+                    label={t("profile.farmer_category", "Farmer Category")}
                     value={draft.demographic?.farmer_category || ""}
                     onChange={(e) => nested("demographic", "farmer_category", e.target.value)}
                   >
-                    <option value="">Select Category</option>
-                    <option value="MARGINAL">Marginal (Under 1 Hectare)</option>
-                    <option value="SMALL">Small (1 - 2 Hectares)</option>
-                    <option value="SEMI_MEDIUM">Semi-Medium (2 - 4 Hectares)</option>
-                    <option value="LARGE">Large (Above 4 Hectares)</option>
+                    <option value="">{t("profile.select_category", "Select Category")}</option>
+                    <option value="MARGINAL">{t("profile.farmer_marginal", "Marginal (Under 1 Hectare)")}</option>
+                    <option value="SMALL">{t("profile.farmer_small", "Small (1 - 2 Hectares)")}</option>
+                    <option value="SEMI_MEDIUM">{t("profile.farmer_semi_med", "Semi-Medium (2 - 4 Hectares)")}</option>
+                    <option value="LARGE">{t("profile.farmer_large", "Large (Above 4 Hectares)")}</option>
                   </Select>
 
                   <Select
                     id="wizard-irrigation"
-                    label="Irrigation Type"
+                    label={t("profile.irrigation_type", "Irrigation Type")}
                     value={draft.demographic?.farmer_irrigation_type || ""}
                     onChange={(e) => nested("demographic", "farmer_irrigation_type", e.target.value)}
                   >
-                    <option value="">Select Irrigation</option>
-                    <option value="IRRIGATED">Well / Canal Irrigated</option>
-                    <option value="DRIP_SPRINKLER">Drip / Sprinkler</option>
-                    <option value="RAIN_FED">Rain-fed (Dryland)</option>
+                    <option value="">{t("profile.select_irrigation", "Select Irrigation")}</option>
+                    <option value="IRRIGATED">{t("profile.irrigated", "Well / Canal Irrigated")}</option>
+                    <option value="DRIP_SPRINKLER">{t("profile.drip_sprinkler", "Drip / Sprinkler")}</option>
+                    <option value="RAIN_FED">{t("profile.rain_fed", "Rain-fed (Dryland)")}</option>
                   </Select>
 
                   <Input
                     id="wizard-crops"
-                    label="Major Crops Grown"
+                    label={t("profile.major_crops", "Major Crops Grown")}
                     placeholder="e.g. Cotton, Soyabean, Sugarcane"
                     value={draft.demographic?.farmer_crop_types || ""}
                     onChange={(e) => nested("demographic", "farmer_crop_types", e.target.value)}
@@ -2088,25 +2122,25 @@ export default function ProfilePage() {
 
             {isBusiness && (
               <div className="p-4 border border-line rounded-md bg-paper space-y-3">
-                <h3 className="text-sm font-semibold text-ink">Business &amp; Enterprise Details</h3>
+                <h3 className="text-sm font-semibold text-ink">{t("profile.business_specifics", "Business & Enterprise Details")}</h3>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4">
                   <Input
                     id="wizard-biz-nature"
-                    label="Nature of Business"
+                    label={t("profile.business_nature", "Nature of Business")}
                     placeholder="e.g. Retail Trading / Food Processing"
                     value={draft.demographic?.business_nature || ""}
                     onChange={(e) => nested("demographic", "business_nature", e.target.value)}
                   />
                   <Select
                     id="wizard-msme"
-                    label="Udyam / MSME Registered"
+                    label={t("profile.msme_registered", "Udyam / MSME Registered")}
                     value={String(draft.demographic?.business_msme_registered)}
                     onChange={(e) =>
                       nested("demographic", "business_msme_registered", e.target.value === "true")
                     }
                   >
-                    <option value="false">No</option>
-                    <option value="true">Yes (Udyam Registered)</option>
+                    <option value="false">{t("common.no", "No")}</option>
+                    <option value="true">{t("profile.yes_udyam", "Yes (Udyam Registered)")}</option>
                   </Select>
                 </div>
               </div>
@@ -2114,18 +2148,18 @@ export default function ProfilePage() {
 
             {isEmployee && (
               <div className="p-4 border border-line rounded-md bg-paper space-y-3">
-                <h3 className="text-sm font-semibold text-ink">Employment Sector</h3>
+                <h3 className="text-sm font-semibold text-ink">{t("profile.emp_sector_heading", "Employment Sector")}</h3>
                 <Select
                   id="wizard-emp-sector"
-                  label="Sector"
+                  label={t("profile.sector_label", "Sector")}
                   value={draft.demographic?.employee_sector || ""}
                   onChange={(e) => nested("demographic", "employee_sector", e.target.value)}
                 >
-                  <option value="">Select Sector</option>
-                  <option value="GOVERNMENT">State / Central Government</option>
-                  <option value="PSU">Public Sector Undertaking (PSU)</option>
-                  <option value="PRIVATE_ORG">Organized Private Sector</option>
-                  <option value="UNORGANIZED">Unorganized / Contractual</option>
+                  <option value="">{t("profile.select_sector", "Select Sector")}</option>
+                  <option value="GOVERNMENT">{t("profile.sector_govt", "State / Central Government")}</option>
+                  <option value="PSU">{t("profile.sector_psu", "Public Sector Undertaking (PSU)")}</option>
+                  <option value="PRIVATE_ORG">{t("profile.sector_private", "Organized Private Sector")}</option>
+                  <option value="UNORGANIZED">{t("profile.sector_unorg", "Unorganized / Contractual")}</option>
                 </Select>
               </div>
             )}
@@ -2136,42 +2170,43 @@ export default function ProfilePage() {
         return (
           <section className="space-y-6">
             <div className="border-b border-line pb-3 mb-2">
-              <h2 className="text-xl font-semibold text-ink">Step 7 — Review &amp; Submit Profile</h2>
+              <h2 className="text-xl font-semibold text-ink">{t("profile.step7_heading", "Step 7 — Review & Submit Profile")}</h2>
               <p className="text-xs text-ink-soft">
-                Verify all information before final submission. Click “Edit” on any section to make changes.
+                {t("profile.step7_desc", "Verify all information before final submission. Click “Edit” on any section to make changes.")}
               </p>
             </div>
 
             {/* Section 1 Review */}
-            <Section title="1. Basic Information" onEdit={() => setCurrentStep(1)}>
+            <Section title={t("profile.rev_sec1", "1. Basic Information")} onEdit={() => setCurrentStep(1)}>
               <Row
-                label="Full Name"
+                label={t("profile.full_name", "Full Name")}
                 value={buildFullName(draft.firstName, draft.middleName, draft.lastName)}
+                notranslate
               />
-              <Row label="Date of Birth" value={`${draft.date_of_birth} (Age: ${age ?? "—"})`} />
-              <Row label="Gender" value={formatOption(GENDER_OPTIONS, draft.gender)} />
+              <Row label={t("profile.dob", "Date of Birth")} value={`${draft.date_of_birth} (${t("reg.age_prefix", "Age:")} ${age ?? "—"})`} notranslate />
+              <Row label={t("profile.gender", "Gender")} value={draft.gender ? valueLabel(draft.gender, t) : t("common.not_provided", "Not provided")} />
               <Row
-                label="Primary Category"
-                value={formatOption(CITIZEN_TYPE_OPTIONS, draft.citizen_type)}
+                label={t("profile.primary_category_short", "Primary Category")}
+                value={draft.citizen_type ? valueLabel(draft.citizen_type, t) : t("common.not_provided", "Not provided")}
               />
               <Row
-                label="Profile Types"
+                label={t("profile.profile_types_label", "Profile Types")}
                 value={
                   draft.profile_types?.length > 0
                     ? draft.profile_types
-                        .map((t) => PROFILE_TYPE_OPTIONS.find((o) => o.value === t)?.label || t)
+                        .map((pt) => PROFILE_TYPE_OPTIONS.find((o) => o.value === pt)?.label || pt)
                         .join(", ")
-                    : "General"
+                    : valueLabel("GEN", t)
                 }
               />
-              <Row label="Mobile Number" value={draft.mobile_number} />
-              <Row label="Registered Email" value={authenticatedEmail || draft.email_id} />
+              <Row label={t("profile.mobile", "Mobile Number")} value={draft.mobile_number} notranslate />
+              <Row label={t("profile.email", "Registered Email")} value={authenticatedEmail || draft.email_id} notranslate />
             </Section>
 
             {/* Section 2 Review */}
-            <Section title="2. Education Qualifications" onEdit={() => setCurrentStep(2)}>
+            <Section title={t("profile.rev_sec2", "2. Education Qualifications")} onEdit={() => setCurrentStep(2)}>
               {educationRecords.length === 0 ? (
-                <p className="text-xs text-ink-soft py-2">No education records added.</p>
+                <p className="text-xs text-ink-soft py-2">{t("profile.no_edu_added", "No education records added.")}</p>
               ) : (
                 educationRecords.map((r, i) => {
                   const d = r.details || {};
@@ -2186,7 +2221,7 @@ export default function ProfilePage() {
                         d.cgpa ? `CGPA ${d.cgpa}/${d.cgpa_scale || 10}` : null,
                         r.percentage ? `${r.percentage}%` : null,
                         r.passing_year ? `Year ${r.passing_year}` : null,
-                        r.is_current ? "(Current)" : null,
+                        r.is_current ? `(${t("profile.current_course_tag", "Current")})` : null,
                       ]
                         .filter(Boolean)
                         .join(" · ")}
@@ -2197,84 +2232,86 @@ export default function ProfilePage() {
             </Section>
 
             {/* Section 3 Review */}
-            <Section title="3. Family & Income" onEdit={() => setCurrentStep(3)}>
+            <Section title={t("profile.rev_sec3", "3. Family & Income")} onEdit={() => setCurrentStep(3)}>
               <Row
-                label="Annual Family Income"
+                label={t("profile.annual_income_label", "Annual Family Income")}
                 value={
                   draft.financial?.annual_income !== null && draft.financial?.annual_income !== undefined
                     ? `₹${Number(draft.financial.annual_income).toLocaleString("en-IN")}`
-                    : "Not provided"
+                    : t("common.not_provided", "Not provided")
                 }
+                notranslate
               />
               <Row
-                label="Employment Status"
-                value={formatOption(EMPLOYMENT_STATUS_OPTIONS, draft.financial?.employment_status)}
+                label={t("profile.employment_status", "Employment Status")}
+                value={draft.financial?.employment_status ? valueLabel(draft.financial.employment_status, t) : t("common.not_provided", "Not provided")}
               />
               <Row
-                label="Income Source"
-                value={formatOption(INCOME_SOURCE_OPTIONS, draft.financial?.income_source)}
+                label={t("profile.income_source", "Income Source")}
+                value={formatOption(INCOME_SOURCE_OPTIONS, draft.financial?.income_source, t)}
               />
               <Row
-                label="Poverty Category"
-                value={formatOption(POVERTY_CATEGORY_OPTIONS, draft.financial?.poverty_category)}
+                label={t("profile.poverty_cat_short", "Poverty Category")}
+                value={draft.financial?.poverty_category ? valueLabel(draft.financial.poverty_category, t) : t("common.not_provided", "Not provided")}
               />
-              <Row label="Family Members" value={draft.demographic?.family_size} />
+              <Row label={t("profile.family_members_label", "Family Members")} value={draft.demographic?.family_size} />
               <Row
-                label="Land Holding"
+                label={t("profile.land_holding_short", "Land Holding")}
                 value={
                   draft.financial?.land_holding_size !== null && draft.financial?.land_holding_size !== undefined
-                    ? `${draft.financial.land_holding_size} Hectares`
-                    : "None"
+                    ? `${draft.financial.land_holding_size} ${t("profile.hectares", "Hectares")}`
+                    : t("val_label.NONE", "None")
                 }
               />
-              <Row label="BPL Card Holder" value={draft.financial?.is_bpl_card_holder ? "Yes" : "No"} />
+              <Row label={t("profile.bpl_holder", "BPL Card Holder")} value={draft.financial?.is_bpl_card_holder ? t("common.yes", "Yes") : t("common.no", "No")} />
               <Row
-                label="Income Tax Payer"
-                value={draft.financial?.is_income_tax_payer ? "Yes" : "No"}
+                label={t("profile.tax_payer", "Income Tax Payer")}
+                value={draft.financial?.is_income_tax_payer ? t("common.yes", "Yes") : t("common.no", "No")}
               />
             </Section>
 
             {/* Section 4 Review */}
-            <Section title="4. Social & Special Status" onEdit={() => setCurrentStep(4)}>
+            <Section title={t("profile.rev_sec4", "4. Social & Special Status")} onEdit={() => setCurrentStep(4)}>
               <Row
-                label="Social Category"
+                label={t("profile.social_category", "Social Category")}
                 value={
                   draft.demographic?.social_category === "OTHER"
-                    ? `Other (${draft.demographic?.other_social_category || "Not specified"})`
-                    : formatOption(SOCIAL_CATEGORIES, draft.demographic?.social_category)
+                    ? `${t("val_label.OTHER", "Other")} (${draft.demographic?.other_social_category || t("common.not_provided", "Not specified")})`
+                    : formatOption(SOCIAL_CATEGORIES, draft.demographic?.social_category, t)
                 }
               />
               <Row
-                label="Marital Status"
-                value={formatOption(MARITAL_STATUS_OPTIONS, draft.demographic?.marital_status)}
+                label={t("profile.marital_status", "Marital Status")}
+                value={formatOption(MARITAL_STATUS_OPTIONS, draft.demographic?.marital_status, t)}
               />
               <Row
-                label="Disability Status"
-                value={formatOption(DISABILITY_STATUS_OPTIONS, draft.demographic?.disability_status)}
+                label={t("profile.disability_status", "Disability Status")}
+                value={draft.demographic?.disability_status ? valueLabel(draft.demographic.disability_status, t) : formatOption(DISABILITY_STATUS_OPTIONS, draft.demographic?.disability_status, t)}
               />
               {draft.demographic?.disability_status !== "NONE" && (
                 <>
                   <Row
-                    label="Disability Type"
-                    value={formatOption(DISABILITY_TYPE_OPTIONS, draft.demographic?.disability_type)}
+                    label={t("profile.disability_type", "Disability Type")}
+                    value={formatOption(DISABILITY_TYPE_OPTIONS, draft.demographic?.disability_type, t)}
                   />
                   <Row
-                    label="Disability Percentage"
+                    label={t("profile.disability_pct_short", "Disability Percentage")}
                     value={
                       draft.demographic?.disability_percentage
                         ? `${draft.demographic.disability_percentage}%`
-                        : "Not provided"
+                        : t("common.not_provided", "Not provided")
                     }
                   />
-                  <Row label="UDID Number" value={draft.demographic?.udid_number} />
+                  <Row label={t("profile.udid_short", "UDID Number")} value={draft.demographic?.udid_number} notranslate />
                 </>
               )}
             </Section>
 
             {/* Section 5 Review */}
-            <Section title="5. Address & Location" onEdit={() => setCurrentStep(5)}>
+            <Section title={t("profile.rev_sec5", "5. Address & Location")} onEdit={() => setCurrentStep(5)}>
               <Row
-                label="Permanent Address"
+                label={t("profile.permanent_address", "Permanent Address")}
+                notranslate
                 value={[
                   draft.location?.address_line_1,
                   draft.location?.address_line_2,
@@ -2284,13 +2321,14 @@ export default function ProfilePage() {
                   draft.location?.pincode ? `PIN: ${draft.location.pincode}` : null,
                 ]
                   .filter(Boolean)
-                  .join(", ") || "Not provided"}
+                  .join(", ") || t("common.not_provided", "Not provided")}
               />
               <Row
-                label="Current Address"
+                label={t("profile.current_address", "Current Address")}
+                notranslate
                 value={
                   draft.location?.same_as_permanent
-                    ? "Same as permanent address"
+                    ? t("profile.same_as_permanent", "Same as permanent address")
                     : [
                         draft.location?.current_address?.address_line_1,
                         draft.location?.current_address?.address_line_2,
@@ -2302,34 +2340,34 @@ export default function ProfilePage() {
                           : null,
                       ]
                         .filter(Boolean)
-                        .join(", ") || "Not provided"
+                        .join(", ") || t("common.not_provided", "Not provided")
                 }
               />
-              <Row label="Area Type" value={draft.location?.area_type} />
+              <Row label={t("profile.area_type", "Area Type")} value={draft.location?.area_type ? valueLabel(draft.location.area_type, t) : null} />
             </Section>
 
             {/* Section 6 Review */}
-            <Section title="6. Specifics" onEdit={() => setCurrentStep(6)}>
-              <Row label="Occupation" value={draft.demographic?.occupation} />
+            <Section title={t("profile.rev_sec6", "6. Specifics")} onEdit={() => setCurrentStep(6)}>
+              <Row label={t("reg.occupation", "Occupation")} value={draft.demographic?.occupation} />
               {isStudent && (
                 <>
-                  <Row label="Accommodation" value={draft.demographic?.student_hostel_status} />
-                  <Row label="Admission Quota" value={draft.demographic?.student_admission_quota} />
+                  <Row label={t("profile.accommodation_short", "Accommodation")} value={draft.demographic?.student_hostel_status} />
+                  <Row label={t("profile.admission_quota_short", "Admission Quota")} value={draft.demographic?.student_admission_quota} />
                 </>
               )}
               {isFarmer && (
                 <>
-                  <Row label="Farmer Category" value={draft.demographic?.farmer_category} />
-                  <Row label="Irrigation" value={draft.demographic?.farmer_irrigation_type} />
-                  <Row label="Crops" value={draft.demographic?.farmer_crop_types} />
+                  <Row label={t("profile.farmer_category", "Farmer Category")} value={draft.demographic?.farmer_category} />
+                  <Row label={t("profile.irrigation_short", "Irrigation")} value={draft.demographic?.farmer_irrigation_type} />
+                  <Row label={t("profile.crops_short", "Crops")} value={draft.demographic?.farmer_crop_types} />
                 </>
               )}
               {isBusiness && (
                 <>
-                  <Row label="Business Nature" value={draft.demographic?.business_nature} />
+                  <Row label={t("profile.business_nature", "Business Nature")} value={draft.demographic?.business_nature} />
                   <Row
-                    label="MSME Registered"
-                    value={draft.demographic?.business_msme_registered ? "Yes" : "No"}
+                    label={t("profile.msme_short", "MSME Registered")}
+                    value={draft.demographic?.business_msme_registered ? t("common.yes", "Yes") : t("common.no", "No")}
                   />
                 </>
               )}
@@ -2351,12 +2389,14 @@ export default function ProfilePage() {
       <div className="flex flex-wrap items-center justify-between gap-4 mb-6 border-b border-line pb-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-display font-semibold text-ink">
-            {editing || status === "needs-profile" ? "Citizen Profile Wizard" : "My Profile"}
+            {editing || status === "needs-profile"
+              ? t("profile.title_wizard", "Citizen Profile Wizard")
+              : t("profile.title_view", "My Profile")}
           </h1>
           <p className="text-xs sm:text-sm text-ink-soft mb-0">
             {editing || status === "needs-profile"
-              ? "Complete your 7-step profile to unlock and apply for government welfare schemes & scholarships."
-              : "Canonical profile record for eligibility evaluation and scheme applications."}
+              ? t("profile.subtitle_wizard", "Complete your 7-step profile to unlock and apply for government welfare schemes & scholarships.")
+              : t("profile.subtitle_view", "Canonical profile record for eligibility evaluation and scheme applications.")}
           </p>
         </div>
 
@@ -2364,7 +2404,7 @@ export default function ProfilePage() {
           {!editing && status !== "needs-profile" ? (
             <>
               <Button to="/check-eligibility" size="sm">
-                Check Eligibility
+                {t("nav.check_eligibility", "Check Eligibility")}
               </Button>
               <Button
                 size="sm"
@@ -2375,7 +2415,7 @@ export default function ProfilePage() {
                   setCurrentStep(1);
                 }}
               >
-                Edit Profile
+                {t("profile.edit_profile", "Edit Profile")}
               </Button>
             </>
           ) : (
@@ -2391,7 +2431,7 @@ export default function ProfilePage() {
                 }
               }}
             >
-              {status === "needs-profile" ? "Exit" : "View Profile"}
+              {status === "needs-profile" ? t("profile.exit", "Exit") : t("profile.view_profile", "View Profile")}
             </Button>
           )}
         </div>
@@ -2400,7 +2440,7 @@ export default function ProfilePage() {
       {/* Notifications */}
       {error && (
         <div className="mb-6">
-          <ErrorState title="Notice" message={error} />
+          <ErrorState title={t("profile.notice_title", "Notice")} message={error} />
         </div>
       )}
       {saveSuccessMsg && (
@@ -2416,9 +2456,10 @@ export default function ProfilePage() {
           <div className="bg-white border border-line rounded-md p-4 shadow-xs">
             <div className="flex items-center justify-between text-xs font-semibold text-ink mb-2">
               <span>
-                Step {currentStep} of {WIZARD_STEPS.length}: {WIZARD_STEPS[currentStep - 1].name}
+                {t("profile.wizard_step_of", "Step {current} of {total}:", { current: currentStep, total: WIZARD_STEPS.length })}{" "}
+                {t(STEP_TITLE_KEYS[currentStep] || "profile.step_basic", WIZARD_STEPS[currentStep - 1].name)}
               </span>
-              <span>{Math.round((currentStep / WIZARD_STEPS.length) * 100)}% Completed</span>
+              <span>{t("profile.wizard_pct_completed", "{pct}% Completed", { pct: Math.round((currentStep / WIZARD_STEPS.length) * 100) })}</span>
             </div>
             <div className="w-full bg-paper rounded-full h-2 overflow-hidden mb-4">
               <div
@@ -2451,7 +2492,7 @@ export default function ProfilePage() {
                     }`}
                   >
                     <span className="block font-mono text-[10px]">{step.id}</span>
-                    <span className="hidden md:inline truncate block">{step.name}</span>
+                    <span className="hidden md:inline truncate block">{t(STEP_TITLE_KEYS[step.id] || "profile.step_basic", step.name)}</span>
                   </button>
                 );
               })}
@@ -2469,7 +2510,7 @@ export default function ProfilePage() {
               onClick={handlePrevStep}
               disabled={currentStep === 1 || savingDraft || submitting}
             >
-              ← Previous Step
+              {t("profile.prev_step", "← Previous Step")}
             </Button>
 
             <div className="flex items-center gap-3">
@@ -2479,7 +2520,7 @@ export default function ProfilePage() {
                 onClick={handleSaveDraft}
                 disabled={savingDraft || submitting}
               >
-                {savingDraft ? "Saving Draft..." : "Save Draft"}
+                {savingDraft ? t("profile.saving_draft", "Saving Draft...") : t("profile.save_draft", "Save Draft")}
               </Button>
 
               {currentStep < 7 ? (
@@ -2488,7 +2529,7 @@ export default function ProfilePage() {
                   onClick={handleNextStep}
                   disabled={savingDraft || submitting}
                 >
-                  Next Step →
+                  {t("profile.next_step", "Next Step →")}
                 </Button>
               ) : (
                 <Button
@@ -2496,7 +2537,7 @@ export default function ProfilePage() {
                   onClick={handleSubmitProfile}
                   disabled={savingDraft || submitting}
                 >
-                  {submitting ? "Submitting Profile..." : "Submit Profile ✓"}
+                  {submitting ? t("profile.submitting_profile", "Submitting Profile...") : t("profile.submit_profile", "Submit Profile ✓")}
                 </Button>
               )}
             </div>
@@ -2508,9 +2549,9 @@ export default function ProfilePage() {
           {savedAnswers && formSections && formSections.length > 0 && (
             <section>
               <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-                <h2 className="text-lg font-semibold mb-0">Eligibility Form Answers</h2>
+                <h2 className="text-lg font-semibold mb-0">{t("profile.elig_form_answers", "Eligibility Form Answers")}</h2>
                 <Button to="/check-eligibility?edit=1" size="sm" variant="secondary">
-                  Review &amp; Edit Answers
+                  {t("profile.review_edit_answers", "Review & Edit Answers")}
                 </Button>
               </div>
               <Card>
@@ -2529,7 +2570,7 @@ export default function ProfilePage() {
                           <Row
                             key={q.question_id}
                             label={q.question_text}
-                            value={formatAnswer(savedAnswers[q.question_code])}
+                            value={formatAnswer(savedAnswers[q.question_code], t)}
                           />
                         ))}
                       </dl>
@@ -2542,36 +2583,37 @@ export default function ProfilePage() {
 
           {/* Basic Personal Details */}
           <Section
-            title="Personal & Identity"
+            title={t("profile.personal_identity", "Personal & Identity")}
             onEdit={() => {
               setDraft(initProfileState(citizen, authenticatedEmail));
               setEditing(true);
               setCurrentStep(1);
             }}
           >
-            <Row label="Full Name" value={citizen.full_name} />
+            <Row label={t("profile.full_name", "Full Name")} value={citizen.full_name} notranslate />
             <Row
-              label="Date of Birth"
-              value={`${citizen.date_of_birth} (Age: ${calculateAge(citizen.date_of_birth) ?? "—"})`}
+              label={t("profile.dob", "Date of Birth")}
+              value={`${citizen.date_of_birth} (${t("reg.age_prefix", "Age:")} ${calculateAge(citizen.date_of_birth) ?? "—"})`}
+              notranslate
             />
-            <Row label="Gender" value={formatOption(GENDER_OPTIONS, citizen.gender)} />
+            <Row label={t("profile.gender", "Gender")} value={citizen.gender ? valueLabel(citizen.gender, t) : formatOption(GENDER_OPTIONS, citizen.gender, t)} />
             <Row
-              label="Citizen Category"
-              value={formatOption(CITIZEN_TYPE_OPTIONS, citizen.citizen_type)}
+              label={t("profile.citizen_category_label", "Citizen Category")}
+              value={citizen.citizen_type ? valueLabel(citizen.citizen_type, t) : formatOption(CITIZEN_TYPE_OPTIONS, citizen.citizen_type, t)}
             />
             <Row
-              label="Profile Types"
+              label={t("profile.profile_types_label", "Profile Types")}
               value={citizen.profile_types
-                ?.map((t) => PROFILE_TYPE_OPTIONS.find((o) => o.value === t)?.label || t)
+                ?.map((pt) => PROFILE_TYPE_OPTIONS.find((o) => o.value === pt)?.label || pt)
                 .join(", ")}
             />
-            <Row label="Mobile" value={citizen.mobile_number} />
-            <Row label="Registered Email" value={authenticatedEmail || citizen.email_id} />
+            <Row label={t("profile.mobile_short", "Mobile")} value={citizen.mobile_number} notranslate />
+            <Row label={t("profile.email", "Registered Email")} value={authenticatedEmail || citizen.email_id} notranslate />
           </Section>
 
           {/* Education Records */}
           <Section
-            title="Education Qualifications"
+            title={t("profile.edu_qualifications", "Education Qualifications")}
             onEdit={() => {
               setDraft(initProfileState(citizen, authenticatedEmail));
               setEditing(true);
@@ -2579,7 +2621,7 @@ export default function ProfilePage() {
             }}
           >
             {educationRecords.length === 0 ? (
-              <p className="text-xs text-ink-soft py-2">No education records on file.</p>
+              <p className="text-xs text-ink-soft py-2">{t("profile.no_edu_records_file", "No education records on file.")}</p>
             ) : (
               educationRecords.map((r, i) => {
                 const d = r.details || {};
@@ -2594,7 +2636,7 @@ export default function ProfilePage() {
                       d.cgpa ? `CGPA ${d.cgpa}/${d.cgpa_scale || 10}` : null,
                       r.percentage ? `${r.percentage}%` : null,
                       r.passing_year ? `Year ${r.passing_year}` : null,
-                      r.is_current ? "(Current)" : null,
+                      r.is_current ? `(${t("profile.current_course_tag", "Current")})` : null,
                     ]
                       .filter(Boolean)
                       .join(" · ")}
@@ -2606,7 +2648,7 @@ export default function ProfilePage() {
 
           {/* Financial Details */}
           <Section
-            title="Financial & Household"
+            title={t("profile.financial_household", "Financial & Household")}
             onEdit={() => {
               setDraft(initProfileState(citizen, authenticatedEmail));
               setEditing(true);
@@ -2614,48 +2656,49 @@ export default function ProfilePage() {
             }}
           >
             <Row
-              label="Annual Family Income"
+              label={t("profile.annual_income_label", "Annual Family Income")}
               value={
                 citizen.financial?.annual_income !== null && citizen.financial?.annual_income !== undefined
                   ? `₹${Number(citizen.financial.annual_income).toLocaleString("en-IN")}`
                   : null
               }
+              notranslate
             />
             <Row
-              label="Employment Status"
-              value={formatOption(EMPLOYMENT_STATUS_OPTIONS, citizen.financial?.employment_status)}
+              label={t("profile.employment_status", "Employment Status")}
+              value={citizen.financial?.employment_status ? valueLabel(citizen.financial.employment_status, t) : formatOption(EMPLOYMENT_STATUS_OPTIONS, citizen.financial?.employment_status, t)}
             />
             <Row
-              label="Income Source"
-              value={formatOption(INCOME_SOURCE_OPTIONS, citizen.financial?.income_source)}
+              label={t("profile.income_source", "Income Source")}
+              value={formatOption(INCOME_SOURCE_OPTIONS, citizen.financial?.income_source, t)}
             />
             <Row
-              label="Poverty Category"
-              value={formatOption(POVERTY_CATEGORY_OPTIONS, citizen.financial?.poverty_category)}
+              label={t("profile.poverty_cat_short", "Poverty Category")}
+              value={citizen.financial?.poverty_category ? valueLabel(citizen.financial.poverty_category, t) : formatOption(POVERTY_CATEGORY_OPTIONS, citizen.financial?.poverty_category, t)}
             />
-            <Row label="Family Size" value={citizen.demographic?.family_size} />
+            <Row label={t("reg.family_size", "Family Size")} value={citizen.demographic?.family_size} />
             <Row
-              label="Land Holding"
+              label={t("profile.land_holding_short", "Land Holding")}
               value={
                 citizen.financial?.land_holding_size !== null &&
                 citizen.financial?.land_holding_size !== undefined
-                  ? `${citizen.financial.land_holding_size} Hectares`
+                  ? `${citizen.financial.land_holding_size} ${t("profile.hectares", "Hectares")}`
                   : null
               }
             />
             <Row
-              label="BPL Card Holder"
-              value={citizen.financial?.is_bpl_card_holder ? "Yes" : "No"}
+              label={t("profile.bpl_holder", "BPL Card Holder")}
+              value={citizen.financial?.is_bpl_card_holder ? t("common.yes", "Yes") : t("common.no", "No")}
             />
             <Row
-              label="Income Tax Payer"
-              value={citizen.financial?.is_income_tax_payer ? "Yes" : "No"}
+              label={t("profile.tax_payer", "Income Tax Payer")}
+              value={citizen.financial?.is_income_tax_payer ? t("common.yes", "Yes") : t("common.no", "No")}
             />
           </Section>
 
           {/* Social Details */}
           <Section
-            title="Social & Special Categories"
+            title={t("profile.social_special", "Social & Special Categories")}
             onEdit={() => {
               setDraft(initProfileState(citizen, authenticatedEmail));
               setEditing(true);
@@ -2663,36 +2706,36 @@ export default function ProfilePage() {
             }}
           >
             <Row
-              label="Social Category"
+              label={t("profile.social_category", "Social Category")}
               value={
                 citizen.demographic?.social_category === "OTHER"
-                  ? `Other (${citizen.demographic?.type_specific_metadata?.other_social_category || "Not specified"})`
-                  : formatOption(SOCIAL_CATEGORIES, citizen.demographic?.social_category)
+                  ? `${t("val_label.OTHER", "Other")} (${citizen.demographic?.type_specific_metadata?.other_social_category || t("common.not_provided", "Not specified")})`
+                  : formatOption(SOCIAL_CATEGORIES, citizen.demographic?.social_category, t)
               }
             />
             <Row
-              label="Marital Status"
-              value={formatOption(MARITAL_STATUS_OPTIONS, citizen.demographic?.marital_status)}
+              label={t("profile.marital_status", "Marital Status")}
+              value={formatOption(MARITAL_STATUS_OPTIONS, citizen.demographic?.marital_status, t)}
             />
             <Row
-              label="Disability Status"
-              value={formatOption(DISABILITY_STATUS_OPTIONS, citizen.demographic?.disability_status)}
+              label={t("profile.disability_status", "Disability Status")}
+              value={citizen.demographic?.disability_status ? valueLabel(citizen.demographic.disability_status, t) : formatOption(DISABILITY_STATUS_OPTIONS, citizen.demographic?.disability_status, t)}
             />
-            <Row label="Disability Type" value={citizen.demographic?.type_specific_metadata?.disability_type} />
+            <Row label={t("profile.disability_type", "Disability Type")} value={citizen.demographic?.type_specific_metadata?.disability_type} />
             <Row
-              label="Disability Percentage"
+              label={t("profile.disability_pct_short", "Disability Percentage")}
               value={
                 citizen.demographic?.type_specific_metadata?.disability_percentage
                   ? `${citizen.demographic.type_specific_metadata.disability_percentage}%`
                   : null
               }
             />
-            <Row label="UDID Number" value={citizen.demographic?.type_specific_metadata?.udid_number} />
+            <Row label={t("profile.udid_short", "UDID Number")} value={citizen.demographic?.type_specific_metadata?.udid_number} notranslate />
           </Section>
 
           {/* Address & Location */}
           <Section
-            title="Address & Location"
+            title={t("profile.address_location", "Address & Location")}
             onEdit={() => {
               setDraft(initProfileState(citizen, authenticatedEmail));
               setEditing(true);
@@ -2700,7 +2743,8 @@ export default function ProfilePage() {
             }}
           >
             <Row
-              label="Permanent Address"
+              label={t("profile.permanent_address", "Permanent Address")}
+              notranslate
               value={[
                 citizen.location?.address_line_1,
                 citizen.location?.address_line_2,
@@ -2713,10 +2757,11 @@ export default function ProfilePage() {
                 .join(", ") || null}
             />
             <Row
-              label="Current Address"
+              label={t("profile.current_address", "Current Address")}
+              notranslate
               value={
                 citizen.location?.same_as_permanent
-                  ? "Same as permanent address"
+                  ? t("profile.same_as_permanent", "Same as permanent address")
                   : [
                       citizen.location?.current_address?.address_line_1,
                       citizen.location?.current_address?.address_line_2,
@@ -2728,10 +2773,10 @@ export default function ProfilePage() {
                         : null,
                     ]
                       .filter(Boolean)
-                      .join(", ") || "Not provided"
+                      .join(", ") || t("common.not_provided", "Not provided")
               }
             />
-            <Row label="Area Type" value={citizen.location?.area_type} />
+            <Row label={t("profile.area_type", "Area Type")} value={citizen.location?.area_type ? valueLabel(citizen.location.area_type, t) : null} />
           </Section>
         </div>
       )}

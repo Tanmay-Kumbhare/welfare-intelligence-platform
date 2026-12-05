@@ -4,8 +4,10 @@ import Button from "../components/ui/Button";
 import Card from "../components/ui/Card";
 import Badge from "../components/ui/Badge";
 import { LoadingState, ErrorState } from "../components/ui/StatusStates";
+import { useLanguage } from "../i18n/LanguageContext";
 import { authService, citizenService, documentService } from "../services/api";
 import { getStoredCitizenId, clearStoredCitizenId } from "../utils/citizenStorage";
+import { documentLabel } from "../utils/ruleFormat";
 
 const fileToBase64 = (file) => new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -15,12 +17,14 @@ const fileToBase64 = (file) => new Promise((resolve, reject) => {
 });
 
 function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
+  const { t, language } = useLanguage();
   const [file, setFile] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState(null);
   const [uploadSuccess, setUploadSuccess] = useState(null);
   const doc = requirement.document;
+  const reqName = language === "en" ? (requirement.name || documentLabel(requirement.type, t)) : (documentLabel(requirement.type, t) || requirement.name);
 
   const handleFileChange = (e) => {
     if (e.target.files && e.target.files.length > 0) {
@@ -44,10 +48,10 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
         content_base64: base64,
       });
       setFile(null);
-      setUploadSuccess("Document uploaded successfully.");
+      setUploadSuccess(t("docs.upload_success"));
       onUploadComplete();
     } catch (err) {
-      setError(err?.response?.data?.detail || "Upload failed. Please check the file and try again.");
+      setError(err?.response?.data?.detail || t("docs.upload_failed"));
     } finally {
       setUploading(false);
     }
@@ -56,7 +60,7 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
   const handleDelete = async () => {
     if (!doc?.document_id || deleting || uploading) return;
     const confirmed = window.confirm(
-      `Are you sure you want to delete your uploaded ${requirement.name}?`
+      t("docs.confirm_delete", { name: reqName })
     );
     if (!confirmed) return;
 
@@ -68,7 +72,7 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
       setFile(null);
       onUploadComplete();
     } catch (err) {
-      setError(err?.response?.data?.detail || "Failed to delete document.");
+      setError(err?.response?.data?.detail || t("docs.delete_failed"));
     } finally {
       setDeleting(false);
     }
@@ -79,43 +83,43 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h3 className="text-lg font-medium text-ink flex items-center gap-2">
-            {requirement.name}
+            {reqName}
             {requirement.required ? (
-              <Badge variant="excl">REQUIRED</Badge>
+              <Badge variant="excl">{t("common.required").toUpperCase()}</Badge>
             ) : (
-              <Badge variant="neutral">OPTIONAL</Badge>
+              <Badge variant="neutral">{t("common.optional").toUpperCase()}</Badge>
             )}
           </h3>
           
           <div className="mt-4">
             {doc ? (
               <div>
-                <p className="text-sm font-mono text-ink-soft mb-1">Status:</p>
+                <p className="text-sm font-mono text-ink-soft mb-1">{t("docs.status_label")}</p>
                 <div className="flex items-center gap-2">
                   {doc.validation_status === "VALID" && <CheckCircle className="h-5 w-5 text-ok" />}
                   {doc.validation_status === "INVALID" && <XCircle className="h-5 w-5 text-excl" />}
                   {doc.validation_status === "REVIEW_REQUIRED" && <Clock className="h-5 w-5 text-accent-ink" />}
                   {doc.validation_status === "PENDING" && <Clock className="h-5 w-5 text-ink-soft" />}
                   <span className={doc.validation_status === "INVALID" ? "text-excl-ink font-medium" : doc.validation_status === "REVIEW_REQUIRED" ? "text-accent-ink font-medium" : "text-ink font-medium"}>
-                    {doc.validation_status === "VALID" ? "Valid" : doc.validation_status === "INVALID" ? "Incorrect document" : doc.validation_status === "REVIEW_REQUIRED" ? "Review Required" : "Uploaded"}
+                    {doc.validation_status === "VALID" ? t("docs.status_valid") : doc.validation_status === "INVALID" ? t("docs.status_invalid") : doc.validation_status === "REVIEW_REQUIRED" ? t("docs.status_review") : t("docs.status_uploaded")}
                   </span>
                 </div>
                 
                 <div className="mt-3 text-sm flex items-center gap-2">
-                  <span className="font-semibold text-ink-soft">Detected type:</span>
-                  <span className="text-ink font-medium">{doc.detected_type.replace(/_/g, ' ')}</span>
+                  <span className="font-semibold text-ink-soft">{t("docs.detected_type")}</span>
+                  <span className="text-ink font-medium">{language === "en" ? doc.detected_type : documentLabel(doc.detected_type, t)}</span>
                 </div>
 
                 <div className="mt-2 text-sm text-ink bg-surface p-3 rounded border border-line">
-                  <p className="font-semibold mb-1">Validation message:</p>
+                  <p className="font-semibold mb-1">{t("docs.validation_msg")}</p>
                   <span className={doc.validation_status === "INVALID" ? "text-excl-ink" : "text-ink"}>{doc.validation_message}</span>
                 </div>
                 
-                <div className="text-xs text-ink-soft mt-3">File: {doc.original_filename}</div>
+                <div className="text-xs text-ink-soft mt-3 notranslate" translate="no">{t("docs.file_label")} {doc.original_filename}</div>
               </div>
             ) : (
               <p className="text-sm text-ink-soft flex items-center gap-2">
-                <XCircle className="h-4 w-4 text-ink-soft" /> Not uploaded
+                <XCircle className="h-4 w-4 text-ink-soft" /> {t("docs.not_uploaded_label", "Not uploaded")}
               </p>
             )}
           </div>
@@ -125,14 +129,14 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
           <input 
             type="file" 
             id={`file-${requirement.type}`} 
-            aria-label={`Upload ${requirement.name}`}
+            aria-label={`Upload ${reqName}`}
             className="text-sm text-ink-soft file:mr-4 file:py-2 file:px-4 file:rounded file:border-0 file:text-sm file:font-medium file:bg-surface file:text-ink hover:file:bg-line cursor-pointer disabled:opacity-50"
             onChange={handleFileChange}
             disabled={uploading || deleting}
           />
           {file && (
             <Button onClick={handleUpload} disabled={uploading || deleting}>
-              {uploading ? "Uploading..." : doc ? "Replace Document" : "Upload Document"}
+              {uploading ? t("docs.uploading") : doc ? t("docs.replace") : t("docs.upload")}
             </Button>
           )}
           {doc && (
@@ -143,7 +147,7 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
               disabled={uploading || deleting}
               className="mt-1"
             >
-              {deleting ? "Deleting..." : "Delete Document"}
+              {deleting ? t("docs.deleting") : t("docs.delete")}
             </Button>
           )}
           {uploadSuccess && <p className="text-xs text-ok-ink mt-1 font-medium">{uploadSuccess}</p>}
@@ -155,6 +159,7 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
 }
 
 export default function DocumentsPage() {
+  const { t } = useLanguage();
   const [identity, setIdentity] = useState(null);
   const [requirements, setRequirements] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -201,8 +206,8 @@ export default function DocumentsPage() {
     loadCitizen();
   }, []);
 
-  if (loading) return <LoadingState label="Loading your document requirements..." />;
-  if (!identity) return <ErrorState title="Profile not found" message="Please create a citizen profile first." />;
+  if (loading) return <LoadingState label={t("docs.loading")} />;
+  if (!identity) return <ErrorState title={t("docs.profile_not_found")} message={t("docs.create_profile_first")} />;
   if (error) return <ErrorState title="Error" message={error} />;
 
   let totalRequired = 0;
@@ -233,33 +238,32 @@ export default function DocumentsPage() {
   return (
     <div className="max-w-[800px]">
       <header className="border-b border-line pb-7 mb-8">
-        <h1 className="text-[32px] leading-tight mb-3">Your Documents</h1>
+        <h1 className="text-[32px] leading-tight mb-3">{t("docs.title")}</h1>
         <p className="max-w-[68ch] mb-3">
-          Upload documents required for your profile type. 
-          The system will automatically verify whether the correct document type was provided.
+          {t("docs.subtitle")}
         </p>
       </header>
 
       {totalRequired > 0 && (
         <Card className="mb-8 bg-surface border-accent">
-          <h3 className="text-lg font-semibold mb-3">Required Documents Summary</h3>
-          <p className="text-sm text-ink-soft mb-4">{totalRequired} total required document{totalRequired !== 1 ? 's' : ''}</p>
+          <h3 className="text-lg font-semibold mb-3">{t("docs.summary_title")}</h3>
+          <p className="text-sm text-ink-soft mb-4">{t("docs.summary_total", { count: totalRequired })}</p>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
             <div className="flex items-center gap-2">
               <CheckCircle className="h-4 w-4 text-ok" />
-              <span>{validCount} valid</span>
+              <span>{t("docs.valid_count", { count: validCount })}</span>
             </div>
             <div className="flex items-center gap-2">
               <XCircle className="h-4 w-4 text-excl" />
-              <span>{invalidCount} invalid</span>
+              <span>{t("docs.invalid_count", { count: invalidCount })}</span>
             </div>
             <div className="flex items-center gap-2">
               <Clock className="h-4 w-4 text-accent-ink" />
-              <span>{reviewCount} review required</span>
+              <span>{t("docs.review_count", { count: reviewCount })}</span>
             </div>
             <div className="flex items-center gap-2">
               <span className="h-4 w-4 rounded-full border border-ink-soft flex-shrink-0" />
-              <span>{notUploadedCount} not uploaded</span>
+              <span>{t("docs.not_uploaded_count", { count: notUploadedCount })}</span>
             </div>
           </div>
         </Card>
@@ -268,10 +272,10 @@ export default function DocumentsPage() {
       {Object.entries(requirements || {}).map(([domain, reqs]) => (
         <section key={domain} className="mb-10">
           <h2 className="text-2xl mb-4 font-semibold text-ink border-b border-line pb-2">
-            {domain} Documents
+            {t("docs.section_suffix", { domain })}
           </h2>
           {reqs.length === 0 ? (
-            <p className="text-ink-soft text-sm">No documents required for this section.</p>
+            <p className="text-ink-soft text-sm">{t("docs.none_required")}</p>
           ) : (
             <div className="space-y-4">
               {reqs.map((req) => (

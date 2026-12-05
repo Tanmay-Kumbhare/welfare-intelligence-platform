@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import Card from "../ui/Card";
 import Badge from "../ui/Badge";
 import Button from "../ui/Button";
+import { useLanguage } from "../../i18n/LanguageContext";
 import { citizenService } from "../../services/api";
 import {
   AlertTriangle,
@@ -94,6 +95,7 @@ function getSeverityBadge(severity) {
  * - Safe for guest/unauthenticated users (does not call API if citizenId is falsy).
  */
 export default function ProfileAuditAlert({ citizenId, className = "" }) {
+  const { t } = useLanguage();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -156,7 +158,7 @@ export default function ProfileAuditAlert({ citizenId, className = "" }) {
       <Card className={`mb-6 border-line ${className}`}>
         <div className="flex items-center gap-3 text-ink-soft text-sm">
           <RefreshCw className="h-4 w-4 animate-spin text-accent-ink" />
-          <span>Auditing profile consistency and record freshness...</span>
+          <span>{t("audit.loading")}</span>
         </div>
       </Card>
     );
@@ -168,7 +170,7 @@ export default function ProfileAuditAlert({ citizenId, className = "" }) {
         <div className="flex items-start gap-3">
           <AlertCircle className="h-5 w-5 text-excl flex-shrink-0 mt-0.5" />
           <div>
-            <h3 className="font-medium text-ink text-sm">Profile Audit Unavailable</h3>
+            <h3 className="font-medium text-ink text-sm">{t("audit.unavailable")}</h3>
             <p className="text-xs text-ink-soft mt-1">{error}</p>
           </div>
         </div>
@@ -190,10 +192,9 @@ export default function ProfileAuditAlert({ citizenId, className = "" }) {
         <div className="flex items-start gap-3">
           <CheckCircle className="h-5 w-5 text-ok flex-shrink-0 mt-0.5" />
           <div>
-            <h3 className="font-medium text-ink text-sm">Profile Consistent & Up-to-Date</h3>
+            <h3 className="font-medium text-ink text-sm">{t("audit.healthy_title")}</h3>
             <p className="text-xs text-ink-soft mt-1">
-              {summary.summary_message ||
-                "No conflicting records, stale facts, or critical missing information detected."}
+              {summary.summary_message || t("audit.healthy_default")}
             </p>
           </div>
         </div>
@@ -223,7 +224,7 @@ export default function ProfileAuditAlert({ citizenId, className = "" }) {
           </div>
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-lg font-semibold text-ink m-0">Profile Attention Required</h2>
+              <h2 className="text-lg font-semibold text-ink m-0">{t("audit.attention_title")}</h2>
               <Badge variant="excl">{`${summary.total_issues} Item${summary.total_issues !== 1 ? "s" : ""}`}</Badge>
             </div>
             <p className="text-sm text-ink-soft mt-1">
@@ -241,7 +242,7 @@ export default function ProfileAuditAlert({ citizenId, className = "" }) {
             className="flex items-center gap-1.5"
             aria-expanded={isExpanded}
           >
-            <span>{isExpanded ? "Hide Details" : "Review Issues"}</span>
+            <span>{isExpanded ? t("audit.hide_details") : t("audit.review_issues")}</span>
             {isExpanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
           </Button>
         </div>
@@ -279,35 +280,33 @@ export default function ProfileAuditAlert({ citizenId, className = "" }) {
       {isExpanded && (
         <div className="mt-5 pt-5 border-t border-line space-y-4">
           <div className="text-xs text-ink-soft bg-surface border border-line p-3 rounded">
-            <strong>Audit Note:</strong> Findings highlight discrepancies, outdated declarations,
-            or missing attributes across your records. They indicate areas where keeping your
-            profile updated ensures complete and accurate welfare eligibility assessments.
+            {t("audit.note")}
           </div>
 
           {/* Render grouped issues */}
           {confirmedConflicts.length > 0 && (
-            <IssueGroupSection title="Confirmed Conflicts" issues={confirmedConflicts} />
+            <IssueGroupSection title={t("audit.confirmed_conflicts")} issues={confirmedConflicts} />
           )}
 
           {possibleConflicts.length > 0 && (
-            <IssueGroupSection title="Possible Conflicts" issues={possibleConflicts} />
+            <IssueGroupSection title={t("audit.possible_conflicts")} issues={possibleConflicts} />
           )}
 
           {staleFacts.length > 0 && (
-            <IssueGroupSection title="Outdated / Stale Information" issues={staleFacts} />
+            <IssueGroupSection title={t("audit.stale_facts")} issues={staleFacts} />
           )}
 
           {missingInfo.length > 0 && (
-            <IssueGroupSection title="Missing Profile Information" issues={missingInfo} />
+            <IssueGroupSection title={t("audit.missing_info")} issues={missingInfo} />
           )}
 
           {otherIssues.length > 0 && (
-            <IssueGroupSection title="Other Profile Findings" issues={otherIssues} />
+            <IssueGroupSection title={t("audit.other_findings")} issues={otherIssues} />
           )}
 
           <div className="pt-2 flex justify-end">
             <Button to="/profile" variant="primary" size="sm">
-              Update Profile in Settings →
+              {t("audit.update_profile")}
             </Button>
           </div>
         </div>

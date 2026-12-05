@@ -3,18 +3,10 @@ import Button from "../ui/Button";
 import { ErrorState, LoadingState } from "../ui/StatusStates";
 import { authService } from "../../services/api";
 import { getUser, saveUser } from "../../services/auth";
+import { useLanguage } from "../../i18n/LanguageContext";
 
-/**
- * UX gate for the /admin route subtree. The real security boundary is the
- * backend require_admin dependency (403 for citizens) — this gate just
- * renders a friendly "not authorized" state instead of letting admins-only
- * pages fail on their first API call.
- *
- * Usage: wrap the admin layout component with it (<AdminGate><AdminLayout/>
- * </AdminGate>). When authorized it renders `children` — NOT <Outlet/> —
- * so the layout markup itself is preserved.
- */
 export default function AdminGate({ children }) {
+  const { t } = useLanguage();
   const [status, setStatus] = useState("loading"); // loading | admin | forbidden
 
   useEffect(() => {
@@ -38,15 +30,15 @@ export default function AdminGate({ children }) {
   }, []);
 
   if (status === "loading") {
-    return <LoadingState label="Checking your access..." />;
+    return <LoadingState label={t("auth.checking_access")} />;
   }
 
   if (status === "forbidden") {
     return (
       <ErrorState
-        title="Not authorized"
-        message="This area is restricted to platform administrators. If you believe you should have access, ask an existing admin to grant your account the ADMIN role."
-        action={<Button to="/" variant="secondary">Back to home</Button>}
+        title={t("auth.not_authorized_title")}
+        message={t("auth.not_authorized_msg")}
+        action={<Button to="/" variant="secondary">{t("common.back_home")}</Button>}
       />
     );
   }

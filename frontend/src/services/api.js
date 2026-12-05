@@ -307,5 +307,10 @@ export const formSubmissionService = {
   },
 };
 
+export const translationService = {
+  getLanguages: () => cachedGet(api, "/translate/languages"),
+  resolve: (payload) => api.post("/translate/resolve", payload),
+};
+
 export { api };
 export default api;

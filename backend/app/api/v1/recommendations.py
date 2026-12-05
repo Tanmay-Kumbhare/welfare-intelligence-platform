@@ -1,10 +1,12 @@
+import base64
+import gzip
 import hashlib
 import json
 import uuid
 from datetime import date, datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import String, cast, func, select
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,6 +34,67 @@ from app.repositories.scheme_repository import SchemeRepository
 from app.schemas.assessment import RecommendationsResponse, RecommendationItem
 
 router = APIRouter()
+
+RECOMMENDATIONS_GZIP_COMPRESSLEVEL = 4
+
+
+def _accepts_gzip(request: Request | None) -> bool:
+    """Return True if the request Accept-Encoding header allows gzip (q > 0)."""
+    if request is None:
+        return False
+    header = request.headers.get("accept-encoding", "")
+    if not header:
+        return False
+    for raw_part in header.split(","):
+        part = raw_part.strip()
+        if not part:
+            continue
+        encoding, *params = [p.strip().lower() for p in part.split(";")]
+        if encoding != "gzip":
+            continue
+        for param in params:
+            if param.startswith("q="):
+                try:
+                    return float(param[2:]) > 0.0
+                except ValueError:
+                    return True
+        return True
+    return False
+
+
+def _build_recommendations_http_response(
+    *,
+    raw_json_bytes: bytes | None = None,
+    gz_bytes: bytes | None = None,
+    accepts_gzip: bool,
+) -> Response:
+    """Serve pre-serialized JSON or pre-compressed gzip without Pydantic re-encoding."""
+    if accepts_gzip:
+        compressed = gz_bytes
+        if compressed is None:
+            if raw_json_bytes is None:
+                raise ValueError("Either raw_json_bytes or gz_bytes must be provided")
+            compressed = gzip.compress(
+                raw_json_bytes, compresslevel=RECOMMENDATIONS_GZIP_COMPRESSLEVEL
+            )
+        return Response(
+            content=compressed,
+            media_type="application/json",
+            headers={
+                "Content-Encoding": "gzip",
+                "Vary": "Accept-Encoding",
+            },
+        )
+    plain = raw_json_bytes
+    if plain is None:
+        if gz_bytes is None:
+            raise ValueError("Either raw_json_bytes or gz_bytes must be provided")
+        plain = gzip.decompress(gz_bytes)
+    return Response(
+        content=plain,
+        media_type="application/json",
+        headers={"Vary": "Accept-Encoding"},
+    )
 
 
 def _to_utc(dt: datetime | None) -> datetime | None:
@@ -214,6 +277,7 @@ async def _compute_recommendations_freshness_fingerprint(
 @router.get("/{citizen_id}", response_model=RecommendationsResponse)
 async def get_citizen_recommendations(
     citizen_id: uuid.UUID,
+    request: Request = None,  # type: ignore[assignment]
     db: AsyncSession = Depends(get_db),
     user: UserAccount = Depends(get_authenticated_user),
 ) -> Any:
@@ -232,6 +296,7 @@ async def get_citizen_recommendations(
     if not citizen:
         raise HTTPException(status_code=404, detail="Citizen not found")
 
+    accepts_gzip = _accepts_gzip(request)
     ref_date = datetime.now(timezone.utc).date()
     can_use_cache = not session_has_uncommitted_writes(db)
     cache_key = recommendations_key(citizen_id)
@@ -243,7 +308,11 @@ async def get_citizen_recommendations(
             isinstance(cached, dict)
             and cached.get("cache_version") == RECOMMENDATIONS_CACHE_VERSION
             and cached.get("citizen_id") == str(citizen_id)
-            and isinstance(cached.get("response"), dict)
+            and (
+                isinstance(cached.get("response_gzip_b64"), str)
+                or isinstance(cached.get("response_json"), str)
+                or isinstance(cached.get("response"), dict)
+            )
         ):
             return False
         nonlocal verified_fingerprint
@@ -496,7 +565,13 @@ async def get_citizen_recommendations(
         )
 
     if not can_use_cache:
-        return await _compute_recommendations_response()
+        computed = await _compute_recommendations_response()
+        if request is None:
+            return computed
+        return _build_recommendations_http_response(
+            raw_json_bytes=computed.model_dump_json().encode("utf-8"),
+            accepts_gzip=accepts_gzip,
+        )
 
     async def _compute_envelope() -> dict[str, Any]:
         nonlocal verified_fingerprint
@@ -505,11 +580,15 @@ async def get_citizen_recommendations(
             verified_fingerprint = await _compute_recommendations_freshness_fingerprint(
                 db, citizen, ref_date
             )
+        raw_json_bytes = response.model_dump_json().encode("utf-8")
+        gz_bytes = gzip.compress(
+            raw_json_bytes, compresslevel=RECOMMENDATIONS_GZIP_COMPRESSLEVEL
+        )
         return {
             "cache_version": RECOMMENDATIONS_CACHE_VERSION,
             "citizen_id": str(citizen_id),
             "freshness_fingerprint": verified_fingerprint,
-            "response": response.model_dump(mode="json"),
+            "response_gzip_b64": base64.b64encode(gz_bytes).decode("ascii"),
         }
 
     envelope = await cache.singleflight_get_or_set(
@@ -519,5 +598,41 @@ async def get_citizen_recommendations(
         validate_cached=_validate_cached_rec,
         epoch_keys=(citizen_epoch_key, KEY_RECOMMENDATIONS_GLOBAL_EPOCH),
     )
-    return RecommendationsResponse.model_validate(envelope["response"])
+
+    if isinstance(envelope, dict):
+        if isinstance(envelope.get("response_gzip_b64"), str):
+            try:
+                gz_bytes = base64.b64decode(envelope["response_gzip_b64"])
+                if request is None:
+                    return RecommendationsResponse.model_validate_json(
+                        gzip.decompress(gz_bytes)
+                    )
+                return _build_recommendations_http_response(
+                    gz_bytes=gz_bytes, accepts_gzip=accepts_gzip
+                )
+            except Exception:
+                pass
+        if isinstance(envelope.get("response_json"), str):
+            if request is None:
+                return RecommendationsResponse.model_validate_json(envelope["response_json"])
+            return _build_recommendations_http_response(
+                raw_json_bytes=envelope["response_json"].encode("utf-8"),
+                accepts_gzip=accepts_gzip,
+            )
+        if isinstance(envelope.get("response"), dict):
+            fallback_model = RecommendationsResponse.model_validate(envelope["response"])
+            if request is None:
+                return fallback_model
+            return _build_recommendations_http_response(
+                raw_json_bytes=fallback_model.model_dump_json().encode("utf-8"),
+                accepts_gzip=accepts_gzip,
+            )
+
+    computed = await _compute_recommendations_response()
+    if request is None:
+        return computed
+    return _build_recommendations_http_response(
+        raw_json_bytes=computed.model_dump_json().encode("utf-8"),
+        accepts_gzip=accepts_gzip,
+    )
 

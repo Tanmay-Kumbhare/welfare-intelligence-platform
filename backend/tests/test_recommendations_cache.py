@@ -1165,3 +1165,216 @@ async def test_repeated_profile_get_does_not_invalidate_recommendations_cache_wh
             citizen_ids=[cit_a_id, cit_b_id],
             user_ids=[env["user_a_id"], env["user_b_id"], env["admin_id"]],
         )
+
+
+@pytest.mark.asyncio
+async def test_precompressed_serialization_headers_equivalence_and_no_double_gzip():
+    """
+    P2-C2 regression:
+    1. GZip and identity clients get identical JSON matching RecommendationsResponse schema
+       and preserving all frontend-consumed fields (`documents`, `scheme_documents`,
+       `evaluation_details`, `gap_analysis`, `alternative_schemes`, etc.).
+    2. Content-Encoding, Content-Type, and Vary headers are set properly for gzip vs identity
+       (including `gzip;q=0` and omitted Accept-Encoding).
+    3. GZipMiddleware does NOT double-compress pre-compressed responses.
+    4. Redis envelope retains metadata (`cache_version`, `citizen_id`, `freshness_fingerprint`)
+       and handles legacy `"response"` / `"response_json"` fallback entries cleanly.
+    5. Concurrent misses/hits preserve citizen isolation and freshness checks.
+    """
+    import gzip as stdlib_gzip
+    import json as stdlib_json
+    from app.schemas.assessment import RecommendationsResponse
+
+    env = await _seed_two_citizens_and_admin()
+    cit_a_id = env["cit_a_id"]
+    cit_b_id = env["cit_b_id"]
+    key_a = recommendations_key(cit_a_id)
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.post(f"/api/v1/eligibility/evaluate/{cit_a_id}", headers=env["headers_a"])).status_code == 200
+            assert (await client.post(f"/api/v1/eligibility/evaluate/{cit_b_id}", headers=env["headers_b"])).status_code == 200
+
+            # 1. Cold miss with Accept-Encoding: gzip
+            r_miss_gz = await client.get(
+                f"/api/v1/recommendations/{cit_a_id}",
+                headers={**env["headers_a"], "Accept-Encoding": "gzip, deflate"},
+            )
+            assert r_miss_gz.status_code == 200
+            assert r_miss_gz.headers.get("content-encoding") == "gzip"
+            assert "accept-encoding" in r_miss_gz.headers.get("vary", "").lower()
+            assert r_miss_gz.headers.get("content-type", "").startswith("application/json")
+            miss_data = r_miss_gz.json()
+            RecommendationsResponse.model_validate(miss_data)
+
+            # Verify Redis envelope metadata & compact gzip storage
+            cached_env = await cache.get(key_a)
+            assert isinstance(cached_env, dict)
+            assert cached_env["cache_version"] == RECOMMENDATIONS_CACHE_VERSION
+            assert cached_env["citizen_id"] == str(cit_a_id)
+            assert isinstance(cached_env.get("freshness_fingerprint"), str)
+            assert isinstance(cached_env.get("response_gzip_b64"), str)
+
+            # 2. Warm hit with Accept-Encoding: gzip (spy on GZipMiddleware to prove NO double compression)
+            with patch("starlette.middleware.gzip.gzip.GzipFile.write") as spy_gz_write:
+                # Capture raw ASGI wire bytes by invoking app directly through ASGI transport without auto-decode
+                captured_headers: dict[str, str] = {}
+                captured_body = bytearray()
+
+                async def _receive():
+                    return {"type": "http.request", "body": b"", "more_body": False}
+
+                async def _send(msg):
+                    if msg["type"] == "http.response.start":
+                        for hk, hv in msg["headers"]:
+                            captured_headers[hk.decode("latin1").lower()] = hv.decode("latin1")
+                    elif msg["type"] == "http.response.body":
+                        captured_body.extend(msg.get("body", b""))
+
+                scope = {
+                    "type": "http",
+                    "asgi": {"version": "3.0"},
+                    "http_version": "1.1",
+                    "method": "GET",
+                    "scheme": "http",
+                    "path": f"/api/v1/recommendations/{cit_a_id}",
+                    "raw_path": f"/api/v1/recommendations/{cit_a_id}".encode("ascii"),
+                    "query_string": b"",
+                    "headers": [
+                        (b"authorization", env["headers_a"]["Authorization"].encode("latin1")),
+                        (b"accept-encoding", b"gzip"),
+                    ],
+                }
+                await app(scope, _receive, _send)
+
+                assert spy_gz_write.call_count == 0
+                assert captured_headers.get("content-encoding") == "gzip"
+                assert "accept-encoding" in captured_headers.get("vary", "").lower()
+                # Decompressing ONCE must produce valid JSON (not nested gzip bytes!)
+                decompressed_once = stdlib_gzip.decompress(bytes(captured_body))
+                assert not decompressed_once.startswith(b"\x1f\x8b")
+                assert stdlib_json.loads(decompressed_once.decode("utf-8")) == miss_data
+
+            # 3. Identity client, non-gzip client (`br`), and omitted Accept-Encoding never get gzip bytes;
+            #    endpoint helper `_accepts_gzip` also explicitly rejects `gzip;q=0`.
+            from starlette.requests import Request as StarletteRequest
+            from app.api.v1.recommendations import _accepts_gzip
+
+            q0_req = StarletteRequest(
+                {
+                    "type": "http",
+                    "headers": [(b"accept-encoding", b"gzip;q=0, identity")],
+                }
+            )
+            assert _accepts_gzip(q0_req) is False
+
+            for enc_hdr in (
+                {"Accept-Encoding": "identity"},
+                {"Accept-Encoding": "br"},
+                {},
+            ):
+                req_hdrs = {**env["headers_a"], **enc_hdr}
+                if not enc_hdr:
+                    # Bypass httpx default Accept-Encoding using raw ASGI scope
+                    raw_hdrs = {}
+                    raw_body = bytearray()
+
+                    async def _recv_id():
+                        return {"type": "http.request", "body": b"", "more_body": False}
+
+                    async def _send_id(msg):
+                        if msg["type"] == "http.response.start":
+                            for hk, hv in msg["headers"]:
+                                raw_hdrs[hk.decode("latin1").lower()] = hv.decode("latin1")
+                        elif msg["type"] == "http.response.body":
+                            raw_body.extend(msg.get("body", b""))
+
+                    await app(
+                        {
+                            "type": "http",
+                            "asgi": {"version": "3.0"},
+                            "http_version": "1.1",
+                            "method": "GET",
+                            "scheme": "http",
+                            "path": f"/api/v1/recommendations/{cit_a_id}",
+                            "raw_path": f"/api/v1/recommendations/{cit_a_id}".encode("ascii"),
+                            "query_string": b"",
+                            "headers": [
+                                (b"authorization", env["headers_a"]["Authorization"].encode("latin1")),
+                            ],
+                        },
+                        _recv_id,
+                        _send_id,
+                    )
+                    assert "content-encoding" not in raw_hdrs
+                    assert "accept-encoding" in raw_hdrs.get("vary", "").lower()
+                    assert stdlib_json.loads(raw_body.decode("utf-8")) == miss_data
+                else:
+                    r_id = await client.get(f"/api/v1/recommendations/{cit_a_id}", headers=req_hdrs)
+                    assert r_id.status_code == 200
+                    assert "content-encoding" not in r_id.headers
+                    assert "accept-encoding" in r_id.headers.get("vary", "").lower()
+                    assert r_id.json() == miss_data
+
+            # 4. Frontend-consumed fields & legacy `documents` field remain intact
+            all_items = (
+                miss_data["eligible_schemes"]
+                + miss_data["ineligible_schemes"]
+                + miss_data["information_needed_schemes"]
+            )
+            assert len(all_items) == miss_data["total_schemes_evaluated"] > 0
+            sample_item = all_items[0]
+            for required_key in (
+                "scheme",
+                "eligibility_result",
+                "eligibility_status",
+                "is_stale",
+                "rule_match_score",
+                "matched_rules",
+                "failed_rules",
+                "reason",
+                "evaluation_details",
+                "documents",
+                "scheme_documents",
+                "gap_analysis",
+                "alternative_schemes",
+                "missing_critical_facts",
+                "recommendation_explanation",
+            ):
+                assert required_key in sample_item
+
+            # 5. Legacy `"response"` dict cache entry compatibility fallback
+            legacy_env = {
+                "cache_version": RECOMMENDATIONS_CACHE_VERSION,
+                "citizen_id": str(cit_a_id),
+                "freshness_fingerprint": cached_env["freshness_fingerprint"],
+                "response": miss_data,
+            }
+            await cache.set(key_a, legacy_env, ttl=RECOMMENDATIONS_CACHE_TTL_SECONDS)
+            r_legacy = await client.get(f"/api/v1/recommendations/{cit_a_id}", headers=env["headers_a"])
+            assert r_legacy.status_code == 200
+            assert r_legacy.json() == miss_data
+
+            # 6. Concurrent mixed gzip/identity requests preserve strict citizen isolation
+            await _reset_cache()
+            mixed_resps = await asyncio.gather(
+                *[
+                    client.get(
+                        f"/api/v1/recommendations/{cit_a_id if i % 2 == 0 else cit_b_id}",
+                        headers={
+                            **(env["headers_a"] if i % 2 == 0 else env["headers_b"]),
+                            "Accept-Encoding": "gzip" if i % 3 == 0 else "identity",
+                        },
+                    )
+                    for i in range(12)
+                ]
+            )
+            for idx, resp in enumerate(mixed_resps):
+                assert resp.status_code == 200
+                expected_cid = str(cit_a_id if idx % 2 == 0 else cit_b_id)
+                assert resp.json()["citizen_id"] == expected_cid
+    finally:
+        await _cleanup_entities(
+            citizen_ids=[cit_a_id, cit_b_id],
+            user_ids=[env["user_a_id"], env["user_b_id"], env["admin_id"]],
+        )

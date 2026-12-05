@@ -1,5 +1,5 @@
 import { NavLink, Outlet, Link as RouterLink, useNavigate } from "react-router-dom";
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import {
   LayoutDashboard,
   Users,
@@ -15,6 +15,8 @@ import {
   Sparkles,
 } from "lucide-react";
 import AdminGate from "../../components/auth/AdminGate";
+import LazyRouteBoundary from "../../components/ui/LazyRouteBoundary";
+import { LoadingState } from "../../components/ui/StatusStates";
 import { useAuth } from "../../context/AuthContext";
 import { getUser, clearAuth } from "../../services/auth";
 import { authService } from "../../services/api";
@@ -185,7 +187,11 @@ export default function AdminLayout() {
             </nav>
           </aside>
           <main className="flex-1 min-w-0">
-            <Outlet />
+            <LazyRouteBoundary>
+              <Suspense fallback={<LoadingState label="Loading admin section…" />}>
+                <Outlet />
+              </Suspense>
+            </LazyRouteBoundary>
           </main>
         </div>
 

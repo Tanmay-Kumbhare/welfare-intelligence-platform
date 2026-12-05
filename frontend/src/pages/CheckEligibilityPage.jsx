@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   Check,
@@ -29,9 +29,6 @@ import {
   recommendationService,
 } from "../services/api";
 import { clearStoredCitizenId, setStoredCitizenId } from "../utils/citizenStorage";
-import FormSection from "../components/forms/FormSection";
-import FormProgress from "../components/forms/FormProgress";
-import ReviewStep from "../components/forms/ReviewStep";
 import {
   computeApplicableMap,
   computeProgress,
@@ -39,6 +36,10 @@ import {
   percentage,
 } from "../components/forms/formLogic";
 import { categoryLabel } from "../utils/ruleFormat";
+
+const FormSection = lazy(() => import("../components/forms/FormSection"));
+const FormProgress = lazy(() => import("../components/forms/FormProgress"));
+const ReviewStep = lazy(() => import("../components/forms/ReviewStep"));
 
 const FORM_CODE = "GENERAL_CITIZEN_PROFILE";
 
@@ -670,86 +671,88 @@ export default function CheckEligibilityPage() {
 
   if (phase === "form" && form && (currentSection || isReviewStep)) {
     return (
-      <div className="max-w-3xl mx-auto py-4">
-        <div className="flex items-center justify-between mb-4">
-          <Button variant="ghost" size="sm" onClick={() => saveAndNavigate(-1)} disabled={saveState === "saving"}>
-            <ChevronLeft className="h-4 w-4 mr-1" /> Back to Profile Summary
-          </Button>
-          <span className="text-xs text-ink-soft">{isReviewStep ? "Review your answers" : `Section ${currentStep + 1} of ${sectionsCount}`}</span>
-        </div>
-        <div className="mb-6">
-          <h1 className="text-2xl font-bold text-ink mb-1">{isReviewStep ? "Review your answers" : form.form_name}</h1>
-          <p className="text-xs text-ink-soft">{isReviewStep ? "Confirm your answers before submitting the profile." : form.description}</p>
-          {!isReviewStep && (
-            <div className="mt-4">
-              <FormProgress
-                sections={form.sections}
-                currentStep={currentStep}
-                applicable={applicable}
-                answers={answers}
-                completionPercentage={completion}
-              />
-            </div>
-          )}
-        </div>
-        {message && (
-          <div className="mb-4">
-            <ErrorState title="Error" message={message} />
-          </div>
-        )}
-        <Card className="p-6">
-          {isReviewStep ? (
-            <ReviewStep
-              reviewSections={reviewSections}
-              onEdit={(index) => {
-                goToStep(index);
-                setIsReviewStep(false);
-              }}
-            />
-          ) : (
-            <FormSection
-              section={currentSection}
-              answers={answers}
-              applicable={applicable}
-              onAnswerChange={answerQuestion}
-              fieldErrors={fieldErrors}
-              sectionIndex={currentStep}
-              totalSections={sectionsCount}
-            />
-          )}
-          <div className="flex items-center justify-between mt-6 pt-4 border-t border-line">
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => {
-                if (isReviewStep) {
-                  setIsReviewStep(false);
-                } else if (currentStep > 0) {
-                  saveAndNavigate(currentStep - 1);
-                }
-              }}
-              disabled={saveState === "saving" || (!isReviewStep && currentStep === 0)}
-            >
-              <ChevronLeft className="h-4 w-4 mr-1" /> Back
+      <Suspense fallback={<LoadingState label="Loading questionnaire…" />}>
+        <div className="max-w-3xl mx-auto py-4">
+          <div className="flex items-center justify-between mb-4">
+            <Button variant="ghost" size="sm" onClick={() => saveAndNavigate(-1)} disabled={saveState === "saving"}>
+              <ChevronLeft className="h-4 w-4 mr-1" /> Back to Profile Summary
             </Button>
-            <div className="flex items-center gap-2">
-              {isReviewStep ? (
-                <Button onClick={submitFormAndEvaluate} disabled={evaluating || saveState === "saving"}>
-                  {evaluating ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : null} Submit &amp; Evaluate
-                </Button>
-              ) : (
-                <Button
-                  onClick={() => saveAndNavigate(currentStep + 1)}
-                  disabled={saveState === "saving"}
-                >
-                  {saveState === "saving" ? "Saving..." : currentStep < sectionsCount - 1 ? "Next Section" : "Review Answers"}
-                  {saveState === "saving" ? null : <ChevronRight className="h-4 w-4 ml-1" />}
-                </Button>
-              )}
-            </div>
+            <span className="text-xs text-ink-soft">{isReviewStep ? "Review your answers" : `Section ${currentStep + 1} of ${sectionsCount}`}</span>
           </div>
-        </Card>
-      </div>
+          <div className="mb-6">
+            <h1 className="text-2xl font-bold text-ink mb-1">{isReviewStep ? "Review your answers" : form.form_name}</h1>
+            <p className="text-xs text-ink-soft">{isReviewStep ? "Confirm your answers before submitting the profile." : form.description}</p>
+            {!isReviewStep && (
+              <div className="mt-4">
+                <FormProgress
+                  sections={form.sections}
+                  currentStep={currentStep}
+                  applicable={applicable}
+                  answers={answers}
+                  completionPercentage={completion}
+                />
+              </div>
+            )}
+          </div>
+          {message && (
+            <div className="mb-4">
+              <ErrorState title="Error" message={message} />
+            </div>
+          )}
+          <Card className="p-6">
+            {isReviewStep ? (
+              <ReviewStep
+                reviewSections={reviewSections}
+                onEdit={(index) => {
+                  goToStep(index);
+                  setIsReviewStep(false);
+                }}
+              />
+            ) : (
+              <FormSection
+                section={currentSection}
+                answers={answers}
+                applicable={applicable}
+                onAnswerChange={answerQuestion}
+                fieldErrors={fieldErrors}
+                sectionIndex={currentStep}
+                totalSections={sectionsCount}
+              />
+            )}
+            <div className="flex items-center justify-between mt-6 pt-4 border-t border-line">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  if (isReviewStep) {
+                    setIsReviewStep(false);
+                  } else if (currentStep > 0) {
+                    saveAndNavigate(currentStep - 1);
+                  }
+                }}
+                disabled={saveState === "saving" || (!isReviewStep && currentStep === 0)}
+              >
+                <ChevronLeft className="h-4 w-4 mr-1" /> Back
+              </Button>
+              <div className="flex items-center gap-2">
+                {isReviewStep ? (
+                  <Button onClick={submitFormAndEvaluate} disabled={evaluating || saveState === "saving"}>
+                    {evaluating ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : null} Submit &amp; Evaluate
+                  </Button>
+                ) : (
+                  <Button
+                    onClick={() => saveAndNavigate(currentStep + 1)}
+                    disabled={saveState === "saving"}
+                  >
+                    {saveState === "saving" ? "Saving..." : currentStep < sectionsCount - 1 ? "Next Section" : "Review Answers"}
+                    {saveState === "saving" ? null : <ChevronRight className="h-4 w-4 ml-1" />}
+                  </Button>
+                )}
+              </div>
+            </div>
+          </Card>
+        </div>
+      </Suspense>
     );
   }
 

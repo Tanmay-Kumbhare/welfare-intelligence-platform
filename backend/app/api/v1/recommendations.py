@@ -11,9 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_authenticated_user, require_same_citizen
 from app.cache import (
+    KEY_RECOMMENDATIONS_GLOBAL_EPOCH,
     RECOMMENDATIONS_CACHE_TTL_SECONDS,
     RECOMMENDATIONS_CACHE_VERSION,
     cache,
+    recommendations_citizen_epoch_key,
     recommendations_key,
 )
 from app.database import get_db, session_has_uncommitted_writes
@@ -233,276 +235,289 @@ async def get_citizen_recommendations(
     ref_date = datetime.now(timezone.utc).date()
     can_use_cache = not session_has_uncommitted_writes(db)
     cache_key = recommendations_key(citizen_id)
+    citizen_epoch_key = recommendations_citizen_epoch_key(citizen_id)
     verified_fingerprint: str | None = None
 
-    if can_use_cache:
-        cached = await cache.get(cache_key)
-        if (
+    async def _validate_cached_rec(cached: Any) -> bool:
+        if not (
             isinstance(cached, dict)
             and cached.get("cache_version") == RECOMMENDATIONS_CACHE_VERSION
             and cached.get("citizen_id") == str(citizen_id)
             and isinstance(cached.get("response"), dict)
         ):
-            verified_fingerprint = await _compute_recommendations_freshness_fingerprint(
-                db, citizen, ref_date
-            )
-            if cached.get("freshness_fingerprint") == verified_fingerprint:
-                return RecommendationsResponse.model_validate(cached["response"])
-
-    assessment_repo = AssessmentRepository(db)
-    assessments = await assessment_repo.get_citizen_assessments(citizen_id, active_only=True)
-    ts_row = (
-        await db.execute(
-            select(
-                select(
-                    func.max(func.greatest(ProfileFact.created_at, ProfileFact.updated_at))
-                )
-                .where(
-                    ProfileFact.citizen_id == citizen_id,
-                    ProfileFact.effective_until.is_(None),
-                )
-                .scalar_subquery(),
-                select(func.max(EducationRecord.updated_at))
-                .where(EducationRecord.citizen_id == citizen_id)
-                .scalar_subquery(),
-            )
+            return False
+        nonlocal verified_fingerprint
+        verified_fingerprint = await _compute_recommendations_freshness_fingerprint(
+            db, citizen, ref_date
         )
-    ).one()
-    profile_timestamps = [
-        t
-        for t in (_to_utc(citizen.updated_at), _to_utc(ts_row[0]), _to_utc(ts_row[1]))
-        if t is not None
-    ]
-    latest_profile_ts = max(profile_timestamps) if profile_timestamps else None
+        return cached.get("freshness_fingerprint") == verified_fingerprint
 
-    active_scheme_ids = set(
-        (
+    async def _compute_recommendations_response() -> RecommendationsResponse:
+        assessment_repo = AssessmentRepository(db)
+        assessments = await assessment_repo.get_citizen_assessments(citizen_id, active_only=True)
+        ts_row = (
             await db.execute(
-                select(SchemeMaster.scheme_id).where(
-                    *SchemeRepository.active_and_valid_criterion(ref_date)
+                select(
+                    select(
+                        func.max(func.greatest(ProfileFact.created_at, ProfileFact.updated_at))
+                    )
+                    .where(
+                        ProfileFact.citizen_id == citizen_id,
+                        ProfileFact.effective_until.is_(None),
+                    )
+                    .scalar_subquery(),
+                    select(func.max(EducationRecord.updated_at))
+                    .where(EducationRecord.citizen_id == citizen_id)
+                    .scalar_subquery(),
                 )
             )
+        ).one()
+        profile_timestamps = [
+            t
+            for t in (_to_utc(citizen.updated_at), _to_utc(ts_row[0]), _to_utc(ts_row[1]))
+            if t is not None
+        ]
+        latest_profile_ts = max(profile_timestamps) if profile_timestamps else None
+
+        active_scheme_ids = set(
+            (
+                await db.execute(
+                    select(SchemeMaster.scheme_id).where(
+                        *SchemeRepository.active_and_valid_criterion(ref_date)
+                    )
+                )
+            )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
 
-    from app.services.document_service import DocumentService, find_matching_citizen_document
-    doc_service = DocumentService(db)
-    citizen_docs = await doc_service.get_citizen_documents(citizen_id)
+        from app.services.document_service import DocumentService, find_matching_citizen_document
+        doc_service = DocumentService(db)
+        citizen_docs = await doc_service.get_citizen_documents(citizen_id)
 
-    eligible = []
-    ineligible = []
-    information_needed = []
-    any_scheme_stale = False
-    any_profile_stale = False
-    evaluated_scheme_ids: set[uuid.UUID] = set()
+        eligible = []
+        ineligible = []
+        information_needed = []
+        any_scheme_stale = False
+        any_profile_stale = False
+        evaluated_scheme_ids: set[uuid.UUID] = set()
 
-    for a in assessments:
-        scheme = a.scheme
-        if not scheme:
-            continue
+        for a in assessments:
+            scheme = a.scheme
+            if not scheme:
+                continue
 
-        # Redundant safety guard: verify status and validity dates
-        if scheme.status != "ACTIVE":
-            continue
-        if scheme.start_date and scheme.start_date > ref_date:
-            continue
-        if scheme.end_date and scheme.end_date < ref_date:
-            continue
+            # Redundant safety guard: verify status and validity dates
+            if scheme.status != "ACTIVE":
+                continue
+            if scheme.start_date and scheme.start_date > ref_date:
+                continue
+            if scheme.end_date and scheme.end_date < ref_date:
+                continue
 
-        evaluated_scheme_ids.add(scheme.scheme_id)
+            evaluated_scheme_ids.add(scheme.scheme_id)
 
-        eval_time = _to_utc(getattr(a, "updated_at", None) or getattr(a, "created_at", None))
-        scheme_is_stale = False
-        s_time = _to_utc(scheme.last_updated_at)
-        if s_time and eval_time and s_time > eval_time:
-            scheme_is_stale = True
-        if (
-            getattr(scheme, "active_rule_version_id", None) is not None
-            and getattr(a, "rule_version_id", None) != scheme.active_rule_version_id
-        ):
-            scheme_is_stale = True
+            eval_time = _to_utc(getattr(a, "updated_at", None) or getattr(a, "created_at", None))
+            scheme_is_stale = False
+            s_time = _to_utc(scheme.last_updated_at)
+            if s_time and eval_time and s_time > eval_time:
+                scheme_is_stale = True
+            if (
+                getattr(scheme, "active_rule_version_id", None) is not None
+                and getattr(a, "rule_version_id", None) != scheme.active_rule_version_id
+            ):
+                scheme_is_stale = True
 
-        profile_is_stale = bool(
-            latest_profile_ts and eval_time and latest_profile_ts > eval_time
-        )
-        is_stale = scheme_is_stale or profile_is_stale
-        if scheme_is_stale:
-            any_scheme_stale = True
-        if profile_is_stale:
-            any_profile_stale = True
+            profile_is_stale = bool(
+                latest_profile_ts and eval_time and latest_profile_ts > eval_time
+            )
+            is_stale = scheme_is_stale or profile_is_stale
+            if scheme_is_stale:
+                any_scheme_stale = True
+            if profile_is_stale:
+                any_profile_stale = True
 
-        reason = a.reason
-        if scheme_is_stale:
-            reason = "Scheme rules changed since your last evaluation. Re-evaluation recommended."
-        elif profile_is_stale:
-            reason = "Your profile changed since your last evaluation. Re-evaluation recommended."
-        scheme_documents = []
-        is_complete = True
-        
-        for req in a.scheme.documents:
-            c_doc = find_matching_citizen_document(req.document_type, citizen_docs)
-            
-            if not c_doc:
-                status = "MISSING"
-                msg = None
+            reason = a.reason
+            if scheme_is_stale:
+                reason = "Scheme rules changed since your last evaluation. Re-evaluation recommended."
+            elif profile_is_stale:
+                reason = "Your profile changed since your last evaluation. Re-evaluation recommended."
+            scheme_documents = []
+            is_complete = True
+
+            for req in a.scheme.documents:
+                c_doc = find_matching_citizen_document(req.document_type, citizen_docs)
+
+                if not c_doc:
+                    status = "MISSING"
+                    msg = None
+                else:
+                    status = c_doc.validation_status
+                    msg = c_doc.validation_message
+
+                if req.mandatory_flag and status != "VALID":
+                    is_complete = False
+
+                scheme_documents.append(
+                    {
+                        "document_type": req.document_type,
+                        "name": req.document_type.replace("_", " ").title(),
+                        "required": req.mandatory_flag,
+                        "status": status,
+                        "validation_message": msg
+                    }
+                )
+
+            doc_status = "NOT_APPLICABLE"
+            if len(a.scheme.documents) > 0:
+                doc_status = "COMPLETE" if is_complete else "MISSING_DOCUMENTS"
+
+            eval_details = a.evaluation_details or {}
+            rule_match_score = eval_details.get("rule_match_score")
+            match_score = eval_details.get("match_score")
+            if match_score is None:
+                # Fallback derivation directly from rules structure
+                total_r = 0
+                passed_r = 0
+                m_rules = []
+                f_rules = []
+                for g in eval_details.get("groups", []):
+                    for r in g.get("rules", []):
+                        total_r += 1
+                        desc = r.get("description") or r.get("parameter", "")
+                        if r.get("passed"):
+                            passed_r += 1
+                            m_rules.append(desc)
+                        else:
+                            f_rules.append(desc)
+                match_score = (
+                    round((passed_r / total_r) * 100.0, 1)
+                    if total_r > 0
+                    else (100.0 if a.eligibility_result else 0.0)
+                )
+                matched_rules = m_rules
+                failed_rules = f_rules
             else:
-                status = c_doc.validation_status
-                msg = c_doc.validation_message
-                
-            if req.mandatory_flag and status != "VALID":
-                is_complete = False
-                
-            scheme_documents.append(
-                {
-                    "document_type": req.document_type,
-                    "name": req.document_type.replace("_", " ").title(),
-                    "required": req.mandatory_flag,
-                    "status": status,
-                    "validation_message": msg
-                }
+                matched_rules = eval_details.get("matched_rules", [])
+                failed_rules = eval_details.get("failed_rules", [])
+
+            unknown_rules = eval_details.get("unknown_rules", [])
+            failed_mandatory_rules = eval_details.get("failed_mandatory_rules", [])
+
+            from app.services.gap_analysis_service import GapAnalysisService
+            gap_analysis = GapAnalysisService.analyze_gaps(
+                evaluation_details=a.evaluation_details,
+                scheme_documents=scheme_documents,
+                eligibility_result=a.eligibility_result,
             )
-            
-        doc_status = "NOT_APPLICABLE"
-        if len(a.scheme.documents) > 0:
-            doc_status = "COMPLETE" if is_complete else "MISSING_DOCUMENTS"
 
-        eval_details = a.evaluation_details or {}
-        rule_match_score = eval_details.get("rule_match_score")
-        match_score = eval_details.get("match_score")
-        if match_score is None:
-            # Fallback derivation directly from rules structure
-            total_r = 0
-            passed_r = 0
-            m_rules = []
-            f_rules = []
-            for g in eval_details.get("groups", []):
-                for r in g.get("rules", []):
-                    total_r += 1
-                    desc = r.get("description") or r.get("parameter", "")
-                    if r.get("passed"):
-                        passed_r += 1
-                        m_rules.append(desc)
-                    else:
-                        f_rules.append(desc)
-            match_score = (
-                round((passed_r / total_r) * 100.0, 1)
-                if total_r > 0
-                else (100.0 if a.eligibility_result else 0.0)
+            status = a.eligibility_status or eval_details.get("eligibility_status")
+            if not status:
+                status = "ELIGIBLE" if a.eligibility_result else "NOT_ELIGIBLE"
+
+            missing_critical_facts = (
+                getattr(a, "missing_facts", None)
+                or eval_details.get("missing_critical_facts")
+                or []
             )
-            matched_rules = m_rules
-            failed_rules = f_rules
+
+            item = RecommendationItem(
+                scheme=a.scheme,
+                eligibility_result=a.eligibility_result,
+                eligibility_status=status,
+                rule_version_id=getattr(a, "rule_version_id", None),
+                scheme_version_number=getattr(a, "scheme_version_number", None),
+                missing_critical_facts=missing_critical_facts,
+                is_stale=is_stale,
+                rule_match_score=rule_match_score,
+                match_score=float(match_score) if match_score is not None else None,
+                matched_rules=matched_rules,
+                failed_rules=failed_rules,
+                unknown_rules=unknown_rules,
+                failed_mandatory_rules=failed_mandatory_rules,
+                reason=reason,
+                evaluation_details=a.evaluation_details,
+                assessment_date=a.assessment_date,
+                documents=a.scheme.documents,
+                document_status=doc_status,
+                scheme_documents=scheme_documents,
+                gap_analysis=gap_analysis,
+            )
+            if status == "ELIGIBLE":
+                eligible.append(item)
+            elif status == "INSUFFICIENT_INFORMATION":
+                information_needed.append(item)
+            else:
+                ineligible.append(item)
+
+        from app.services.recommendation_service import rank_recommendations
+        from app.services.alternative_scheme_service import AlternativeSchemeService
+
+        eligible_ranked = rank_recommendations(eligible, citizen=citizen)
+        information_needed_ranked = rank_recommendations(information_needed, citizen=citizen)
+        ineligible_ranked = rank_recommendations(ineligible, citizen=citizen)
+
+        # Attach alternative scheme suggestions to ineligible schemes
+        AlternativeSchemeService.attach_alternatives_to_recommendations(
+            eligible_items=eligible_ranked,
+            ineligible_items=ineligible_ranked,
+        )
+
+        any_stale = any_scheme_stale or any_profile_stale
+        unassessed_active = bool(active_scheme_ids - evaluated_scheme_ids)
+        if not evaluated_scheme_ids:
+            requires_reevaluation = True
+            reevaluation_reason = "no_assessments"
+        elif any_scheme_stale:
+            requires_reevaluation = True
+            reevaluation_reason = "scheme_rules_updated"
+        elif any_profile_stale:
+            requires_reevaluation = True
+            reevaluation_reason = "profile_updated"
+        elif unassessed_active:
+            requires_reevaluation = True
+            reevaluation_reason = "new_schemes_available"
         else:
-            matched_rules = eval_details.get("matched_rules", [])
-            failed_rules = eval_details.get("failed_rules", [])
+            requires_reevaluation = False
+            reevaluation_reason = None
 
-        unknown_rules = eval_details.get("unknown_rules", [])
-        failed_mandatory_rules = eval_details.get("failed_mandatory_rules", [])
-
-        from app.services.gap_analysis_service import GapAnalysisService
-        gap_analysis = GapAnalysisService.analyze_gaps(
-            evaluation_details=a.evaluation_details,
-            scheme_documents=scheme_documents,
-            eligibility_result=a.eligibility_result,
+        return RecommendationsResponse(
+            citizen_id=citizen_id,
+            total_schemes_evaluated=len(evaluated_scheme_ids),
+            eligible_count=len(eligible_ranked),
+            ineligible_count=len(ineligible_ranked),
+            information_needed_count=len(information_needed_ranked),
+            is_stale=any_stale,
+            requires_reevaluation=requires_reevaluation,
+            reevaluation_reason=reevaluation_reason,
+            eligible_schemes=eligible_ranked,
+            ineligible_schemes=ineligible_ranked,
+            information_needed_schemes=information_needed_ranked,
         )
 
-        status = a.eligibility_status or eval_details.get("eligibility_status")
-        if not status:
-            status = "ELIGIBLE" if a.eligibility_result else "NOT_ELIGIBLE"
+    if not can_use_cache:
+        return await _compute_recommendations_response()
 
-        missing_critical_facts = (
-            getattr(a, "missing_facts", None)
-            or eval_details.get("missing_critical_facts")
-            or []
-        )
-
-        item = RecommendationItem(
-            scheme=a.scheme,
-            eligibility_result=a.eligibility_result,
-            eligibility_status=status,
-            rule_version_id=getattr(a, "rule_version_id", None),
-            scheme_version_number=getattr(a, "scheme_version_number", None),
-            missing_critical_facts=missing_critical_facts,
-            is_stale=is_stale,
-            rule_match_score=rule_match_score,
-            match_score=float(match_score) if match_score is not None else None,
-            matched_rules=matched_rules,
-            failed_rules=failed_rules,
-            unknown_rules=unknown_rules,
-            failed_mandatory_rules=failed_mandatory_rules,
-            reason=reason,
-            evaluation_details=a.evaluation_details,
-            assessment_date=a.assessment_date,
-            documents=a.scheme.documents,
-            document_status=doc_status,
-            scheme_documents=scheme_documents,
-            gap_analysis=gap_analysis,
-        )
-        if status == "ELIGIBLE":
-            eligible.append(item)
-        elif status == "INSUFFICIENT_INFORMATION":
-            information_needed.append(item)
-        else:
-            ineligible.append(item)
-
-    from app.services.recommendation_service import rank_recommendations
-    from app.services.alternative_scheme_service import AlternativeSchemeService
-
-    eligible_ranked = rank_recommendations(eligible, citizen=citizen)
-    information_needed_ranked = rank_recommendations(information_needed, citizen=citizen)
-    ineligible_ranked = rank_recommendations(ineligible, citizen=citizen)
-
-    # Attach alternative scheme suggestions to ineligible schemes
-    AlternativeSchemeService.attach_alternatives_to_recommendations(
-        eligible_items=eligible_ranked,
-        ineligible_items=ineligible_ranked,
-    )
-
-    any_stale = any_scheme_stale or any_profile_stale
-    unassessed_active = bool(active_scheme_ids - evaluated_scheme_ids)
-    if not evaluated_scheme_ids:
-        requires_reevaluation = True
-        reevaluation_reason = "no_assessments"
-    elif any_scheme_stale:
-        requires_reevaluation = True
-        reevaluation_reason = "scheme_rules_updated"
-    elif any_profile_stale:
-        requires_reevaluation = True
-        reevaluation_reason = "profile_updated"
-    elif unassessed_active:
-        requires_reevaluation = True
-        reevaluation_reason = "new_schemes_available"
-    else:
-        requires_reevaluation = False
-        reevaluation_reason = None
-
-    response = RecommendationsResponse(
-        citizen_id=citizen_id,
-        total_schemes_evaluated=len(evaluated_scheme_ids),
-        eligible_count=len(eligible_ranked),
-        ineligible_count=len(ineligible_ranked),
-        information_needed_count=len(information_needed_ranked),
-        is_stale=any_stale,
-        requires_reevaluation=requires_reevaluation,
-        reevaluation_reason=reevaluation_reason,
-        eligible_schemes=eligible_ranked,
-        ineligible_schemes=ineligible_ranked,
-        information_needed_schemes=information_needed_ranked,
-    )
-
-    if can_use_cache:
+    async def _compute_envelope() -> dict[str, Any]:
+        nonlocal verified_fingerprint
+        response = await _compute_recommendations_response()
         if verified_fingerprint is None:
             verified_fingerprint = await _compute_recommendations_freshness_fingerprint(
                 db, citizen, ref_date
             )
-        envelope = {
+        return {
             "cache_version": RECOMMENDATIONS_CACHE_VERSION,
             "citizen_id": str(citizen_id),
             "freshness_fingerprint": verified_fingerprint,
             "response": response.model_dump(mode="json"),
         }
-        await cache.set(cache_key, envelope, ttl=RECOMMENDATIONS_CACHE_TTL_SECONDS)
 
-    return response
+    envelope = await cache.singleflight_get_or_set(
+        cache_key,
+        _compute_envelope,
+        ttl=RECOMMENDATIONS_CACHE_TTL_SECONDS,
+        validate_cached=_validate_cached_rec,
+        epoch_keys=(citizen_epoch_key, KEY_RECOMMENDATIONS_GLOBAL_EPOCH),
+    )
+    return RecommendationsResponse.model_validate(envelope["response"])
 

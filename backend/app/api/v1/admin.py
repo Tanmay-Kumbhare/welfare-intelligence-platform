@@ -57,9 +57,11 @@ from app.api.v1.deps import require_admin
 from app.cache import (
     ADMIN_STATS_CACHE_TTL_SECONDS,
     ADMIN_STATS_CACHE_VERSION,
+    KEY_ADMIN_STATS_EPOCH,
     admin_stats_key,
     cache,
     defer_all_recommendations_invalidation,
+    defer_schemes_invalidation,
     invalidate_admin_stats,
     invalidate_citizen,
     invalidate_form,
@@ -246,125 +248,131 @@ async def admin_stats(db: AsyncSession = Depends(get_db)) -> Any:
             and not session_has_uncommitted_writes(db)
         )
         cache_key = admin_stats_key()
-        if can_use_cache:
-            cached = await cache.get(cache_key)
-            if (
-                isinstance(cached, dict)
-                and cached.get("cache_version") == ADMIN_STATS_CACHE_VERSION
-                and isinstance(cached.get("payload"), dict)
-            ):
-                return cached["payload"]
 
-        rule_exists = exists().where(
-            SchemeEligibilityRule.scheme_id == SchemeMaster.scheme_id
-        )
-        scheme_agg = (
-            select(
-                func.count().label("schemes_total"),
-                func.count()
-                .filter(SchemeMaster.status == "ACTIVE")
-                .label("schemes_active"),
-                func.count()
-                .filter(SchemeMaster.status.in_(("INACTIVE", "EXPIRED")))
-                .label("schemes_inactive"),
-                func.count()
-                .filter(SchemeMaster.last_verified_at.is_not(None))
-                .label("schemes_verified"),
-                func.count()
-                .filter(SchemeMaster.status == "ACTIVE", ~rule_exists)
-                .label("schemes_active_without_rules"),
+        def _valid_stats_envelope(cached_val: Any) -> bool:
+            return (
+                isinstance(cached_val, dict)
+                and cached_val.get("cache_version") == ADMIN_STATS_CACHE_VERSION
+                and isinstance(cached_val.get("payload"), dict)
             )
-            .select_from(SchemeMaster)
-            .subquery()
-        )
-        counts_stmt = select(
-            select(func.count()).select_from(UserAccount).scalar_subquery().label("users"),
-            select(func.count()).select_from(CitizenMaster).scalar_subquery().label("citizens"),
-            select(func.count()).select_from(FormSubmission).scalar_subquery().label("submissions"),
-            select(func.count()).select_from(EligibilityAssessment).scalar_subquery().label("assessments"),
-            scheme_agg.c.schemes_total,
-            scheme_agg.c.schemes_active,
-            scheme_agg.c.schemes_inactive,
-            scheme_agg.c.schemes_verified,
-            scheme_agg.c.schemes_active_without_rules,
-        )
-        counts_row = (await db.execute(counts_stmt)).one()
 
-        users = int(counts_row.users or 0)
-        citizens = int(counts_row.citizens or 0)
-        submissions = int(counts_row.submissions or 0)
-        assessments = int(counts_row.assessments or 0)
-        schemes = int(counts_row.schemes_total or 0)
-        schemes_active = int(counts_row.schemes_active or 0)
-        schemes_inactive = int(counts_row.schemes_inactive or 0)
-        verified_schemes = int(counts_row.schemes_verified or 0)
-        active_without_rules = int(counts_row.schemes_active_without_rules or 0)
-
-        recent_users = await db.execute(
-            select(UserAccount.email, UserAccount.created_at)
-            .order_by(UserAccount.created_at.desc())
-            .limit(5)
-        )
-        recent_registrations = [
-            {"email": row.email, "created_at": row.created_at}
-            for row in recent_users.all()
-        ]
-
-        recent_audits = await db.execute(
-            select(
-                AdminAuditLog.action,
-                AdminAuditLog.entity_type,
-                AdminAuditLog.outcome,
-                AdminAuditLog.actor_email,
-                AdminAuditLog.created_at,
+        async def _compute_stats_envelope() -> dict[str, Any]:
+            rule_exists = exists().where(
+                SchemeEligibilityRule.scheme_id == SchemeMaster.scheme_id
             )
-            .order_by(AdminAuditLog.created_at.desc())
-            .limit(8)
-        )
-        recent_activity = [
-            {
-                "action": row.action,
-                "entity_type": row.entity_type,
-                "outcome": row.outcome,
-                "actor_email": row.actor_email,
-                "created_at": row.created_at,
+            scheme_agg = (
+                select(
+                    func.count().label("schemes_total"),
+                    func.count()
+                    .filter(SchemeMaster.status == "ACTIVE")
+                    .label("schemes_active"),
+                    func.count()
+                    .filter(SchemeMaster.status.in_(("INACTIVE", "EXPIRED")))
+                    .label("schemes_inactive"),
+                    func.count()
+                    .filter(SchemeMaster.last_verified_at.is_not(None))
+                    .label("schemes_verified"),
+                    func.count()
+                    .filter(SchemeMaster.status == "ACTIVE", ~rule_exists)
+                    .label("schemes_active_without_rules"),
+                )
+                .select_from(SchemeMaster)
+                .subquery()
+            )
+            counts_stmt = select(
+                select(func.count()).select_from(UserAccount).scalar_subquery().label("users"),
+                select(func.count()).select_from(CitizenMaster).scalar_subquery().label("citizens"),
+                select(func.count()).select_from(FormSubmission).scalar_subquery().label("submissions"),
+                select(func.count()).select_from(EligibilityAssessment).scalar_subquery().label("assessments"),
+                scheme_agg.c.schemes_total,
+                scheme_agg.c.schemes_active,
+                scheme_agg.c.schemes_inactive,
+                scheme_agg.c.schemes_verified,
+                scheme_agg.c.schemes_active_without_rules,
+            )
+            counts_row = (await db.execute(counts_stmt)).one()
+
+            users = int(counts_row.users or 0)
+            citizens = int(counts_row.citizens or 0)
+            submissions = int(counts_row.submissions or 0)
+            assessments = int(counts_row.assessments or 0)
+            schemes = int(counts_row.schemes_total or 0)
+            schemes_active = int(counts_row.schemes_active or 0)
+            schemes_inactive = int(counts_row.schemes_inactive or 0)
+            verified_schemes = int(counts_row.schemes_verified or 0)
+            active_without_rules = int(counts_row.schemes_active_without_rules or 0)
+
+            recent_users = await db.execute(
+                select(UserAccount.email, UserAccount.created_at)
+                .order_by(UserAccount.created_at.desc())
+                .limit(5)
+            )
+            recent_registrations = [
+                {"email": row.email, "created_at": row.created_at}
+                for row in recent_users.all()
+            ]
+
+            recent_audits = await db.execute(
+                select(
+                    AdminAuditLog.action,
+                    AdminAuditLog.entity_type,
+                    AdminAuditLog.outcome,
+                    AdminAuditLog.actor_email,
+                    AdminAuditLog.created_at,
+                )
+                .order_by(AdminAuditLog.created_at.desc())
+                .limit(8)
+            )
+            recent_activity = [
+                {
+                    "action": row.action,
+                    "entity_type": row.entity_type,
+                    "outcome": row.outcome,
+                    "actor_email": row.actor_email,
+                    "created_at": row.created_at,
+                }
+                for row in recent_audits.all()
+            ]
+
+            raw_payload = {
+                "counts": {
+                    "users": users,
+                    "citizens": citizens,
+                    "schemes": schemes,
+                    "submissions": submissions,
+                    "assessments": assessments,
+                },
+                "schemes": {
+                    "total": schemes,
+                    "active": schemes_active,
+                    "inactive": schemes_inactive,
+                    "verified": verified_schemes,
+                    "unverified": max(schemes - verified_schemes, 0),
+                    "active_without_rules": active_without_rules,
+                },
+                "recent_registrations": recent_registrations,
+                "recent_activity": recent_activity,
             }
-            for row in recent_audits.all()
-        ]
-
-        payload = {
-            "counts": {
-                "users": users,
-                "citizens": citizens,
-                "schemes": schemes,
-                "submissions": submissions,
-                "assessments": assessments,
-            },
-            "schemes": {
-                "total": schemes,
-                "active": schemes_active,
-                "inactive": schemes_inactive,
-                "verified": verified_schemes,
-                "unverified": max(schemes - verified_schemes, 0),
-                "active_without_rules": active_without_rules,
-            },
-            "recent_registrations": recent_registrations,
-            "recent_activity": recent_activity,
-        }
-
-        if can_use_cache:
+            if not can_use_cache:
+                return {"cache_version": ADMIN_STATS_CACHE_VERSION, "payload": raw_payload}
             from pydantic_core import to_jsonable_python
 
-            await cache.set(
-                cache_key,
-                {
-                    "cache_version": ADMIN_STATS_CACHE_VERSION,
-                    "payload": to_jsonable_python(payload),
-                },
-                ttl=ADMIN_STATS_CACHE_TTL_SECONDS,
-            )
+            return {
+                "cache_version": ADMIN_STATS_CACHE_VERSION,
+                "payload": to_jsonable_python(raw_payload),
+            }
 
-        return payload
+        if not can_use_cache:
+            return (await _compute_stats_envelope())["payload"]
+
+        envelope = await cache.singleflight_get_or_set(
+            cache_key,
+            _compute_stats_envelope,
+            ttl=ADMIN_STATS_CACHE_TTL_SECONDS,
+            validate_cached=_valid_stats_envelope,
+            epoch_keys=(KEY_ADMIN_STATS_EPOCH,),
+        )
+        return envelope["payload"]
     except Exception:
         # The real error (SQL, driver, configuration) is logged server-side
         # only; the response must never expose internal exception text.
@@ -815,7 +823,7 @@ async def admin_update_scheme(
         raise _scheme_admin_error(exc) from exc
 
     # The scheme catalogue/detail served to citizens changed.
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="SCHEME_UPDATED",
@@ -910,7 +918,7 @@ async def admin_create_scheme(
     except SchemeAdminError as exc:
         raise _scheme_admin_error(exc) from exc
 
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="SCHEME_CREATED",
@@ -985,7 +993,7 @@ async def admin_archive_scheme(
         scheme = await service.archive(scheme_id)
     except SchemeAdminError as exc:
         raise _scheme_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="SCHEME_ARCHIVED",
@@ -1011,7 +1019,7 @@ async def admin_restore_scheme(
         scheme = await service.restore(scheme_id)
     except SchemeAdminError as exc:
         raise _scheme_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="SCHEME_RESTORED",
@@ -1041,7 +1049,7 @@ async def admin_delete_scheme(
         await service.delete(scheme_id)
     except SchemeAdminError as exc:
         raise _scheme_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="SCHEME_DELETED",
@@ -1081,7 +1089,7 @@ async def admin_verify_scheme(
         )
     except SchemeAdminError as exc:
         raise _scheme_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="SCHEME_VERIFIED",
@@ -1241,7 +1249,7 @@ async def admin_create_rule_group(
         )
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="RULE_GROUP_CREATED",
@@ -1276,7 +1284,7 @@ async def admin_update_rule_group(
         )
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="RULE_GROUP_UPDATED",
@@ -1304,7 +1312,7 @@ async def admin_delete_rule_group(
         await service.delete_group(scheme_id, group_id)
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="RULE_GROUP_DELETED",
@@ -1341,7 +1349,7 @@ async def admin_set_group_combining_operator(
         )
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="SCHEME_GROUP_OPERATOR_CHANGED",
@@ -1391,7 +1399,7 @@ async def admin_create_rule(
         )
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="RULE_CREATED",
@@ -1445,7 +1453,7 @@ async def admin_update_rule(
         )
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="RULE_UPDATED",
@@ -1474,7 +1482,7 @@ async def admin_delete_rule(
         await service.delete_rule(scheme_id, rule_id)
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="RULE_DELETED",
@@ -1580,7 +1588,7 @@ async def admin_create_document(
         )
     except DocumentAdminError as exc:
         raise _document_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="DOCUMENT_CREATED",
@@ -1616,7 +1624,7 @@ async def admin_update_document(
         )
     except DocumentAdminError as exc:
         raise _document_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="DOCUMENT_UPDATED",
@@ -1648,7 +1656,7 @@ async def admin_delete_document(
         await service.delete_document(scheme_id, document_id)
     except DocumentAdminError as exc:
         raise _document_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="DOCUMENT_DELETED",
@@ -4790,7 +4798,7 @@ async def admin_publish_rule_candidate(
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
     # Invalidate scheme reference cache gracefully
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     defer_all_recommendations_invalidation(db)
 
     return await _serialize_rule_version(version, db)

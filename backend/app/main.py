@@ -92,7 +92,12 @@ async def health_check():
             "redis_host": redis_health.get("host"),
             "redis_port": redis_health.get("port"),
             "redis_db": redis_health.get("db"),
+            "circuit_open": redis_health.get("circuit_open", False),
             "hits": redis_health.get("hits", 0),
             "misses": redis_health.get("misses", 0),
+            "sets": redis_health.get("sets", 0),
+            "errors": redis_health.get("errors", 0),
+            "invalidations": redis_health.get("invalidations", 0),
+            "lock_contentions": redis_health.get("lock_contentions", 0),
         },
     }

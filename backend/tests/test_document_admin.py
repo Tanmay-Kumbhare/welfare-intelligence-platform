@@ -724,7 +724,7 @@ def test_document_mutation_invalidates_scheme_cache(
     client, admin_token: str, scheme_id, monkeypatch
 ):
     invalidate_schemes = AsyncMock(return_value=1)
-    monkeypatch.setattr("app.api.v1.admin.invalidate_schemes", invalidate_schemes)
+    monkeypatch.setattr("app.services.cache_service.invalidate_schemes", invalidate_schemes)
     headers = {"Authorization": f"Bearer {admin_token}"}
     base = f"/api/v1/admin/schemes/{scheme_id}"
 
@@ -767,7 +767,7 @@ def test_source_document_link_does_not_invalidate_citizen_cache(
     data, not part of the citizen scheme catalogue — no unnecessary
     invalidation of the schemes keyspace."""
     invalidate_schemes = AsyncMock(return_value=1)
-    monkeypatch.setattr("app.api.v1.admin.invalidate_schemes", invalidate_schemes)
+    monkeypatch.setattr("app.services.cache_service.invalidate_schemes", invalidate_schemes)
     headers = {"Authorization": f"Bearer {admin_token}"}
     source_id = None
     doc_id = None

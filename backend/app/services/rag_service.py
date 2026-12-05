@@ -815,3 +815,75 @@ async def generate_chat_response(
         "rewritten_query": search_query,
         "sources": sources,
     }
+
+
+async def extract_structured_profile_fields(
+    file_bytes: bytes,
+    filename: str,
+    content_type: str,
+    doc_type: str = "auto",
+) -> Dict[str, Any]:
+    """Stateless OCR + structured JSON extraction for Profile Auto-Fill."""
+    import json
+    import re
+
+    extracted_text, _ = await extract_text_from_upload(
+        file_bytes=file_bytes,
+        filename=filename,
+        content_type=content_type,
+        citizen_id=None,
+    )
+    if not extracted_text:
+        raise ValueError("Could not extract readable text from the uploaded document.")
+
+    system_instruction = (
+        "You extract structured Indian citizen profile fields from OCR text of Aadhaar, PAN, "
+        "Voter ID, 10th/12th Marksheet, or Income/Caste Certificate. "
+        "Return ONLY valid JSON matching the exact schema, using null for any field not clearly present. "
+        "Never guess missing values. For dob use YYYY-MM-DD format. "
+        "For gender use Male, Female, or Other. "
+        "For education_level use one of: Below 10th, 10th Pass, 12th Pass, Diploma, Graduate, Post Graduate. "
+        "For social_category use one of: General, OBC, SC, ST, EWS, VJNT."
+    )
+    prompt = (
+        f"Hint document type: {doc_type}\n\n"
+        f"OCR Extracted Text:\n{extracted_text[:4500]}\n\n"
+        "Return ONLY a JSON object with this exact structure:\n"
+        "{\n"
+        '  "detected_doc_type": "aadhaar|pan|voter_id|marksheet_10|marksheet_12|income_certificate|caste_certificate|other",\n'
+        '  "confidence": 0.0,\n'
+        '  "warnings": [],\n'
+        '  "profile_fields": {\n'
+        '    "first_name": null,\n'
+        '    "middle_name": null,\n'
+        '    "last_name": null,\n'
+        '    "dob": null,\n'
+        '    "gender": null,\n'
+        '    "mobile": null,\n'
+        '    "state": null,\n'
+        '    "district": null,\n'
+        '    "village_or_city": null,\n'
+        '    "education_level": null,\n'
+        '    "annual_income": null,\n'
+        '    "social_category": null\n'
+        "  },\n"
+        '  "marksheet_data": {\n'
+        '    "board": null,\n'
+        '    "passing_year": null,\n'
+        '    "total_marks": null,\n'
+        '    "max_marks": null,\n'
+        '    "percentage": null,\n'
+        '    "subjects": []\n'
+        "  }\n"
+        "}"
+    )
+
+    raw, provider = await call_llm_with_fallback(prompt, system_instruction, max_tokens=900)
+    # Strip markdown code fences if present
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE | re.MULTILINE).strip()
+    match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+    if not match:
+        raise ValueError("Structured extraction did not return valid JSON.")
+    parsed = json.loads(match.group(0))
+    parsed["provider"] = provider
+    return parsed

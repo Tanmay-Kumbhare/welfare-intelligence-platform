@@ -159,6 +159,10 @@ class Settings(BaseSettings):
     OCR_MAX_PAGES: int = 10
     OCR_TIMEOUT_SECONDS: int = 30
     OCR_MIN_DIGITAL_TEXT_CHARS: int = 50
+    CPU_EXECUTOR_MAX_WORKERS: int = 4
+    OCR_MAX_CONCURRENCY: int = 2
+    OCR_MAX_QUEUE_WAITERS: int = 8
+    OCR_QUEUE_WAIT_TIMEOUT_SECONDS: float = 30.0
 
     # ------------------------------------------------------------------
     # RAG Chatbot & LLM Settings
@@ -169,6 +173,8 @@ class Settings(BaseSettings):
     GROQ_MODEL: str = "openai/gpt-oss-20b"
     RAG_EMBEDDING_MODEL: str = "BAAI/bge-small-en-v1.5"
     RAG_EMBEDDING_DIM: int = 384
+    EMBED_MAX_CONCURRENCY: int = 4
+    EMBED_MAX_QUEUE_WAITERS: int = 16
 
     # ------------------------------------------------------------------
     # Derived helpers

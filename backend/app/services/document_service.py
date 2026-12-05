@@ -14,6 +14,7 @@ from app.cache import invalidate_recommendations_for_citizen
 from app.config import get_settings
 from app.models.citizen import CitizenMaster
 from app.models.document import CitizenDocument
+from app.utils.async_offload import run_io_bound
 
 SUPPORTED_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png"}
 
@@ -388,6 +389,23 @@ def find_matching_citizen_document(
     return compatible_docs[0]
 
 
+def _prepare_upload_artifact(
+    filename: str,
+    content_base64: str,
+    max_size_bytes: int,
+    requirement_type: str,
+) -> tuple[bytes, str, str, str, str, str]:
+    """Decode base64, validate magic bytes/size, classify, and validate type off-loop."""
+    file_bytes, ext, file_hash = decode_and_validate_file(
+        filename=filename,
+        content_base64=content_base64,
+        max_size_bytes=max_size_bytes,
+    )
+    detected = DocumentClassifier.classify_document(filename, content_base64)
+    status, message = DocumentClassifier.validate_type(detected, requirement_type)
+    return file_bytes, ext, file_hash, detected, status, message
+
+
 class DocumentService:
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -495,21 +513,20 @@ class DocumentService:
         7. Safely replaces any old physical files only after database commit succeeds.
         """
         settings = get_settings()
-        file_bytes, ext, file_hash = decode_and_validate_file(
-            filename=filename,
-            content_base64=content_base64,
-            max_size_bytes=settings.MAX_DOCUMENT_FILE_SIZE_BYTES,
+        file_bytes, ext, file_hash, detected, status, message = await run_io_bound(
+            _prepare_upload_artifact,
+            filename,
+            content_base64,
+            settings.MAX_DOCUMENT_FILE_SIZE_BYTES,
+            requirement_type,
         )
-
-        detected = DocumentClassifier.classify_document(filename, content_base64)
-        status, message = DocumentClassifier.validate_type(detected, requirement_type)
 
         base_dir = Path(settings.DOCUMENT_STORAGE_DIR).resolve()
         storage_filename = f"{uuid.uuid4()}{ext.lower()}"
         relative_storage_path = f"{citizen_id}/{storage_filename}"
 
-        # 1. Write the new physical file first
-        write_physical_file(base_dir, relative_storage_path, file_bytes)
+        # 1. Write the new physical file first (off event loop)
+        await run_io_bound(write_physical_file, base_dir, relative_storage_path, file_bytes)
 
         # 2. Query existing document(s) for replacement
         existing = await self.db.execute(
@@ -544,12 +561,12 @@ class DocumentService:
         except Exception:
             await self.db.rollback()
             # Clean up the newly written file if database commit fails
-            delete_physical_file(base_dir, relative_storage_path)
+            await run_io_bound(delete_physical_file, base_dir, relative_storage_path)
             raise
 
         # 3. Clean up old physical file(s) and invalidate recommendations cache only after successful DB commit
         for old_path in old_storage_paths:
-            delete_physical_file(base_dir, old_path)
+            await run_io_bound(delete_physical_file, base_dir, old_path)
         await invalidate_recommendations_for_citizen(citizen_id)
 
         return new_doc
@@ -576,7 +593,7 @@ class DocumentService:
         if old_storage_path:
             settings = get_settings()
             base_dir = Path(settings.DOCUMENT_STORAGE_DIR).resolve()
-            delete_physical_file(base_dir, old_storage_path)
+            await run_io_bound(delete_physical_file, base_dir, old_storage_path)
         await invalidate_recommendations_for_citizen(citizen_id)
 
         return True

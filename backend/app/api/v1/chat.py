@@ -21,6 +21,7 @@ from app.services.rag_service import (
     generate_chat_response,
     sync_schemes_to_rag,
 )
+from app.utils.async_offload import ConcurrencyLimitExceededError
 
 router = APIRouter()
 
@@ -72,6 +73,12 @@ async def chat_with_assistant(
             citizen_id=resolved_citizen_id,
         )
         return result
+    except ConcurrencyLimitExceededError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+            headers={"Retry-After": "2"},
+        ) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=503,
@@ -146,6 +153,12 @@ async def chat_with_document(
         return result
     except HTTPException:
         raise
+    except ConcurrencyLimitExceededError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+            headers={"Retry-After": "2"},
+        ) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=503,

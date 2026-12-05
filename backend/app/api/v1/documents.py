@@ -16,6 +16,12 @@ from app.repositories.citizen_repository import CitizenRepository
 from app.services.document_service import DocumentService
 from app.services.ocr_service import OCRService
 from app.services.rag_service import extract_structured_profile_fields
+from app.utils.async_offload import (
+    ConcurrencyLimitExceededError,
+    ocr_workload_gate,
+    run_cpu_bound,
+    run_io_bound,
+)
 
 router = APIRouter()
 
@@ -50,6 +56,12 @@ async def ocr_preview_for_profile(
             content_type=file.content_type or "",
             doc_type=doc_type,
         )
+    except ConcurrencyLimitExceededError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+            headers={"Retry-After": "2"},
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
@@ -146,24 +158,41 @@ async def trigger_document_ocr(
     await require_same_citizen(user, doc.citizen_id, db)
 
     try:
-        file_path, content_type, _ = doc_service.resolve_document_file(doc)
+        file_path, content_type, _ = await run_io_bound(doc_service.resolve_document_file, doc)
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid storage path")
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Physical document file not found")
 
-    doc.ocr_status = "PROCESSING"
-    await db.commit()
+    settings = get_settings()
+    try:
+        async with ocr_workload_gate.acquire(
+            limit=settings.OCR_MAX_CONCURRENCY,
+            max_waiters=settings.OCR_MAX_QUEUE_WAITERS,
+            timeout_seconds=settings.OCR_QUEUE_WAIT_TIMEOUT_SECONDS,
+        ):
+            doc.ocr_status = "PROCESSING"
+            await db.commit()
 
-    ocr_service = OCRService()
-    result = ocr_service.process_document_file(file_path, content_type=content_type)
+            ocr_service = OCRService()
+            result = await run_cpu_bound(
+                ocr_service.process_document_file,
+                file_path,
+                content_type=content_type,
+            )
 
-    doc.ocr_status = result.status
-    doc.extracted_text = result.extracted_text if result.is_success else None
-    doc.ocr_error = result.error_message if not result.is_success else None
-    doc.ocr_processed_at = datetime.now(timezone.utc)
-    await db.commit()
-    await db.refresh(doc)
+            doc.ocr_status = result.status
+            doc.extracted_text = result.extracted_text if result.is_success else None
+            doc.ocr_error = result.error_message if not result.is_success else None
+            doc.ocr_processed_at = datetime.now(timezone.utc)
+            await db.commit()
+            await db.refresh(doc)
+    except ConcurrencyLimitExceededError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+            headers={"Retry-After": "2"},
+        ) from exc
 
     return {
         "document_id": str(doc.document_id),

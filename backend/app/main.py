@@ -13,6 +13,7 @@ from app.api.v1.router import api_router
 from app.config import get_settings
 from app.database import get_db_pool_stats
 from app.services.cache_service import cache_service
+from app.utils.async_offload import shutdown_cpu_executor
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -54,6 +55,11 @@ async def lifespan(app: FastAPI):
         await engine.dispose()
     except Exception as exc:
         logger.warning("Error disposing database engine: %s", exc)
+
+    try:
+        shutdown_cpu_executor(wait=False)
+    except Exception as exc:
+        logger.warning("Error shutting down CPU offload executor: %s", exc)
 
 
 app = FastAPI(

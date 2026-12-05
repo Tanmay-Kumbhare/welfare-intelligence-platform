@@ -5,8 +5,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import logging
+import threading
 import uuid
-from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -20,28 +20,62 @@ from app.models.assessment import EligibilityAssessment
 from app.models.citizen import CitizenMaster
 from app.models.rag import RagDocumentChunk
 from app.models.scheme import SchemeMaster, SchemeRuleGroup
+from app.utils.async_offload import (
+    embed_workload_gate,
+    ocr_workload_gate,
+    run_cpu_bound,
+    run_io_bound,
+)
 
 logger = logging.getLogger(__name__)
 
+_embedder_init_lock = threading.Lock()
+_embedder_infer_lock = threading.Lock()
+_embedder_instance: Any = None
+_embedder_model_name: Optional[str] = None
 
-@lru_cache(maxsize=1)
+
 def _get_embedder():
-    """Lazy-load BAAI/bge-small-en-v1.5 (384-d) via fastembed."""
-    import os
-
-    os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
-    from fastembed import TextEmbedding
-
+    """Thread-safe lazy-load of BAAI/bge-small-en-v1.5 (384-d) via fastembed."""
+    global _embedder_instance, _embedder_model_name
     settings = get_settings()
-    return TextEmbedding(model_name=settings.RAG_EMBEDDING_MODEL)
+    target_model = settings.RAG_EMBEDDING_MODEL
+    if _embedder_instance is not None and _embedder_model_name == target_model:
+        return _embedder_instance
+
+    with _embedder_init_lock:
+        if _embedder_instance is not None and _embedder_model_name == target_model:
+            return _embedder_instance
+        import os
+
+        os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+        from fastembed import TextEmbedding
+
+        _embedder_instance = TextEmbedding(model_name=target_model)
+        _embedder_model_name = target_model
+        return _embedder_instance
 
 
 def embed_texts(texts: List[str]) -> List[List[float]]:
-    """Generate 384-d normalized embeddings on CPU."""
+    """Generate 384-d normalized embeddings on CPU (serialized for shared ONNX safety)."""
     if not texts:
         return []
     embedder = _get_embedder()
-    return [vec.tolist() for vec in embedder.embed(texts)]
+    with _embedder_infer_lock:
+        return [vec.tolist() for vec in embedder.embed(texts)]
+
+
+async def _embed_texts_async(texts: List[str]) -> List[List[float]]:
+    """Offload FastEmbed inference off the asyncio event loop under bounded concurrency."""
+    if not texts:
+        return []
+    settings = get_settings()
+    async with embed_workload_gate.acquire(
+        limit=settings.EMBED_MAX_CONCURRENCY,
+        max_waiters=settings.EMBED_MAX_QUEUE_WAITERS,
+        timeout_seconds=settings.OCR_QUEUE_WAIT_TIMEOUT_SECONDS,
+    ):
+        return await run_cpu_bound(embed_texts, texts)
 
 
 def _split_words_with_overlap(text_val: str, max_words: int = 280, overlap: int = 40) -> List[str]:
@@ -178,7 +212,7 @@ async def sync_schemes_to_rag(db: AsyncSession, force: bool = False) -> Dict[str
                 texts_to_embed.append(sub)
 
         if texts_to_embed:
-            vectors = embed_texts(texts_to_embed)
+            vectors = await _embed_texts_async(texts_to_embed)
             for rec, vec in zip(chunk_records, vectors):
                 db.add(
                     RagDocumentChunk(
@@ -331,7 +365,7 @@ async def retrieve_chunks(
     db: AsyncSession, query: str, top_k: int = 5
 ) -> List[Dict[str, Any]]:
     """Hybrid search: pgvector cosine similarity + PostgreSQL tsvector fused via RRF."""
-    query_vec = embed_texts([query])[0]
+    query_vec = (await _embed_texts_async([query]))[0]
     vec_literal = "[" + ",".join(f"{v:.6f}" for v in query_vec) + "]"
 
     # 1. Vector search (top 15 active chunks)
@@ -550,19 +584,31 @@ async def _extract_image_with_gemini_vision(image_bytes: bytes, mime_type: str) 
         return ""
 
 
-@lru_cache(maxsize=1)
-def _get_rapidocr():
-    """Lazy-load RapidOCR (ONNX, zero external binary)."""
-    from rapidocr_onnxruntime import RapidOCR
+_rapidocr_init_lock = threading.Lock()
+_rapidocr_infer_lock = threading.Lock()
+_rapidocr_instance: Any = None
 
-    return RapidOCR()
+
+def _get_rapidocr():
+    """Thread-safe lazy-load of RapidOCR (ONNX, zero external binary)."""
+    global _rapidocr_instance
+    if _rapidocr_instance is not None:
+        return _rapidocr_instance
+    with _rapidocr_init_lock:
+        if _rapidocr_instance is not None:
+            return _rapidocr_instance
+        from rapidocr_onnxruntime import RapidOCR
+
+        _rapidocr_instance = RapidOCR()
+        return _rapidocr_instance
 
 
 def _extract_with_rapidocr(image_bytes: bytes) -> tuple[str, float]:
     """Extract 2D row-aligned text and average confidence using local RapidOCR."""
     try:
         ocr = _get_rapidocr()
-        result, _ = ocr(image_bytes)
+        with _rapidocr_infer_lock:
+            result, _ = ocr(image_bytes)
         if not result:
             return "", 0.0
 
@@ -656,6 +702,49 @@ async def _extract_image_with_groq_vision(image_bytes: bytes, mime_type: str) ->
         return ""
 
 
+def _store_upload_bytes(
+    upload_dir: Path, safe_name: str, file_bytes: bytes
+) -> Path:
+    """Write uploaded bytes to local storage directory off the event loop."""
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    stored_path = upload_dir / f"{uuid.uuid4().hex}_{safe_name}"
+    stored_path.write_bytes(file_bytes)
+    return stored_path
+
+
+def _extract_pdf_digital_text(file_bytes: bytes, max_pages: int) -> str:
+    """Extract selectable native text from a PDF using PyMuPDF."""
+    import pymupdf
+
+    extracted_parts: List[str] = []
+    doc = pymupdf.open(stream=file_bytes, filetype="pdf")
+    try:
+        for page in doc[:max_pages]:
+            txt = (page.get_text("text") or "").strip()
+            if txt:
+                extracted_parts.append(txt)
+        return "\n".join(extracted_parts).strip()
+    finally:
+        doc.close()
+
+
+def _render_pdf_pages_png(
+    file_bytes: bytes, max_pages: int = 3, dpi: int = 150
+) -> List[bytes]:
+    """Rasterize leading scanned PDF pages into PNG bytes off the event loop."""
+    import pymupdf
+
+    rendered: List[bytes] = []
+    doc = pymupdf.open(stream=file_bytes, filetype="pdf")
+    try:
+        for page in doc[:max_pages]:
+            pix = page.get_pixmap(dpi=dpi)
+            rendered.append(pix.tobytes("png"))
+        return rendered
+    finally:
+        doc.close()
+
+
 async def extract_text_from_upload(
     file_bytes: bytes,
     filename: str,
@@ -664,68 +753,60 @@ async def extract_text_from_upload(
 ) -> tuple[str, str]:
     """Store uploaded PDF/image safely and extract text (PyMuPDF + Vision + 2D RapidOCR)."""
     settings = get_settings()
-    upload_dir = settings.document_storage_path / "chat_uploads"
-    if citizen_id:
-        upload_dir = upload_dir / str(citizen_id)
-    upload_dir.mkdir(parents=True, exist_ok=True)
+    async with ocr_workload_gate.acquire(
+        limit=settings.OCR_MAX_CONCURRENCY,
+        max_waiters=settings.OCR_MAX_QUEUE_WAITERS,
+        timeout_seconds=settings.OCR_QUEUE_WAIT_TIMEOUT_SECONDS,
+    ):
+        upload_dir = Path(settings.DOCUMENT_STORAGE_DIR).resolve() / "chat_uploads"
+        if citizen_id:
+            upload_dir = upload_dir / str(citizen_id)
 
-    safe_name = Path(filename or "upload").name
-    stored_path = upload_dir / f"{uuid.uuid4().hex}_{safe_name}"
-    stored_path.write_bytes(file_bytes)
+        safe_name = Path(filename or "upload").name
+        stored_path = await run_io_bound(_store_upload_bytes, upload_dir, safe_name, file_bytes)
 
-    ext = Path(safe_name).suffix.lower()
-    is_pdf = content_type == "application/pdf" or ext == ".pdf"
-    extracted_parts: List[str] = []
+        ext = Path(safe_name).suffix.lower()
+        is_pdf = content_type == "application/pdf" or ext == ".pdf"
 
-    if is_pdf:
-        import fitz  # PyMuPDF
-
-        doc = fitz.open(stream=file_bytes, filetype="pdf")
-        try:
-            for page in doc[: settings.OCR_MAX_PAGES]:
-                txt = (page.get_text("text") or "").strip()
-                if txt:
-                    extracted_parts.append(txt)
-
-            combined = "\n".join(extracted_parts).strip()
+        if is_pdf:
+            combined = await run_cpu_bound(
+                _extract_pdf_digital_text, file_bytes, settings.OCR_MAX_PAGES
+            )
             # Scanned PDF fallback: render first 3 pages as PNG and run Vision / RapidOCR
             if len(combined) < settings.OCR_MIN_DIGITAL_TEXT_CHARS:
+                page_pngs = await run_cpu_bound(_render_pdf_pages_png, file_bytes, 3, 150)
                 ocr_parts: List[str] = []
-                for page in doc[:3]:
-                    pix = page.get_pixmap(dpi=150)
-                    png_bytes = pix.tobytes("png")
+                for png_bytes in page_pngs:
                     vis_txt = await _extract_image_with_groq_vision(png_bytes, "image/png")
                     if not vis_txt:
                         vis_txt = await _extract_image_with_gemini_vision(png_bytes, "image/png")
                     if not vis_txt:
-                        vis_txt, _ = _extract_with_rapidocr(png_bytes)
+                        vis_txt, _ = await run_cpu_bound(_extract_with_rapidocr, png_bytes)
                     if vis_txt:
                         ocr_parts.append(vis_txt)
                 if ocr_parts:
                     combined = "\n".join(ocr_parts).strip()
             return combined, str(stored_path)
-        finally:
-            doc.close()
 
-    # Image file: try Groq Vision / Gemini Vision first for 2D layout & tables,
-    # and always pair/fallback with 2D row-aligned RapidOCR + confidence score.
-    mime = content_type if content_type.startswith("image/") else "image/jpeg"
-    rapid_text, rapid_conf = _extract_with_rapidocr(file_bytes)
-    vision_text = await _extract_image_with_groq_vision(file_bytes, mime)
-    if not vision_text:
-        vision_text = await _extract_image_with_gemini_vision(file_bytes, mime)
+        # Image file: try Groq Vision / Gemini Vision first for 2D layout & tables,
+        # and always pair/fallback with 2D row-aligned RapidOCR + confidence score.
+        mime = content_type if content_type.startswith("image/") else "image/jpeg"
+        rapid_text, rapid_conf = await run_cpu_bound(_extract_with_rapidocr, file_bytes)
+        vision_text = await _extract_image_with_groq_vision(file_bytes, mime)
+        if not vision_text:
+            vision_text = await _extract_image_with_gemini_vision(file_bytes, mime)
 
-    if vision_text and rapid_text:
-        combined = (
-            f"[Vision Transcription]\n{vision_text}\n\n"
-            f"[OCR Row Check (avg confidence: {rapid_conf:.2f})]\n{rapid_text}"
-        )
-        return combined, str(stored_path)
+        if vision_text and rapid_text:
+            combined = (
+                f"[Vision Transcription]\n{vision_text}\n\n"
+                f"[OCR Row Check (avg confidence: {rapid_conf:.2f})]\n{rapid_text}"
+            )
+            return combined, str(stored_path)
 
-    best = (vision_text or rapid_text).strip()
-    if best and rapid_conf and rapid_conf < 0.70 and not vision_text:
-        best = f"[Low OCR Confidence: {rapid_conf:.2f} - verify numbers carefully]\n{best}"
-    return best, str(stored_path)
+        best = (vision_text or rapid_text).strip()
+        if best and rapid_conf and rapid_conf < 0.70 and not vision_text:
+            best = f"[Low OCR Confidence: {rapid_conf:.2f} - verify numbers carefully]\n{best}"
+        return best, str(stored_path)
 
 
 async def generate_chat_response(

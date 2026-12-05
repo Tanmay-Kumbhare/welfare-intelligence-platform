@@ -91,3 +91,59 @@ export function clearOcrAutofillDraft() {
     // Ignore
   }
 }
+
+function normalizeEducationLevel(raw) {
+  if (!raw) return "";
+  const val = String(raw).trim().toUpperCase();
+  if (val.includes("10") || val.includes("SSC")) return "10TH_SSC";
+  if (val.includes("12") || val.includes("HSC")) return "12TH_HSC";
+  if (val.includes("DIPLOMA")) return "DIPLOMA";
+  if (val.includes("ITI")) return "ITI";
+  if (val.includes("POST") || val.includes("MASTER") || val.includes("PG")) return "POSTGRADUATE";
+  if (val.includes("GRAD") || val.includes("BACHELOR") || val.includes("UG")) return "UNDERGRADUATE";
+  if (val.includes("PHD") || val.includes("DOCTOR")) return "PHD";
+  return val;
+}
+
+function normalizeSocialCategory(raw) {
+  if (!raw) return "";
+  const val = String(raw).trim().toUpperCase();
+  if (val === "GENERAL" || val === "OPEN") return "OPEN";
+  if (val === "NT" || val === "VJ" || val === "VJNT") return "VJNT";
+  return val;
+}
+
+export function applyOcrFieldsToProfileDraft(base, ocrFields) {
+  if (!ocrFields || Object.keys(ocrFields).length === 0) return base;
+  const eduLevel = normalizeEducationLevel(ocrFields.education_level);
+  const socialCat = normalizeSocialCategory(ocrFields.social_category);
+  return {
+    ...base,
+    firstName: ocrFields.first_name || base.firstName,
+    middleName: ocrFields.middle_name || base.middleName,
+    lastName: ocrFields.last_name || base.lastName,
+    date_of_birth: ocrFields.dob || base.date_of_birth,
+    gender: ocrFields.gender ? String(ocrFields.gender).trim().toUpperCase() : base.gender,
+    mobile_number: ocrFields.mobile || base.mobile_number,
+    demographic: {
+      ...base.demographic,
+      education_level: eduLevel || base.demographic.education_level,
+      social_category: socialCat || base.demographic.social_category,
+    },
+    financial: {
+      ...base.financial,
+      annual_income:
+        ocrFields.annual_income !== null &&
+        ocrFields.annual_income !== undefined &&
+        ocrFields.annual_income !== ""
+          ? Number(ocrFields.annual_income)
+          : base.financial.annual_income,
+    },
+    location: {
+      ...base.location,
+      state: ocrFields.state || base.location.state,
+      district: ocrFields.district || base.location.district,
+      village_city: ocrFields.village_or_city || base.location.village_city,
+    },
+  };
+}

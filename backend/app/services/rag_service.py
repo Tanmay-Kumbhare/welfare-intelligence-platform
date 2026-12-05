@@ -550,13 +550,34 @@ async def _extract_image_with_gemini_vision(image_bytes: bytes, mime_type: str) 
         return ""
 
 
+@lru_cache(maxsize=1)
+def _get_rapidocr():
+    """Lazy-load RapidOCR (ONNX, zero external binary)."""
+    from rapidocr_onnxruntime import RapidOCR
+
+    return RapidOCR()
+
+
+def _extract_with_rapidocr(image_bytes: bytes) -> str:
+    """Extract text lines from an image using local RapidOCR."""
+    try:
+        ocr = _get_rapidocr()
+        result, _ = ocr(image_bytes)
+        if not result:
+            return ""
+        return "\n".join(line[1] for line in result if len(line) >= 2 and line[1]).strip()
+    except Exception as exc:
+        logger.warning("RapidOCR failed: %s", exc)
+        return ""
+
+
 async def extract_text_from_upload(
     file_bytes: bytes,
     filename: str,
     content_type: str,
     citizen_id: Optional[uuid.UUID] = None,
 ) -> tuple[str, str]:
-    """Store uploaded PDF/image safely and extract text (PyMuPDF + Tesseract + Gemini Vision fallback)."""
+    """Store uploaded PDF/image safely and extract text (PyMuPDF + RapidOCR + Gemini Vision fallback)."""
     settings = get_settings()
     upload_dir = settings.document_storage_path / "chat_uploads"
     if citizen_id:
@@ -582,37 +603,27 @@ async def extract_text_from_upload(
                     extracted_parts.append(txt)
 
             combined = "\n".join(extracted_parts).strip()
-            # Scanned PDF fallback: render first 3 pages as PNG and run OCR / Vision
+            # Scanned PDF fallback: render first 3 pages as PNG and run RapidOCR / Vision
             if len(combined) < settings.OCR_MIN_DIGITAL_TEXT_CHARS:
-                vision_parts: List[str] = []
+                ocr_parts: List[str] = []
                 for page in doc[:3]:
                     pix = page.get_pixmap(dpi=150)
                     png_bytes = pix.tobytes("png")
-                    ocr_txt = await _extract_image_with_gemini_vision(png_bytes, "image/png")
+                    ocr_txt = _extract_with_rapidocr(png_bytes)
+                    if len(ocr_txt) < 20:
+                        ocr_txt = await _extract_image_with_gemini_vision(png_bytes, "image/png")
                     if ocr_txt:
-                        vision_parts.append(ocr_txt)
-                if vision_parts:
-                    combined = "\n".join(vision_parts).strip()
+                        ocr_parts.append(ocr_txt)
+                if ocr_parts:
+                    combined = "\n".join(ocr_parts).strip()
             return combined, str(stored_path)
         finally:
             doc.close()
 
-    # Image file: try local Tesseract first if available, else Gemini Vision
+    # Image file: RapidOCR first (fast, local, zero external binary), then Gemini Vision fallback
     mime = content_type if content_type.startswith("image/") else "image/jpeg"
-    local_ocr_text = ""
-    try:
-        import io
-        import pytesseract
-        from PIL import Image
-
-        if settings.TESSERACT_CMD:
-            pytesseract.pytesseract.tesseract_cmd = settings.TESSERACT_CMD
-        img = Image.open(io.BytesIO(file_bytes))
-        local_ocr_text = (pytesseract.image_to_string(img) or "").strip()
-    except Exception:
-        local_ocr_text = ""
-
-    if len(local_ocr_text) >= 30:
+    local_ocr_text = _extract_with_rapidocr(file_bytes)
+    if len(local_ocr_text) >= 20:
         return local_ocr_text, str(stored_path)
 
     vision_text = await _extract_image_with_gemini_vision(file_bytes, mime)

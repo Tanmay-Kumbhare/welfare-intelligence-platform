@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import get_settings
+from app.database import release_managed_session
 from app.models.assessment import EligibilityAssessment
 from app.models.citizen import CitizenMaster
 from app.models.rag import RagDocumentChunk
@@ -466,8 +467,9 @@ async def _get_citizen_context(
     ]
     if citizen.demographic_profile:
         dp = citizen.demographic_profile
+        gender_val = getattr(citizen, "gender", None) or getattr(dp, "gender", None) or "N/A"
         lines.append(
-            f"Demographics: Gender={dp.gender or 'N/A'}, Category={dp.social_category or 'N/A'}, "
+            f"Demographics: Gender={gender_val}, Category={dp.social_category or 'N/A'}, "
             f"Education={dp.education_level or 'N/A'}, Disability={dp.disability_status or 'None'}"
         )
     if citizen.financial_profile:
@@ -487,7 +489,10 @@ async def _get_citizen_context(
         select(EligibilityAssessment, SchemeMaster.scheme_name)
         .join(SchemeMaster, SchemeMaster.scheme_id == EligibilityAssessment.scheme_id)
         .where(EligibilityAssessment.citizen_id == citizen_id)
-        .order_by(EligibilityAssessment.rule_match_score.desc().nullslast())
+        .order_by(
+            EligibilityAssessment.eligibility_result.desc(),
+            EligibilityAssessment.confidence_score.desc().nullslast(),
+        )
         .limit(12)
     )
     rows = assess_res.all()
@@ -497,9 +502,14 @@ async def _get_citizen_context(
             status = getattr(assess, "eligibility_status", None) or (
                 "ELIGIBLE" if assess.eligibility_result else "INELIGIBLE"
             )
-            score = assess.rule_match_score
-            score_txt = f"{score:.0f}%" if score is not None else "N/A"
-            lines.append(f"- {sname}: {status} (Match: {score_txt})")
+            score = getattr(assess, "confidence_score", None)
+            if score is not None:
+                score_val = float(score)
+                score_pct = score_val * 100.0 if score_val <= 1.0 else score_val
+                score_txt = f"{score_pct:.0f}%"
+            else:
+                score_txt = "N/A"
+            lines.append(f"- {sname}: {status} (Confidence: {score_txt})")
 
     return "\n".join(lines)
 
@@ -822,6 +832,7 @@ async def generate_chat_response(
     if not attachment_text:
         fast_reply = _fast_path_reply(message)
         if fast_reply is not None:
+            await release_managed_session(db)
             return {
                 "answer": fast_reply,
                 "provider": "fast-path",
@@ -835,6 +846,9 @@ async def generate_chat_response(
     search_query = await _rewrite_query(retrieval_input, history)
     chunks = await retrieve_chunks(db, search_query, top_k=5)
     citizen_ctx = await _get_citizen_context(db, citizen_id)
+
+    # All required DB reads are complete; release pooled DB connection before final LLM wait.
+    await release_managed_session(db)
 
     context_blocks = []
     sources = []

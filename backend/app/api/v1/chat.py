@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user_optional
 from app.api.v1.deps import require_admin
 from app.config import get_settings
-from app.database import get_db
+from app.database import checkpoint_managed_session, get_db, release_managed_session
 from app.models.auth import UserAccount
 from app.services.rag_service import (
     extract_text_from_upload,
@@ -64,6 +64,10 @@ async def chat_with_assistant(
     resolved_citizen_id = payload.citizen_id
     if current_user and getattr(current_user, "citizen_id", None):
         resolved_citizen_id = current_user.citizen_id
+
+    # Checkpoint/release auth DB connection before query-rewrite/LLM waits while keeping
+    # the session usable for RAG retrieval + citizen context.
+    await checkpoint_managed_session(db)
 
     try:
         result = await generate_chat_response(
@@ -127,6 +131,9 @@ async def chat_with_document(
     except json.JSONDecodeError:
         parsed_history = []
 
+    # Checkpoint/release auth DB connection before slow disk/OCR/Vision/rewrite work.
+    await checkpoint_managed_session(db)
+
     try:
         extracted_text, _saved_path = await extract_text_from_upload(
             file_bytes=file_bytes,
@@ -135,6 +142,7 @@ async def chat_with_document(
             citizen_id=resolved_citizen_id,
         )
         if not extracted_text:
+            await release_managed_session(db)
             raise HTTPException(
                 status_code=422,
                 detail="Could not extract readable text from the uploaded file. Please upload a clearer image or PDF.",

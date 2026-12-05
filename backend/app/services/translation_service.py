@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.cache import cache_service
 from app.config import Settings, get_settings
+from app.database import release_managed_session
 from app.repositories.form_repository import FormRepository
 from app.repositories.scheme_repository import SchemeRepository
 from app.schemas.form import FormDetail
@@ -1006,6 +1007,11 @@ class TranslationService:
             collect_strings_from_form_extract(form_extract, form_strings)
             for text in form_strings:
                 _add_str(text)
+
+        # All DB-backed schemes and form definitions have been serialized into plain dicts;
+        # release the get_db()-managed session before Redis/SQLite/IndicTrans2/Google calls.
+        if self.db is not None:
+            await release_managed_session(self.db)
 
         lookup, fallback_used, fallback_reason, hits, misses = (
             await self._translate_unique_strings(ordered_unique, target_lang)

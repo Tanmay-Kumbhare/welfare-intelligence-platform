@@ -91,6 +91,8 @@ AsyncSessionLocal = async_sessionmaker(
 # Database pool & session lifecycle observability (non-blocking)
 # ------------------------------------------------------------------
 _READ_RELEASED_KEY = "_p2c3_read_released"
+_MANAGED_BY_GET_DB_KEY = "_managed_by_get_db"
+_WROTE_IN_REQUEST_KEY = "_p2c4b_wrote_in_request"
 
 _db_metrics: dict[str, int | float] = {
     "checkouts": 0,
@@ -171,6 +173,14 @@ class Base(DeclarativeBase):
 # ------------------------------------------------------------------
 # FastAPI dependency
 # ------------------------------------------------------------------
+def is_managed_by_get_db(db: Any) -> bool:
+    """Return True only when the session is owned by our request `get_db()` lifecycle."""
+    if db is None or not isinstance(db, AsyncSession):
+        return False
+    info = getattr(db, "info", None)
+    return isinstance(info, dict) and bool(info.get(_MANAGED_BY_GET_DB_KEY))
+
+
 async def release_read_only_session(db: Any) -> bool:
     """
     End a clean read-only transaction and return its pooled connection early,
@@ -188,7 +198,8 @@ async def release_read_only_session(db: Any) -> bool:
     await db.close()
     if isinstance(info, dict):
         info[_READ_RELEASED_KEY] = True
-    _db_metrics["read_commits_skipped"] = int(_db_metrics["read_commits_skipped"]) + 1
+    if not (isinstance(info, dict) and info.get(_WROTE_IN_REQUEST_KEY)):
+        _db_metrics["read_commits_skipped"] = int(_db_metrics["read_commits_skipped"]) + 1
     return True
 
 
@@ -202,15 +213,57 @@ async def commit_and_release_session(db: Any) -> bool:
     from app.services.cache_service import flush_post_commit_cache_invalidations
 
     info = getattr(db, "info", None)
+    if isinstance(info, dict) and info.get(_READ_RELEASED_KEY):
+        return True
     if session_has_uncommitted_writes(db):
         await db.commit()
         _db_metrics["write_commits"] = int(_db_metrics["write_commits"]) + 1
+        if isinstance(info, dict):
+            info[_WROTE_IN_REQUEST_KEY] = True
         await db.close()
         if isinstance(info, dict):
             info[_READ_RELEASED_KEY] = True
         await flush_post_commit_cache_invalidations(db)
         return True
     return await release_read_only_session(db)
+
+
+async def checkpoint_managed_session(db: Any) -> bool:
+    """
+    Return the pooled DB connection before an external async wait without closing
+    the session, preserving subsequent DB reads on the same request.
+
+    Commits any pending implicit writes (e.g., auth session touch/hash upgrade)
+    or rolls back a clean read transaction. Safely no-ops for externally owned
+    sessions (such as pytest transaction fixtures).
+    """
+    if not is_managed_by_get_db(db):
+        return False
+    info = getattr(db, "info", None)
+    if isinstance(info, dict) and info.get(_READ_RELEASED_KEY):
+        return True
+    if session_has_uncommitted_writes(db):
+        from app.services.cache_service import flush_post_commit_cache_invalidations
+
+        await db.commit()
+        _db_metrics["write_commits"] = int(_db_metrics["write_commits"]) + 1
+        if isinstance(info, dict):
+            info[_WROTE_IN_REQUEST_KEY] = True
+        await flush_post_commit_cache_invalidations(db)
+        return True
+    if db.in_transaction():
+        await db.rollback()
+    return True
+
+
+async def release_managed_session(db: Any) -> bool:
+    """
+    Commit-and-release or cleanly release-read-only ONLY if the session is owned
+    by `get_db()`. Safely no-ops for externally owned test fixture sessions.
+    """
+    if not is_managed_by_get_db(db):
+        return False
+    return await commit_and_release_session(db)
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
@@ -226,25 +279,33 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
     )
 
     async with AsyncSessionLocal() as session:
+        session.info[_MANAGED_BY_GET_DB_KEY] = True
         committed = False
         try:
             yield session
             info = getattr(session, "info", None)
             already_released = isinstance(info, dict) and bool(info.get(_READ_RELEASED_KEY))
-            if session_has_uncommitted_writes(session):
+            if not already_released and session_has_uncommitted_writes(session):
                 await session.commit()
                 _db_metrics["write_commits"] = int(_db_metrics["write_commits"]) + 1
+                if isinstance(info, dict):
+                    info[_WROTE_IN_REQUEST_KEY] = True
                 committed = True
             elif not already_released:
                 if session.in_transaction():
                     await session.rollback()
                 if isinstance(info, dict):
                     info[_READ_RELEASED_KEY] = True
-                _db_metrics["read_commits_skipped"] = int(_db_metrics["read_commits_skipped"]) + 1
+                if not (isinstance(info, dict) and info.get(_WROTE_IN_REQUEST_KEY)):
+                    _db_metrics["read_commits_skipped"] = int(_db_metrics["read_commits_skipped"]) + 1
         except Exception:
             clear_post_commit_cache_invalidations(session)
-            await session.rollback()
-            _db_metrics["rollbacks"] = int(_db_metrics["rollbacks"]) + 1
+            info = getattr(session, "info", None)
+            already_released = isinstance(info, dict) and bool(info.get(_READ_RELEASED_KEY))
+            if session.in_transaction():
+                await session.rollback()
+            if not already_released:
+                _db_metrics["rollbacks"] = int(_db_metrics["rollbacks"]) + 1
             raise
         finally:
             await session.close()

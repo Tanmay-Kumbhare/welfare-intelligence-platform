@@ -355,5 +355,20 @@ export const formSubmissionService = {
   },
 };
 
+export const chatService = {
+  sendMessage: (message, history = [], citizenId = null) =>
+    api.post("/chat", { message, history, citizen_id: citizenId || null }),
+  sendWithFile: (file, message = "", history = [], citizenId = null) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    if (message) formData.append("message", message);
+    formData.append("history", JSON.stringify(history || []));
+    if (citizenId) formData.append("citizen_id", citizenId);
+    return api.post("/chat/upload", formData, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+  },
+};
+
 export { api };
 export default api;

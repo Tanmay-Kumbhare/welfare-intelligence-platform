@@ -2,6 +2,7 @@ import { lazy, Suspense } from "react";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import Layout from "./components/layout/Layout";
 import AuthLayout from "./components/auth/AuthLayout";
+import ChatWidget from "./components/chat/ChatWidget";
 import HomePage from "./pages/HomePage";
 import SchemesPage from "./pages/SchemesPage";
 import DashboardPage from "./pages/DashboardPage";
@@ -98,6 +99,7 @@ function App() {
           <Route path="*" element={<NotFoundPage />} />
         </Routes>
       </Suspense>
+      <ChatWidget />
     </BrowserRouter>
   );
 }

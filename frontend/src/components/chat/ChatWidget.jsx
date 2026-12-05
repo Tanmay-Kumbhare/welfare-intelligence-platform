@@ -1,0 +1,565 @@
+import { useState, useRef, useEffect } from "react";
+import { chatService } from "../../services/api";
+import { getStoredCitizenId } from "../../utils/citizenStorage";
+
+function renderInlineTokens(text) {
+  // Handle <br>, [label](url), **bold**, __bold__, *italic*, and `code`
+  const tokenRegex =
+    /(<br\s*\/?>|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*]+\*\*|__[^_]+__|\*[^*\n]+\*|`[^`\n]+`)/gi;
+  const parts = String(text || "").split(tokenRegex);
+
+  return parts.map((part, idx) => {
+    if (!part) return null;
+
+    if (/^<br\s*\/?>$/i.test(part)) {
+      return <br key={idx} />;
+    }
+
+    const linkMatch = part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+    if (linkMatch) {
+      return (
+        <a
+          key={idx}
+          href={linkMatch[2]}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="underline font-medium text-amber-800 hover:text-amber-950 break-words"
+        >
+          {linkMatch[1]}
+        </a>
+      );
+    }
+
+    const boldMatch = part.match(/^(?:\*\*([^*]+)\*\*|__([^_]+)__)$/);
+    if (boldMatch) {
+      return (
+        <strong key={idx} className="font-semibold text-stone-900">
+          {boldMatch[1] || boldMatch[2]}
+        </strong>
+      );
+    }
+
+    const italicMatch = part.match(/^\*([^*\n]+)\*$/);
+    if (italicMatch) {
+      return (
+        <em key={idx} className="italic text-stone-700">
+          {italicMatch[1]}
+        </em>
+      );
+    }
+
+    const codeMatch = part.match(/^`([^`\n]+)`$/);
+    if (codeMatch) {
+      return (
+        <code
+          key={idx}
+          className="bg-stone-100 text-stone-800 px-1 py-0.5 rounded text-[12px] font-mono"
+        >
+          {codeMatch[1]}
+        </code>
+      );
+    }
+
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+function parseTableRow(line) {
+  const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  return trimmed.split("|").map((cell) => cell.trim());
+}
+
+function isTableSeparator(line) {
+  const trimmed = line.trim();
+  return /^\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(trimmed);
+}
+
+function isTableLine(line) {
+  const trimmed = line.trim();
+  return trimmed.startsWith("|") && trimmed.includes("|", 1);
+}
+
+function renderFormattedMessage(text) {
+  const lines = String(text || "").split("\n");
+  const blocks = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      blocks.push(<div key={`sp-${i}`} className="h-1.5" />);
+      i += 1;
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      blocks.push(<hr key={`hr-${i}`} className="border-stone-200 my-2" />);
+      i += 1;
+      continue;
+    }
+
+    // Markdown table block
+    if (
+      isTableLine(line) &&
+      i + 1 < lines.length &&
+      isTableSeparator(lines[i + 1])
+    ) {
+      const headers = parseTableRow(line);
+      const rows = [];
+      i += 2; // skip header and separator
+      while (i < lines.length && isTableLine(lines[i])) {
+        rows.push(parseTableRow(lines[i]));
+        i += 1;
+      }
+
+      blocks.push(
+        <div
+          key={`tbl-${i}`}
+          className="my-2 overflow-x-auto rounded-lg border border-stone-200"
+        >
+          <table className="w-full text-left text-xs border-collapse">
+            <thead className="bg-amber-50 text-amber-950 border-b border-stone-200">
+              <tr>
+                {headers.map((h, hIdx) => (
+                  <th
+                    key={hIdx}
+                    className="px-2.5 py-2 font-semibold whitespace-nowrap"
+                  >
+                    {renderInlineTokens(h)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-stone-200 bg-white">
+              {rows.map((row, rIdx) => (
+                <tr key={rIdx} className={rIdx % 2 === 1 ? "bg-stone-50/70" : ""}>
+                  {headers.map((_, cIdx) => (
+                    <td key={cIdx} className="px-2.5 py-2 align-top text-stone-700">
+                      {renderInlineTokens(row[cIdx] ?? "")}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+      continue;
+    }
+
+    // Headings (#, ##, ###, ####)
+    const headingMatch = trimmed.match(/^#{1,4}\s+(.+)$/);
+    if (headingMatch) {
+      blocks.push(
+        <div
+          key={`h-${i}`}
+          className="font-semibold text-stone-900 pt-1.5 text-[14px]"
+        >
+          {renderInlineTokens(headingMatch[1])}
+        </div>
+      );
+      i += 1;
+      continue;
+    }
+
+    // Numbered list item (1. , 2. )
+    const numMatch = trimmed.match(/^(\d+)\.\s+(.+)$/);
+    if (numMatch) {
+      blocks.push(
+        <div key={`ol-${i}`} className="flex items-start gap-2 pl-1">
+          <span className="font-semibold text-amber-900 shrink-0 min-w-[1.1rem]">
+            {numMatch[1]}.
+          </span>
+          <span className="flex-1">{renderInlineTokens(numMatch[2])}</span>
+        </div>
+      );
+      i += 1;
+      continue;
+    }
+
+    // Bullet list item (- , * , • )
+    const bulletMatch = trimmed.match(/^(?:[-*•])\s+(.+)$/);
+    if (bulletMatch) {
+      blocks.push(
+        <div key={`ul-${i}`} className="flex items-start gap-2 pl-1">
+          <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-amber-700 shrink-0" />
+          <span className="flex-1">{renderInlineTokens(bulletMatch[1])}</span>
+        </div>
+      );
+      i += 1;
+      continue;
+    }
+
+    // Regular paragraph line
+    blocks.push(<div key={`p-${i}`}>{renderInlineTokens(line)}</div>);
+    i += 1;
+  }
+
+  return <div className="space-y-1">{blocks}</div>;
+}
+
+export default function ChatWidget() {
+  const [open, setOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [input, setInput] = useState("");
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [voiceLang, setVoiceLang] = useState("en-IN");
+  const [messages, setMessages] = useState([
+    {
+      role: "assistant",
+      content:
+        "Hi! I'm VidyaSetu AI. Ask me in English, Hindi, or Marathi—or attach a PDF/image (Aadhaar, marksheet, certificate) to get matched.",
+      sources: [],
+    },
+  ]);
+  const endRef = useRef(null);
+  const fileInputRef = useRef(null);
+  const recognitionRef = useRef(null);
+
+  useEffect(() => {
+    if (open) {
+      endRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messages, open, loading]);
+
+  useEffect(() => {
+    return () => {
+      recognitionRef.current?.stop();
+    };
+  }, []);
+
+  const toggleVoiceInput = () => {
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+
+    const SpeechRecognition =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: "assistant",
+          content:
+            "Voice input is not supported in this browser. Please use Chrome or Edge, or type your question.",
+          sources: [],
+        },
+      ]);
+      return;
+    }
+
+    const recognition = new SpeechRecognition();
+    recognition.lang = voiceLang;
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+
+    recognition.onstart = () => setListening(true);
+    recognition.onresult = (event) => {
+      const transcript = event.results?.[0]?.[0]?.transcript || "";
+      if (transcript) {
+        setInput((prev) => (prev ? `${prev} ${transcript}` : transcript));
+      }
+    };
+    recognition.onerror = () => setListening(false);
+    recognition.onend = () => setListening(false);
+
+    recognitionRef.current = recognition;
+    recognition.start();
+  };
+
+  const handleFileChange = (e) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      setSelectedFile(file);
+    }
+    e.target.value = "";
+  };
+
+  const handleSend = async (e) => {
+    e?.preventDefault();
+    const trimmed = input.trim();
+    if ((!trimmed && !selectedFile) || loading) return;
+
+    const history = messages
+      .filter((m) => m.role === "user" || m.role === "assistant")
+      .slice(-6)
+      .map((m) => ({ role: m.role, content: m.content }));
+
+    const fileToSend = selectedFile;
+    const displayMsg = trimmed || `Uploaded ${fileToSend.name} for analysis`;
+
+    setMessages((prev) => [
+      ...prev,
+      {
+        role: "user",
+        content: displayMsg,
+        attachmentName: fileToSend?.name || null,
+      },
+    ]);
+    setInput("");
+    setSelectedFile(null);
+    setLoading(true);
+
+    try {
+      const citizenId = getStoredCitizenId();
+      const res = fileToSend
+        ? await chatService.sendWithFile(fileToSend, trimmed, history, citizenId)
+        : await chatService.sendMessage(trimmed, history, citizenId);
+      const data = res.data || {};
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: "assistant",
+          content: data.answer || "No response received.",
+          sources: data.sources || [],
+          provider: data.provider,
+        },
+      ]);
+    } catch (err) {
+      const msg =
+        err?.response?.data?.detail ||
+        "Could not reach the assistant right now. Please try again.";
+      setMessages((prev) => [
+        ...prev,
+        { role: "assistant", content: msg, sources: [] },
+      ]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="fixed bottom-5 right-5 z-50">
+      {open ? (
+        <div
+          className={`bg-white border border-amber-200 rounded-2xl shadow-2xl flex flex-col overflow-hidden transition-all duration-200 ${
+            expanded
+              ? "w-[min(760px,94vw)] h-[min(780px,86vh)]"
+              : "w-[360px] sm:w-[420px] h-[540px]"
+          }`}
+        >
+          <div className="bg-amber-900 text-amber-50 px-4 py-3 flex items-center justify-between">
+            <div>
+              <div className="font-semibold text-sm">VidyaSetu AI Assistant</div>
+              <div className="text-[11px] text-amber-200">
+                Grounded in verified scheme rules &amp; your profile
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setExpanded((prev) => !prev)}
+                className="text-amber-100 hover:text-white text-xs border border-amber-700 hover:border-amber-400 rounded px-2 py-0.5 transition-colors"
+                title={expanded ? "Restore size" : "Expand chat"}
+                aria-label={expanded ? "Restore size" : "Expand chat"}
+              >
+                {expanded ? "Collapse" : "Expand"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                className="text-amber-100 hover:text-white text-lg leading-none px-1"
+                aria-label="Close chat"
+              >
+                &times;
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-3 space-y-3 bg-stone-50 text-sm">
+            {messages.map((m, idx) => (
+              <div
+                key={idx}
+                className={`flex flex-col ${
+                  m.role === "user" ? "items-end" : "items-start"
+                }`}
+              >
+                <div
+                  className={`max-w-[92%] rounded-xl px-3.5 py-2.5 leading-relaxed ${
+                    m.role === "user"
+                      ? "bg-amber-800 text-white whitespace-pre-wrap"
+                      : "bg-white border border-stone-200 text-stone-800 shadow-xs"
+                  }`}
+                >
+                  {m.attachmentName && (
+                    <div className="mb-1 inline-flex items-center gap-1 rounded bg-amber-950/30 px-2 py-0.5 text-[11px] font-medium">
+                      <span>&#128206; {m.attachmentName}</span>
+                    </div>
+                  )}
+                  <div>
+                    {m.role === "user"
+                      ? m.content
+                      : renderFormattedMessage(m.content)}
+                  </div>
+                </div>
+
+                {m.sources && m.sources.length > 0 && (
+                  <div className="mt-1.5 flex flex-wrap gap-1 max-w-[92%]">
+                    {m.sources.map((src, sIdx) =>
+                      src.official_url ? (
+                        <a
+                          key={sIdx}
+                          href={src.official_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[11px] bg-amber-50 border border-amber-200 text-amber-900 px-2 py-0.5 rounded-full hover:bg-amber-100"
+                        >
+                          {src.scheme_name} &nearr;
+                        </a>
+                      ) : (
+                        <span
+                          key={sIdx}
+                          className="text-[11px] bg-stone-100 border border-stone-200 text-stone-700 px-2 py-0.5 rounded-full"
+                        >
+                          {src.scheme_name}
+                        </span>
+                      )
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+
+            {loading && (
+              <div className="flex items-start">
+                <div className="bg-white border border-amber-200 rounded-xl px-3.5 py-2.5 shadow-xs flex items-center gap-2.5">
+                  <span className="flex items-center gap-1">
+                    <span className="h-2 w-2 rounded-full bg-amber-700 animate-bounce [animation-delay:-0.3s]" />
+                    <span className="h-2 w-2 rounded-full bg-amber-700 animate-bounce [animation-delay:-0.15s]" />
+                    <span className="h-2 w-2 rounded-full bg-amber-700 animate-bounce" />
+                  </span>
+                  <span className="text-xs font-medium text-amber-900 animate-pulse">
+                    Searching schemes &amp; generating answer…
+                  </span>
+                </div>
+              </div>
+            )}
+            <div ref={endRef} />
+          </div>
+
+          <div className="border-t border-stone-200 bg-white">
+            {selectedFile && (
+              <div className="px-3 pt-2 flex items-center justify-between text-xs text-amber-900 bg-amber-50/70 pb-1.5 border-b border-amber-100">
+                <span className="truncate font-medium">
+                  &#128206; {selectedFile.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedFile(null)}
+                  className="ml-2 text-stone-500 hover:text-stone-900 font-bold"
+                  aria-label="Remove attached file"
+                >
+                  &times;
+                </button>
+              </div>
+            )}
+            <form onSubmit={handleSend} className="p-2.5 flex items-center gap-1.5">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".pdf,.png,.jpg,.jpeg,.webp"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={loading}
+                title="Attach PDF or image (Aadhaar, marksheet, certificate)"
+                aria-label="Attach document or image"
+                className="border border-stone-300 text-stone-700 hover:bg-stone-100 rounded-lg p-2 transition-colors disabled:opacity-50"
+              >
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="w-4 h-4"
+                >
+                  <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                </svg>
+              </button>
+              <select
+                value={voiceLang}
+                onChange={(e) => setVoiceLang(e.target.value)}
+                disabled={loading || listening}
+                title="Voice input language"
+                aria-label="Voice input language"
+                className="border border-stone-300 text-stone-700 bg-white rounded-lg px-1.5 py-1.5 text-xs font-medium focus:outline-none focus:border-amber-700 disabled:opacity-50"
+              >
+                <option value="en-IN">EN</option>
+                <option value="hi-IN">HI</option>
+                <option value="mr-IN">MR</option>
+              </select>
+              <button
+                type="button"
+                onClick={toggleVoiceInput}
+                disabled={loading}
+                title={listening ? "Stop listening" : "Speak your question"}
+                aria-label={listening ? "Stop voice input" : "Start voice input"}
+                className={`border rounded-lg p-2 transition-colors disabled:opacity-50 ${
+                  listening
+                    ? "border-red-500 bg-red-50 text-red-600 animate-pulse"
+                    : "border-stone-300 text-stone-700 hover:bg-stone-100"
+                }`}
+              >
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="w-4 h-4"
+                >
+                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                  <line x1="12" x2="12" y1="19" y2="22" />
+                </svg>
+              </button>
+              <input
+                type="text"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                placeholder={
+                  listening
+                    ? "Listening... speak now"
+                    : selectedFile
+                    ? "Ask about this file..."
+                    : "Ask in English, Hindi, or Marathi..."
+                }
+                className="flex-1 min-w-0 text-sm border border-stone-300 rounded-lg px-3 py-1.5 focus:outline-none focus:border-amber-700"
+              />
+              <button
+                type="submit"
+                disabled={loading || (!input.trim() && !selectedFile)}
+                className="bg-amber-800 text-white text-sm font-medium px-3.5 py-1.5 rounded-lg hover:bg-amber-900 disabled:opacity-50"
+              >
+                Send
+              </button>
+            </form>
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className="bg-amber-800 hover:bg-amber-900 text-white font-medium text-sm px-4 py-3 rounded-full shadow-lg flex items-center gap-2 transition-transform hover:scale-105"
+        >
+          <span>Ask VidyaSetu AI</span>
+        </button>
+      )}
+    </div>
+  );
+}

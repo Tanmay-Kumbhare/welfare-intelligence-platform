@@ -124,6 +124,16 @@ class Settings(BaseSettings):
     OCR_MIN_DIGITAL_TEXT_CHARS: int = 50
 
     # ------------------------------------------------------------------
+    # RAG Chatbot & LLM Settings
+    # ------------------------------------------------------------------
+    GOOGLE_API_KEY: str = ""
+    GROQ_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-flash-latest"
+    GROQ_MODEL: str = "openai/gpt-oss-20b"
+    RAG_EMBEDDING_MODEL: str = "BAAI/bge-small-en-v1.5"
+    RAG_EMBEDDING_DIM: int = 384
+
+    # ------------------------------------------------------------------
     # Derived helpers
     # ------------------------------------------------------------------
     @property

@@ -365,7 +365,7 @@ export default function ChatWidget() {
   };
 
   return (
-    <div className="fixed bottom-5 right-5 z-50">
+    <div className="fixed bottom-4 end-4 sm:bottom-5 sm:end-5 z-50">
       {open ? (
         <div
           className={`bg-white border border-amber-200 rounded-2xl shadow-2xl flex flex-col overflow-hidden transition-all duration-200 ${
@@ -595,7 +595,7 @@ export default function ChatWidget() {
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="bg-amber-800 hover:bg-amber-900 text-white font-medium text-sm px-4 py-3 rounded-full shadow-lg flex items-center gap-2 transition-transform hover:scale-105"
+          className="bg-amber-800 hover:bg-amber-900 text-white font-medium text-xs sm:text-sm px-3.5 py-2.5 rounded-full shadow-md flex items-center gap-2 transition-colors"
         >
           <span>{t("chat.ask_ai")}</span>
         </button>

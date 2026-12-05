@@ -11,6 +11,7 @@ import { recommendationService } from "../services/api";
 import { useLanguage } from "../i18n/LanguageContext";
 import { useTranslatedSchemes } from "../i18n/useTranslatedData";
 import { categoryLabel } from "../utils/ruleFormat";
+import { eligibilityReasonLabel } from "../utils/eligibilityReason";
 
 export default function WhyExcludedPage() {
   const { t } = useLanguage();
@@ -108,7 +109,7 @@ export default function WhyExcludedPage() {
           {t("why_excluded.not_eligible_banner", "You are not currently eligible because this eligibility condition was not satisfied.")}
         </p>
       </Card>
-      {item.reason && <p className="text-sm mb-5">{item.reason}</p>}
+      {item.reason && <p className="text-sm mb-5">{eligibilityReasonLabel(item.reason, t)}</p>}
       {item.gap_analysis && <GapAnalysisCard gapAnalysis={item.gap_analysis} className="mb-7" />}
       {alternatives && alternatives.length > 0 && (
         <AlternativeSchemesCard alternatives={alternatives} targetSchemeId={scheme.scheme_id} className="mb-7" />

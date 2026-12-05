@@ -248,7 +248,7 @@ export default function LoginPage() {
               </div>
             </div>
 
-            <div className="flex justify-end gap-3 pt-2">
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3 pt-2">
               {adminMode ? (
                 <Link to="/login" className="text-sm text-ink-soft hover:text-ink">
                   {t("nav.citizen_login")}
@@ -259,7 +259,7 @@ export default function LoginPage() {
                 </Link>
               )}
 
-              <Button type="submit" disabled={anyLoading || !email || !password}>
+              <Button type="submit" disabled={anyLoading || !email || !password} className="w-full sm:w-auto">
                 {loadingEmail
                   ? t("auth.signing_in")
                   : adminMode

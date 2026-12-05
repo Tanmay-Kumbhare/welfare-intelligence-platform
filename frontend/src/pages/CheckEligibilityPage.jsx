@@ -28,6 +28,7 @@ import {
   recommendationService,
 } from "../services/api";
 import { clearStoredCitizenId, setStoredCitizenId } from "../utils/citizenStorage";
+import { eligibilityReasonLabel } from "../utils/eligibilityReason";
 import FormSection from "../components/forms/FormSection";
 import FormProgress from "../components/forms/FormProgress";
 import ReviewStep from "../components/forms/ReviewStep";
@@ -982,7 +983,7 @@ export default function CheckEligibilityPage() {
                           </Button>
                         </div>
                         <p className="text-xs text-excl-ink font-medium mt-2 mb-0">
-                          {t("elig.reason_label", "Reason:")} {item.reason || t("elig.default_excl_reason", "Eligibility conditions were not satisfied.")}
+                          {t("elig.reason_label", "Reason:")} {eligibilityReasonLabel(item.reason, t) || t("elig.default_excl_reason", "Eligibility conditions were not satisfied.")}
                         </p>
                       </Card>
                     );

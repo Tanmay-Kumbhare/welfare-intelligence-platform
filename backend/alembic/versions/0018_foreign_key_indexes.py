@@ -1,7 +1,7 @@
 """add justified foreign key and submission composite indexes
 
-Revision ID: 0017_foreign_key_indexes
-Revises: 0016_document_ocr_fields
+Revision ID: 0018_foreign_key_indexes
+Revises: 0017_rag_document_chunks
 Create Date: 2026-12-04 17:15:00.000000
 
 Adds missing B-tree indexes on high-traffic foreign keys and composite
@@ -26,8 +26,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0017_foreign_key_indexes"
-down_revision: str | None = "0016_document_ocr_fields"
+revision: str = "0018_foreign_key_indexes"
+down_revision: str | None = "0017_rag_document_chunks"
 branch_labels: str | tuple[str, ...] | None = None
 depends_on: str | tuple[str, ...] | None = None
 

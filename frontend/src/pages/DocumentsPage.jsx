@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { UploadCloud, CheckCircle, XCircle, Clock, Trash2, Eye, Download, FileText, Copy, Check } from "lucide-react";
 import Button from "../components/ui/Button";
 import Card from "../components/ui/Card";
 import Badge from "../components/ui/Badge";
 import { LoadingState, ErrorState } from "../components/ui/StatusStates";
+import DocumentAutofillPanel from "../components/profile/DocumentAutofillPanel";
 import { authService, citizenService, documentService } from "../services/api";
 import { getStoredCitizenId, clearStoredCitizenId } from "../utils/citizenStorage";
 
@@ -418,7 +420,24 @@ export default function DocumentsPage() {
   }, []);
 
   if (loading) return <LoadingState label="Loading your document requirements..." />;
-  if (!identity) return <ErrorState title="Profile not found" message="Please create a citizen profile first." />;
+  if (!identity) {
+    return (
+      <div className="max-w-[640px] space-y-4">
+        <ErrorState
+          title="Profile not found"
+          message="Create your citizen profile first—you can also auto-fill it directly from Aadhaar or your 10th/12th marksheet."
+        />
+        <div className="flex justify-center">
+          <Link
+            to="/profile"
+            className="rounded-md bg-amber-800 px-4 py-2 text-sm font-medium text-white hover:bg-amber-900 transition-colors"
+          >
+            Go to Profile &amp; Auto-Fill &rarr;
+          </Link>
+        </div>
+      </div>
+    );
+  }
   if (error) return <ErrorState title="Error" message={error} />;
 
   let totalRequired = 0;
@@ -455,6 +474,14 @@ export default function DocumentsPage() {
           The system will automatically verify whether the correct document type was provided.
         </p>
       </header>
+
+      <div className="mb-8">
+        <DocumentAutofillPanel
+          onApplyFields={() => {
+            fetchRequirements(identity.citizenId);
+          }}
+        />
+      </div>
 
       {totalRequired > 0 && (
         <Card className="mb-8 bg-surface border-accent">

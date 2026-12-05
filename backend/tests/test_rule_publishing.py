@@ -550,4 +550,3 @@ async def test_version_history_queries():
     single = await service.get_version_by_id(scheme_id, v_id)
     assert single is not None
     assert single.version_id == v_id
-

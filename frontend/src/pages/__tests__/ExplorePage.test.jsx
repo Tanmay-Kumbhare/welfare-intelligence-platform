@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { BrowserRouter, MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { schemeService } from "../../services/api";
+import * as LanguageContext from "../../i18n/LanguageContext";
 import ExplorePage from "../ExplorePage";
 
 // Mock schemeService
@@ -58,6 +59,7 @@ const MOCK_SCHEMES = [
 
 describe("ExplorePage", () => {
   beforeEach(() => {
+    vi.restoreAllMocks();
     vi.clearAllMocks();
     schemeService.explore.mockResolvedValue({
       data: MOCK_SCHEMES,
@@ -93,6 +95,30 @@ describe("ExplorePage", () => {
       expect(screen.getByText("NSP Post-Matric Scholarship")).toBeInTheDocument();
       expect(screen.getByText("National Old Age Pension Scheme")).toBeInTheDocument();
     });
+  });
+
+  it("matches translated and canonical scheme names for non-English searches", async () => {
+    vi.spyOn(LanguageContext, "useLanguage").mockReturnValue({
+      language: "hi",
+      t: (key, fallback) => typeof fallback === "string" ? fallback : key,
+      schemeTranslations: {
+        "sch-1111-1111": { scheme_name: "पीएम किसान सम्मान निधि" },
+      },
+      translatePublicSchemes: vi.fn(),
+    });
+
+    const translatedView = renderPage(["/explore?q=किसान"]);
+    await waitFor(() => {
+      expect(screen.getByText("पीएम किसान सम्मान निधि")).toBeInTheDocument();
+      expect(screen.queryByText("NSP Post-Matric Scholarship")).not.toBeInTheDocument();
+    });
+    expect(schemeService.explore).toHaveBeenCalledWith({});
+
+    translatedView.unmount();
+    schemeService.explore.mockClear();
+    renderPage(["/explore?q=PM%20Kisan"]);
+    await waitFor(() => expect(screen.getByText("पीएम किसान सम्मान निधि")).toBeInTheDocument());
+    expect(schemeService.explore).toHaveBeenCalledWith({});
   });
 
   it("dispatches API request with correct query parameters when filters applied", async () => {

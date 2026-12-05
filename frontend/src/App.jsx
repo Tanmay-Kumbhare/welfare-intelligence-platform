@@ -1,6 +1,7 @@
 import { lazy, Suspense } from "react";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { AuthProvider } from "./context/AuthContext";
+import { LanguageProvider } from "./i18n/LanguageContext";
 import Layout from "./components/layout/Layout";
 import AuthLayout from "./components/auth/AuthLayout";
 import LazyRouteBoundary from "./components/ui/LazyRouteBoundary";
@@ -8,6 +9,7 @@ import { LoadingState } from "./components/ui/StatusStates";
 
 // Route-level lazy loading: keep initial entry limited to shell + router + auth context.
 // Citizen routes and admin portal are split into separate on-demand chunks.
+const ChatWidget = lazy(() => import("./components/chat/ChatWidget"));
 const HomePage = lazy(() => import("./pages/HomePage"));
 const SchemesPage = lazy(() => import("./pages/SchemesPage"));
 const DashboardPage = lazy(() => import("./pages/DashboardPage"));
@@ -55,34 +57,35 @@ function RouteLoader() {
 function App() {
   return (
     <AuthProvider>
-      <BrowserRouter>
-        <LazyRouteBoundary>
-          <Suspense fallback={<RouteLoader />}>
-            <Routes>
-          {/* Citizen area: shared Layout with the citizen Header/Footer. */}
-          <Route element={<Layout />}>
-            <Route path="/login" element={<LoginPage />} />
-            <Route path="/register" element={<RegisterPage />} />
-            <Route path="/auth/callback" element={<OAuthCallbackPage />} />
+      <LanguageProvider>
+        <BrowserRouter>
+          <LazyRouteBoundary>
+            <Suspense fallback={<RouteLoader />}>
+              <Routes>
+                {/* Citizen area: shared Layout with the citizen Header/Footer. */}
+                <Route element={<Layout />}>
+                  <Route path="/login" element={<LoginPage />} />
+                  <Route path="/register" element={<RegisterPage />} />
+                  <Route path="/auth/callback" element={<OAuthCallbackPage />} />
 
-            <Route path="/" element={<HomePage />} />
+              <Route path="/" element={<HomePage />} />
 
-            <Route element={<AuthLayout />}>
-              <Route path="/profile" element={<ProfilePage />} />
-              <Route path="/documents" element={<DocumentsPage />} />
-              <Route element={<ProfileCompletionGate />}>
-                <Route path="/dashboard" element={<DashboardPage />} />
-                <Route path="/schemes" element={<SchemesPage />} />
-                <Route path="/schemes/:id" element={<SchemeDetailPage />} />
-                <Route path="/explore" element={<ExplorePage />} />
-                <Route path="/help" element={<HelpPage />} />
-                <Route path="/results/:citizenId" element={<ResultsPage />} />
-                <Route path="/why-excluded/:citizenId/:schemeId" element={<WhyExcludedPage />} />
+              <Route element={<AuthLayout />}>
+                <Route path="/profile" element={<ProfilePage />} />
+                <Route path="/documents" element={<DocumentsPage />} />
+                <Route element={<ProfileCompletionGate />}>
+                  <Route path="/dashboard" element={<DashboardPage />} />
+                  <Route path="/schemes" element={<SchemesPage />} />
+                  <Route path="/schemes/:id" element={<SchemeDetailPage />} />
+                  <Route path="/explore" element={<ExplorePage />} />
+                  <Route path="/help" element={<HelpPage />} />
+                  <Route path="/results/:citizenId" element={<ResultsPage />} />
+                  <Route path="/why-excluded/:citizenId/:schemeId" element={<WhyExcludedPage />} />
+                </Route>
               </Route>
-            </Route>
 
-            <Route path="/check-eligibility" element={<CheckEligibilityPage />} />
-          </Route>
+              <Route path="/check-eligibility" element={<CheckEligibilityPage />} />
+            </Route>
 
           {/* Admin area: completely separate shell */}
           <Route path="/admin" element={<AdminLayout />}>
@@ -103,10 +106,14 @@ function App() {
           </Route>
 
           <Route path="*" element={<NotFoundPage />} />
-            </Routes>
+              </Routes>
+            </Suspense>
+          </LazyRouteBoundary>
+          <Suspense fallback={null}>
+            <ChatWidget />
           </Suspense>
-        </LazyRouteBoundary>
-      </BrowserRouter>
+        </BrowserRouter>
+      </LanguageProvider>
     </AuthProvider>
   );
 }

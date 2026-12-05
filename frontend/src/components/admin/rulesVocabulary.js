@@ -235,4 +235,3 @@ export function generateTreeExplanation(node, isRoot = true) {
 
   return "";
 }
-

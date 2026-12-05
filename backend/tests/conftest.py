@@ -20,7 +20,13 @@ from sqlalchemy.pool import NullPool
 
 from app.config import get_settings
 
-_ALLOWED_TEST_HOSTS = {"localhost", "127.0.0.1", "::1", "db"}
+_ALLOWED_TEST_HOSTS = {
+    "localhost",
+    "127.0.0.1",
+    "::1",
+    "db",
+    "host.docker.internal",  # Local Docker host gateway for the isolated test DB.
+}
 
 
 def _db_identity(url: str) -> tuple[str, int, str]:

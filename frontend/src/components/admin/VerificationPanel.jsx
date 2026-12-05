@@ -10,6 +10,7 @@ import {
   ELIGIBILITY_RULE_PARAMETERS,
   REQUIRED_DOCUMENT_TYPES,
 } from "./rulesVocabulary";
+import { useLanguage } from "../../i18n/LanguageContext";
 
 /**
  * Explicit scheme verification — the deliberate counterpart to metadata
@@ -20,6 +21,7 @@ import {
  * from the server response.
  */
 export default function VerificationPanel({ scheme, onVerified }) {
+  const { t } = useLanguage();
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -62,28 +64,25 @@ export default function VerificationPanel({ scheme, onVerified }) {
   return (
     <section aria-label="Verification">
       <Card className="mb-4">
-        <h2 className="text-lg text-ink mb-2">Verification state</h2>
+        <h2 className="text-lg text-ink mb-2">{t("admin.verification_state", "Verification state")}</h2>
         {verifiedDate ? (
           <p className="text-sm text-ink flex items-center gap-2">
-            <Badge variant="ok">VERIFIED</Badge>
-            last verified on {verifiedDate}
+            <Badge variant="ok">{t("admin.verified_badge", "VERIFIED")}</Badge>
+            {t("admin.last_verified_on", "last verified on {date}", { date: verifiedDate })}
           </p>
         ) : (
           <p className="text-sm text-ink flex items-center gap-2">
-            <Badge variant="neutral">NOT VERIFIED</Badge>
-            no verification has ever been recorded for this scheme
+            <Badge variant="neutral">{t("admin.not_verified_badge", "NOT VERIFIED")}</Badge>
+            {t("admin.never_verified", "no verification has ever been recorded for this scheme")}
           </p>
         )}
         <p className="text-xs text-ink-soft mt-2 max-w-[75ch]">
-          Verification means an admin checked this scheme's rules and required
-          documents against the official sources. Ordinary metadata edits
-          (saving the description, URLs, status…) never claim verification and
-          never touch this state.
+          {t("admin.verification_explain", "Verification means an admin checked this scheme's rules and required documents against the official sources. Ordinary metadata edits (saving the description, URLs, status…) never claim verification and never touch this state.")}
         </p>
       </Card>
 
       <Card>
-        <h3 className="text-base text-ink mb-1.5">Verify this scheme</h3>
+        <h3 className="text-base text-ink mb-1.5">{t("admin.verify_this_scheme", "Verify this scheme")}</h3>
         <p className="text-xs text-ink-soft mb-4 max-w-[75ch]">
           A deliberate, dated claim — confirm you checked the scheme's
           eligibility rules ({ELIGIBILITY_RULE_PARAMETERS.length} supported
@@ -110,7 +109,7 @@ export default function VerificationPanel({ scheme, onVerified }) {
             }
             onClick={() => setConfirming(true)}
           >
-            Record verification
+            {t("admin.record_verification", "Record verification")}
           </Button>
         </div>
         {dateInput && inputValid && !notFuture && !verifiedIso && (

@@ -5,31 +5,35 @@ An AI-based welfare scheme eligibility and citizen benefit matching engine. Citi
 | Layer | Tech |
 |---|---|
 | Backend | FastAPI, SQLAlchemy 2.0 (async), Alembic, Pydantic v2 |
-| Database | PostgreSQL (Supabase or local Docker) |
+| Database & Vector Store | PostgreSQL + `pgvector` (Supabase or local Docker) |
 | Frontend | React 19, Vite, Tailwind CSS 4, React Router 7, Vitest |
-| Auth | Email/password (bcrypt) + optional Google OAuth / DigiLocker linking |
+| Auth | Email/password (bcrypt) + Google OAuth |
+| AI / RAG Assistant | `BAAI/bge-small-en-v1.5` (`fastembed`), Hybrid Search (`pgvector` + `tsvector` RRF), Gemini + Groq fallback, 2D RapidOCR + Groq Vision, Web Speech API |
 
 ## Project structure
 
 ```
 welfare-intelligence-platform/
 ├── backend/
-│   ├── alembic/versions/      # 11 additive migrations (0001 → 0011)
+│   ├── alembic/versions/      # 17 additive migrations (0001 -> 0017)
 │   ├── app/
-│   │   ├── api/v1/            # REST endpoints (auth, citizens, schemes, forms…)
+│   │   ├── api/v1/            # REST endpoints (auth, citizens, schemes, forms, chat...)
 │   │   ├── auth/              # password hashing, OAuth, sessions
-│   │   ├── models/            # SQLAlchemy models
-│   │   ├── services/          # eligibility engine, profile mapping, scheme matching
+│   │   ├── models/            # SQLAlchemy models (incl. RagDocumentChunk)
+│   │   ├── services/          # eligibility engine, rag_service, ocr_service, scheme matching
 │   │   ├── config.py          # Settings (loads backend/.env)
 │   │   └── database.py        # async engine + session factory
-│   ├── scripts/               # seed.py, seed_forms.py, verification helpers
+│   ├── scripts/               # seed.py, seed_forms.py, sync_rag.py
 │   ├── tests/                 # pytest suites
 │   └── requirements.txt
 ├── frontend/
-│   ├── src/pages/             # LoginPage, CheckEligibilityPage, ResultsPage, OAuthCallbackPage…
+│   ├── src/components/chat/   # ChatWidget.jsx (expandable, tables, voice, file preview)
+│   ├── src/pages/             # LoginPage, CheckEligibilityPage, ResultsPage, OAuthCallbackPage...
 │   ├── src/services/api.js    # axios client (VITE_API_URL)
 │   └── package.json
-├── docker-compose.yml         # optional local Postgres
+├── docker-compose.yml         # optional local Postgres + Redis
+├── RAG_CHATBOT_ARCHITECTURE.md
+├── OCR_AUTOFILL_SPEC.md
 └── README.md
 ```
 
@@ -88,7 +92,7 @@ python -m venv venv
 # source venv/bin/activate         # Mac / Linux
 
 # 2. Install dependencies
-pip install -r requirements.txt 
+pip install -r requirements.txt
 
 # 3. Create your environment file
 copy .env.example .env

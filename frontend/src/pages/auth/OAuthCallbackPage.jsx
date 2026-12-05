@@ -7,8 +7,10 @@ import { authService } from "../../services/api";
 import { useAuth } from "../../context/AuthContext";
 import { saveToken, saveUser } from "../../services/auth";
 import { extractApiErrorMessage } from "../../utils/apiError";
+import { useLanguage } from "../../i18n/LanguageContext";
 
 export default function OAuthCallbackPage() {
+  const { t } = useLanguage();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const auth = useAuth();
@@ -131,14 +133,14 @@ export default function OAuthCallbackPage() {
           <div className="w-12 h-12 rounded-full bg-excl-tint text-excl-ink flex items-center justify-center mx-auto mb-4 text-xl font-bold">
             !
           </div>
-          <h2 className="text-xl font-semibold mb-2">Authentication Failed</h2>
+          <h2 className="text-xl font-semibold mb-2">{t("auth.failed_title")}</h2>
           <p className="text-sm text-ink-soft mb-6 px-4">{error}</p>
           <div className="flex justify-center gap-3">
             <Button to="/login" variant="primary">
-              Return to Sign in
+              {t("auth.return_sign_in")}
             </Button>
             <Button to="/" variant="secondary">
-              Home
+              {t("nav.home")}
             </Button>
           </div>
         </Card>
@@ -149,9 +151,9 @@ export default function OAuthCallbackPage() {
   return (
     <div className="max-w-[480px] mx-auto py-16">
       <Card className="text-center py-10">
-        <LoadingState label={`Verifying with ${providerName}…`} />
+        <LoadingState label={t("auth.verifying", { provider: providerName })} />
         <p className="text-xs text-ink-soft mt-4">
-          Please wait while we complete your sign-in securely.
+          {t("auth.verify_wait")}
         </p>
       </Card>
     </div>

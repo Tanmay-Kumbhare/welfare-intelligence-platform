@@ -3,6 +3,7 @@ import Badge from "../ui/Badge";
 import Card from "../ui/Card";
 import { Sparkles, ArrowRight, CheckCircle, HelpCircle } from "lucide-react";
 import { categoryLabel } from "../../utils/ruleFormat";
+import { useLanguage } from "../../i18n/LanguageContext";
 
 /**
  * Renders suggested alternative schemes for an ineligible scheme assessment:
@@ -18,6 +19,7 @@ export default function AlternativeSchemesCard({
   targetSchemeId,
   className = "",
 }) {
+  const { t } = useLanguage();
   if (!Array.isArray(alternatives) || alternatives.length === 0) {
     return null;
   }
@@ -41,16 +43,18 @@ export default function AlternativeSchemesCard({
         <div className="flex items-center gap-1.5">
           <Sparkles className="h-4 w-4 text-accent" aria-hidden="true" />
           <h4 className="text-base font-semibold text-ink mb-0">
-            Suggested Alternative Schemes
+            {t("alt.title", "Suggested Alternative Schemes")}
           </h4>
         </div>
         <span className="font-mono text-xs text-ink-soft">
-          {validAlternatives.length} {validAlternatives.length === 1 ? "suggestion" : "suggestions"}
+          {validAlternatives.length === 1
+            ? t("alt.suggestions_singular", "{count} suggestion", { count: validAlternatives.length })
+            : t("alt.suggestions_plural", "{count} suggestions", { count: validAlternatives.length })}
         </span>
       </div>
 
       <p className="text-xs text-ink-soft mb-3 leading-relaxed font-sans">
-        Based on your profile, you may be interested in these related schemes.
+        {t("alt.subtitle", "Based on your profile, you may be interested in these related schemes.")}
       </p>
 
       <div className="space-y-3">
@@ -78,12 +82,12 @@ export default function AlternativeSchemesCard({
                     {alt.department_name && <span>{alt.department_name}</span>}
                     {alt.scheme_category && (
                       <Badge variant="neutral" pill>
-                        {categoryLabel(alt.scheme_category)}
+                        {categoryLabel(alt.scheme_category, t)}
                       </Badge>
                     )}
                     {scoreDisplay && (
                       <span className="font-mono bg-paper px-1.5 py-0.5 rounded border border-line text-ink">
-                        Match: {scoreDisplay}
+                        {t("alt.match_prefix", "Match:")} {scoreDisplay}
                       </span>
                     )}
                   </div>
@@ -93,12 +97,12 @@ export default function AlternativeSchemesCard({
                   {isEligible ? (
                     <Badge variant="ok" className="flex items-center gap-1">
                       <CheckCircle className="h-3 w-3" aria-hidden="true" />
-                      Confirmed Eligible
+                      {t("alt.confirmed_eligible", "Confirmed Eligible")}
                     </Badge>
                   ) : (
                     <Badge variant="neutral" className="flex items-center gap-1">
                       <HelpCircle className="h-3 w-3" aria-hidden="true" />
-                      Suggested Option
+                      {t("alt.suggested_option", "Suggested Option")}
                     </Badge>
                   )}
                 </div>
@@ -115,7 +119,7 @@ export default function AlternativeSchemesCard({
                   to={`/schemes/${alt.scheme_id}`}
                   className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
                 >
-                  View scheme details <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                  {t("alt.view_details", "View scheme details")} <ArrowRight className="h-3 w-3" aria-hidden="true" />
                 </Link>
               </div>
             </div>
@@ -124,7 +128,7 @@ export default function AlternativeSchemesCard({
       </div>
 
       <p className="text-[11px] text-ink-soft border-t border-line pt-2.5 mt-3 mb-0 italic leading-normal">
-        These are suggested alternatives, not a guarantee of eligibility or approval.
+        {t("alt.disclaimer", "These are suggested alternatives, not a guarantee of eligibility or approval.")}
       </p>
     </Card>
   );

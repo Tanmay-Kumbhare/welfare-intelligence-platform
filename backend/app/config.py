@@ -119,6 +119,34 @@ class Settings(BaseSettings):
     DIGILOCKER_BASE_URL: str = "https://digilocker.meripehchaan.gov.in"
 
     # ------------------------------------------------------------------
+    # Multilingual Translation (server-side only — never expose keys)
+    # ------------------------------------------------------------------
+    TRANSLATION_ENABLED: bool = True
+    TRANSLATION_PROVIDER: str = "indictrans2"
+    INDICTRANS2_MODEL_ID: str = "ai4bharat/indictrans2-en-indic-dist-200M"
+    INDICTRANS2_MODEL_DIR: str = ""
+    HF_TOKEN: str = ""
+    INDICTRANS2_DEVICE: str = "cpu"
+    INDICTRANS2_QUANTIZE_INT8: bool = True
+    INDICTRANS2_CPU_THREADS: int = 4
+    INDICTRANS2_NUM_BEAMS: int = 1
+    INDICTRANS2_MAX_BATCH_SIZE: int = 8
+    INDICTRANS2_MAX_LENGTH: int = 256
+    INDICTRANS2_MIN_FREE_RAM_MB: int = 1200
+    TRANSLATION_SQLITE_CACHE_PATH: str = ".cache/indictrans2_cache.sqlite3"
+    GOOGLE_TRANSLATE_API_KEY: str = ""
+    GOOGLE_TRANSLATE_ENDPOINT: str = (
+        "https://translation.googleapis.com/language/translate/v2"
+    )
+    TRANSLATION_TIMEOUT_SECONDS: float = 15.0
+    TRANSLATION_CACHE_TTL_SECONDS: int = 86400
+    TRANSLATION_MAX_BATCH_SIZE: int = 100
+    TRANSLATION_MAX_KEYS_PER_REQUEST: int = 1500
+    TRANSLATION_MAX_CHARS_PER_REQUEST: int = 50000
+    TRANSLATION_DAILY_CHAR_LIMIT: int = 100000
+    TRANSLATION_MONTHLY_CHAR_LIMIT: int = 450000
+    TRANSLATION_RATE_LIMIT_REQUESTS: int = 60
+    TRANSLATION_RATE_LIMIT_WINDOW_SECONDS: int = 60
     # Document File Storage (Phase 1A: Person 2)
     # ------------------------------------------------------------------
     DOCUMENT_STORAGE_DIR: str = str(_BACKEND_DIR / "storage" / "documents")
@@ -131,6 +159,16 @@ class Settings(BaseSettings):
     OCR_MAX_PAGES: int = 10
     OCR_TIMEOUT_SECONDS: int = 30
     OCR_MIN_DIGITAL_TEXT_CHARS: int = 50
+
+    # ------------------------------------------------------------------
+    # RAG Chatbot & LLM Settings
+    # ------------------------------------------------------------------
+    GOOGLE_API_KEY: str = ""
+    GROQ_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-flash-latest"
+    GROQ_MODEL: str = "openai/gpt-oss-20b"
+    RAG_EMBEDDING_MODEL: str = "BAAI/bge-small-en-v1.5"
+    RAG_EMBEDDING_DIM: int = 384
 
     # ------------------------------------------------------------------
     # Derived helpers

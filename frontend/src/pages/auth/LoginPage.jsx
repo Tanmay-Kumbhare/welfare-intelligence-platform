@@ -7,6 +7,7 @@ import Input from "../../components/ui/Input";
 import PasswordInput from "../../components/ui/PasswordInput";
 import Card from "../../components/ui/Card";
 import { extractApiErrorMessage } from "../../utils/apiError";
+import { useLanguage } from "../../i18n/LanguageContext";
 import { authService } from "../../services/api";
 import { useAuth } from "../../context/AuthContext";
 import { saveToken, saveUser, getToken, getUser, clearAuth } from "../../services/auth";
@@ -14,6 +15,7 @@ import { saveToken, saveUser, getToken, getUser, clearAuth } from "../../service
 import { GoogleIcon, DigiLockerIcon } from "../../components/auth/AuthIcons";
 
 export default function LoginPage() {
+  const { t } = useLanguage();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -148,41 +150,16 @@ export default function LoginPage() {
   };
 
   // 3. Continue with DigiLocker
-  const handleDigiLockerLogin = async () => {
+  const handleDigiLockerLogin = () => {
     setError("");
-    setInfoMessage("");
-    setLoadingDigiLocker(true);
-
-    try {
-      sessionStorage.setItem("oauth_provider", "DIGILOCKER");
-      sessionStorage.setItem("oauth_redirect_path", returnTo);
-      sessionStorage.setItem("oauth_admin_mode", String(adminMode));
-
-      const response = await authService.getDigiLockerAuthUrl(returnTo);
-      const { url, state, code_verifier } = response.data;
-
-      sessionStorage.setItem("oauth_state", state);
-      if (code_verifier) {
-        sessionStorage.setItem("oauth_code_verifier", code_verifier);
-      }
-
-      window.location.href = url;
-    } catch (requestError) {
-      setLoadingDigiLocker(false);
-      setError(
-        extractApiErrorMessage(
-          requestError,
-          "DigiLocker sign-in is not configured yet. Please use email and password."
-        )
-      );
-    }
+    setInfoMessage(
+      "DigiLocker sign-in is currently in development. Please use Google or Email & Password to continue."
+    );
   };
 
   const handleForgotPassword = (e) => {
     e.preventDefault();
-    setInfoMessage(
-      "Password reset is disabled in development mode. You can create a new account or sign in with another method."
-    );
+    setInfoMessage(t("auth.forgot_password_msg"));
   };
 
   return (
@@ -190,12 +167,10 @@ export default function LoginPage() {
       <div className="mb-9 border-b border-line pb-7">
         <h1 className="text-[30px] mb-3 flex items-center gap-2">
           {adminMode && <ShieldCheck className="h-6 w-6 text-accent-ink" />}
-          {adminMode ? "Administrator sign in" : "Sign in"}
+          {adminMode ? t("auth.admin_sign_in") : t("auth.sign_in")}
         </h1>
         <p className="max-w-[56ch]">
-          {adminMode
-            ? "Restricted area for platform administrators. Regular users should use Citizen Login."
-            : "Welcome back. Sign in with the email and password you used when you created your account."}
+          {adminMode ? t("auth.sign_in_admin_desc") : t("auth.sign_in_citizen_desc")}
         </p>
       </div>
 
@@ -229,7 +204,7 @@ export default function LoginPage() {
             >
               <GoogleIcon />
               <span>
-                {loadingGoogle ? "Connecting to Google…" : "Continue with Google"}
+                {loadingGoogle ? t("auth.connecting_google") : t("auth.continue_google")}
               </span>
             </button>
 
@@ -241,7 +216,7 @@ export default function LoginPage() {
             >
               <DigiLockerIcon />
               <span>
-                {loadingDigiLocker ? "Connecting to DigiLocker…" : "Continue with DigiLocker"}
+                {loadingDigiLocker ? t("auth.connecting_digilocker") : t("auth.continue_digilocker")}
               </span>
             </button>
           </div>
@@ -250,7 +225,7 @@ export default function LoginPage() {
           <div className="relative my-6 flex items-center justify-center">
             <div className="border-t border-line w-full" />
             <span className="bg-paper-raised px-3 text-xs uppercase font-medium tracking-wider text-ink-soft absolute">
-              OR
+              {t("auth.or")}
             </span>
           </div>
 
@@ -258,9 +233,10 @@ export default function LoginPage() {
           <form onSubmit={handleEmailSubmit} noValidate className="space-y-5">
             <Input
               id="login-email"
-              label="Email"
+              label={t("auth.email")}
               type="email"
               required
+              translate="no"
               value={email}
               onChange={(event) => setEmail(event.target.value)}
               autoComplete="email"
@@ -270,7 +246,7 @@ export default function LoginPage() {
             <div>
               <PasswordInput
                 id="login-password"
-                label="Password"
+                label={t("auth.password")}
                 required
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
@@ -283,7 +259,7 @@ export default function LoginPage() {
                   onClick={handleForgotPassword}
                   className="text-xs text-ink-soft hover:text-ink transition-colors"
                 >
-                  Forgot password?
+                  {t("auth.forgot_password")}
                 </button>
               </div>
             </div>
@@ -291,29 +267,27 @@ export default function LoginPage() {
             <div className="flex justify-end gap-3 pt-2">
               {adminMode ? (
                 <Link to="/login" className="text-sm text-ink-soft hover:text-ink">
-                  Citizen Login
+                  {t("nav.citizen_login")}
                 </Link>
               ) : (
                 <Link to="/register" className="text-sm text-ink-soft hover:text-ink">
-                  Don’t have an account? Sign up
+                  {t("auth.no_account")}
                 </Link>
               )}
 
               <Button type="submit" disabled={anyLoading || !email || !password}>
                 {loadingEmail
-                  ? "Signing in..."
+                  ? t("auth.signing_in")
                   : adminMode
-                    ? "Sign in as administrator"
-                    : "Sign in"}
+                    ? t("auth.sign_in_admin_btn")
+                    : t("auth.sign_in")}
               </Button>
             </div>
           </form>
         </Card>
 
         <p className="mt-8 text-center text-xs text-ink-soft">
-          {adminMode
-            ? "Administrator accounts are provisioned by an existing admin via the Users dashboard — there is no admin self-registration."
-            : "This is a demo welfare portal. Account data is stored only so you can sign in again and see your own profile."}
+          {adminMode ? t("auth.admin_note") : t("auth.demo_note")}
         </p>
       </div>
     </div>

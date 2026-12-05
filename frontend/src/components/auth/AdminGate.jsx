@@ -4,6 +4,7 @@ import { ErrorState, LoadingState } from "../ui/StatusStates";
 import { useAuth } from "../../context/AuthContext";
 import { authService } from "../../services/api";
 import { clearAuth, getToken, getUser, mergeUserWithMe, saveUser } from "../../services/auth";
+import { useLanguage } from "../../i18n/LanguageContext";
 
 /**
  * UX gate for the /admin route subtree. The real security boundary is the
@@ -16,6 +17,7 @@ import { clearAuth, getToken, getUser, mergeUserWithMe, saveUser } from "../../s
  * so the layout markup itself is preserved.
  */
 export default function AdminGate({ children }) {
+  const { t } = useLanguage();
   const auth = useAuth();
   const [fallbackStatus, setFallbackStatus] = useState("checking"); // checking | admin | unauthenticated | forbidden
 
@@ -64,7 +66,7 @@ export default function AdminGate({ children }) {
   }
 
   if (status === "checking") {
-    return <LoadingState label="Checking your access..." />;
+    return <LoadingState label={t("auth.checking_access")} />;
   }
 
   if (status === "unauthenticated") {
@@ -80,9 +82,9 @@ export default function AdminGate({ children }) {
   if (status === "forbidden") {
     return (
       <ErrorState
-        title="Not authorized"
-        message="This area is restricted to platform administrators. If you believe you should have access, ask an existing admin to grant your account the ADMIN role."
-        action={<Button to="/" variant="secondary">Back to home</Button>}
+        title={t("auth.not_authorized_title")}
+        message={t("auth.not_authorized_msg")}
+        action={<Button to="/" variant="secondary">{t("common.back_home")}</Button>}
       />
     );
   }

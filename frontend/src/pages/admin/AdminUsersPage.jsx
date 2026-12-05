@@ -1,3 +1,4 @@
+import { useLanguage } from "../../i18n/LanguageContext";
 import { useEffect, useState } from "react";
 import Button from "../../components/ui/Button";
 import Input from "../../components/ui/Input";
@@ -13,6 +14,7 @@ import useAdminList from "../../components/admin/useAdminList";
 const ROLE_FILTERS = ["ALL", "ADMIN", "CITIZEN"];
 
 export default function AdminUsersPage() {
+  const { t } = useLanguage();
   const list = useAdminList("/admin/users", {
     initialSortBy: "created_at",
     initialSortOrder: "desc",
@@ -54,8 +56,8 @@ export default function AdminUsersPage() {
       await api.patch(`/admin/users/${user.user_id}/roles`, { roles: nextRoles });
       setMessage(
         hasAdmin
-          ? `ADMIN role removed from ${user.email}.`
-          : `ADMIN role granted to ${user.email}.`
+          ? t("admin.role_removed_msg", "ADMIN role removed from {email}.", { email: user.email })
+          : t("admin.role_granted_msg", "ADMIN role granted to {email}.", { email: user.email })
       );
       setPendingRoleChange(null);
       list.reload();
@@ -152,10 +154,9 @@ export default function AdminUsersPage() {
   return (
     <div>
       <div className="mb-6">
-        <h1 className="text-[30px] mb-2">Users</h1>
+        <h1 className="text-[30px] mb-2">{t("admin.users", "Users")}</h1>
         <p className="max-w-[60ch]">
-          Accounts and their platform roles. Granting ADMIN gives full
-          dashboard access on next sign-in.
+          {t("admin.users_desc", "Accounts and their platform roles. Granting ADMIN gives full dashboard access on next sign-in.")}
         </p>
       </div>
 

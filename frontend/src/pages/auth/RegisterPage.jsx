@@ -7,6 +7,8 @@ import { extractApiErrorMessage } from "../../utils/apiError";
 import Select from "../../components/ui/Select";
 import Card from "../../components/ui/Card";
 import { GoogleIcon, DigiLockerIcon } from "../../components/auth/AuthIcons";
+import { useLanguage } from "../../i18n/LanguageContext";
+import { valueLabel } from "../../utils/ruleFormat";
 import { authService } from "../../services/api";
 import { useAuth } from "../../context/AuthContext";
 import { saveToken, saveUser } from "../../services/auth";
@@ -14,6 +16,7 @@ import {
   buildFullName,
   calculateAge,
   hasNoErrors,
+  translateValidationError,
   validateDob,
   validateEmail,
   validateFirstName,
@@ -24,6 +27,7 @@ import {
 } from "../../utils/profileValidation";
 
 export default function RegisterPage() {
+  const { t } = useLanguage();
   const navigate = useNavigate();
   const auth = useAuth();
   const [form, setForm] = useState({
@@ -93,28 +97,10 @@ export default function RegisterPage() {
     }
   };
 
-  const handleDigiLockerLogin = async () => {
-    setError("");
-    setLoadingDigiLocker(true);
-    try {
-      sessionStorage.setItem("oauth_provider", "DIGILOCKER");
-      sessionStorage.setItem("oauth_redirect_path", "/profile");
-      const response = await authService.getDigiLockerAuthUrl("/profile");
-      const { url, state, code_verifier } = response.data;
-      sessionStorage.setItem("oauth_state", state);
-      if (code_verifier) {
-        sessionStorage.setItem("oauth_code_verifier", code_verifier);
-      }
-      window.location.href = url;
-    } catch (requestError) {
-      setLoadingDigiLocker(false);
-      setError(
-        extractApiErrorMessage(
-          requestError,
-          "DigiLocker sign-up is not configured yet. Please use email and password."
-        )
-      );
-    }
+  const handleDigiLockerLogin = () => {
+    setError(
+      "DigiLocker sign-up is currently in development. Please use Google or Email & Password to continue."
+    );
   };
 
   const anyLoading = loading || loadingGoogle || loadingDigiLocker;
@@ -225,10 +211,9 @@ export default function RegisterPage() {
   return (
     <div>
       <div className="mb-9 border-b border-line pb-7">
-        <h1 className="text-[30px] mb-3">Create your account</h1>
+        <h1 className="text-[30px] mb-3">{t("auth.create_account")}</h1>
         <p className="max-w-[56ch]">
-          Create an account to save your profile, check your eligibility, and
-          see your results later. Your email and password let you sign back in.
+          {t("auth.create_account_desc")}
         </p>
       </div>
 
@@ -250,7 +235,7 @@ export default function RegisterPage() {
             >
               <GoogleIcon />
               <span>
-                {loadingGoogle ? "Connecting to Google…" : "Continue with Google"}
+                {loadingGoogle ? t("auth.connecting_google") : t("auth.continue_google")}
               </span>
             </button>
 
@@ -262,7 +247,7 @@ export default function RegisterPage() {
             >
               <DigiLockerIcon />
               <span>
-                {loadingDigiLocker ? "Connecting to DigiLocker…" : "Continue with DigiLocker"}
+                {loadingDigiLocker ? t("auth.connecting_digilocker") : t("auth.continue_digilocker")}
               </span>
             </button>
           </div>
@@ -270,7 +255,7 @@ export default function RegisterPage() {
           <div className="relative my-6 flex items-center justify-center">
             <div className="border-t border-line w-full" />
             <span className="bg-paper-raised px-3 text-xs uppercase font-medium tracking-wider text-ink-soft absolute">
-              OR REGISTER WITH EMAIL &amp; PASSWORD
+              {t("auth.or_register")}
             </span>
           </div>
 
@@ -279,11 +264,12 @@ export default function RegisterPage() {
             <div className="grid md:grid-cols-2 gap-x-5">
               <Input
                 id="reg-email"
-                label="Email address"
+                label={t("auth.email_address")}
                 type="email"
                 required
+                translate="no"
                 value={form.email}
-                error={fieldErrors.email}
+                error={translateValidationError(fieldErrors.email, t)}
                 onChange={(event) => {
                   const v = event.target.value;
                   update({ email: v });
@@ -293,7 +279,7 @@ export default function RegisterPage() {
               />
               <PasswordInput
                 id="reg-password"
-                label="Password"
+                label={t("auth.password")}
                 required
                 value={form.password}
                 error={fieldErrors.password}
@@ -309,14 +295,15 @@ export default function RegisterPage() {
 
             {/* ── Identity / name ── */}
             <div className="border-t border-line pt-6">
-              <h2 className="text-xl mb-3">Your profile</h2>
+              <h2 className="text-xl mb-3">{t("auth.your_profile")}</h2>
               <div className="grid md:grid-cols-3 gap-x-5">
                 <Input
                   id="reg-first-name"
-                  label="First name"
+                  label={t("profile.first_name")}
                   required
+                  translate="no"
                   value={form.firstName}
-                  error={fieldErrors.firstName}
+                  error={translateValidationError(fieldErrors.firstName, t)}
                   onChange={(event) => {
                     const v = event.target.value;
                     update({ firstName: v });
@@ -326,9 +313,10 @@ export default function RegisterPage() {
                 />
                 <Input
                   id="reg-middle-name"
-                  label="Middle name"
+                  label={t("profile.middle_name")}
+                  translate="no"
                   value={form.middleName}
-                  error={fieldErrors.middleName}
+                  error={translateValidationError(fieldErrors.middleName, t)}
                   onChange={(event) => {
                     const v = event.target.value;
                     update({ middleName: v });
@@ -338,10 +326,11 @@ export default function RegisterPage() {
                 />
                 <Input
                   id="reg-last-name"
-                  label="Last name"
+                  label={t("profile.last_name")}
                   required
+                  translate="no"
                   value={form.lastName}
-                  error={fieldErrors.lastName}
+                  error={translateValidationError(fieldErrors.lastName, t)}
                   onChange={(event) => {
                     const v = event.target.value;
                     update({ lastName: v });
@@ -355,12 +344,13 @@ export default function RegisterPage() {
                 <div>
                   <Input
                     id="reg-dob"
-                    label="Date of birth"
+                    label={t("profile.dob", "Date of birth")}
                     required
                     type="date"
+                    translate="no"
                     max={new Date().toISOString().slice(0, 10)}
                     value={form.date_of_birth}
-                    error={fieldErrors.date_of_birth}
+                    error={translateValidationError(fieldErrors.date_of_birth, t)}
                     onChange={(event) => {
                       const v = event.target.value;
                       update({ date_of_birth: v });
@@ -370,41 +360,42 @@ export default function RegisterPage() {
                   />
                   {age !== null && !fieldErrors.date_of_birth && (
                     <p className="text-xs text-ink-soft -mt-3 mb-5">
-                      Age: <strong>{age}</strong> years
+                      {t("reg.age_prefix", "Age:")} <strong className="notranslate" translate="no">{age}</strong> {t("reg.years_unit", "years")}
                     </p>
                   )}
                 </div>
                 <Select
                   id="reg-gender"
-                  label="Gender"
+                  label={t("profile.gender", "Gender")}
                   value={form.gender}
                   onChange={(event) => update({ gender: event.target.value })}
                 >
-                  <option value="">Prefer not to say</option>
-                  <option value="MALE">Male</option>
-                  <option value="FEMALE">Female</option>
-                  <option value="OTHER">Other</option>
+                  <option value="">{t("reg.prefer_not_say", "Prefer not to say")}</option>
+                  <option value="MALE">{valueLabel("MALE", t)}</option>
+                  <option value="FEMALE">{valueLabel("FEMALE", t)}</option>
+                  <option value="OTHER">{valueLabel("OTHER", t)}</option>
                 </Select>
                 <Select
                   id="reg-type"
-                  label="Citizen type"
+                  label={t("param.citizen_type", "Citizen type")}
                   value={form.citizen_type}
                   onChange={(event) => update({ citizen_type: event.target.value })}
                 >
-                  <option value="GENERAL">General</option>
-                  <option value="STUDENT">Student</option>
-                  <option value="FARMER">Farmer</option>
-                  <option value="SENIOR">Senior</option>
+                  <option value="GENERAL">{valueLabel("GENERAL", t)}</option>
+                  <option value="STUDENT">{valueLabel("STUDENT", t)}</option>
+                  <option value="FARMER">{valueLabel("FARMER", t)}</option>
+                  <option value="SENIOR">{valueLabel("SENIOR", t)}</option>
                 </Select>
                 <Input
                   id="reg-mobile"
-                  label="Mobile number"
+                  label={t("profile.mobile", "Mobile number")}
                   required
                   type="tel"
                   inputMode="numeric"
                   maxLength={10}
+                  translate="no"
                   value={form.mobile_number}
-                  error={fieldErrors.mobile_number}
+                  error={translateValidationError(fieldErrors.mobile_number, t)}
                   onChange={(event) => {
                     // Strip non-digits as the user types.
                     const v = event.target.value.replace(/\D/g, "").slice(0, 10);
@@ -415,35 +406,36 @@ export default function RegisterPage() {
                 />
                 <Input
                   id="reg-email-profile"
-                  label="Email (login)"
+                  label={t("reg.email_login", "Email (login)")}
                   type="email"
+                  translate="no"
                   value={form.email}
                   readOnly
                   className="opacity-70"
-                  hint="Filled from the email address above."
+                  hint={t("reg.email_filled_hint", "Filled from the email address above.")}
                 />
               </div>
             </div>
 
             {/* ── Demographic / Financial / Location ── */}
             <div className="border-t border-line pt-6">
-              <h2 className="text-xl mb-3">Details you want to share</h2>
+              <h2 className="text-xl mb-3">{t("auth.details_share", "Details you want to share")}</h2>
               <div className="grid md:grid-cols-2 gap-x-5">
                 <Input
                   id="reg-edu"
-                  label="Education level"
+                  label={t("param.education_level", "Education level")}
                   value={form.education_level}
                   onChange={(event) => update({ education_level: event.target.value })}
                 />
                 <Input
                   id="reg-occupation"
-                  label="Occupation"
+                  label={t("reg.occupation", "Occupation")}
                   value={form.occupation}
                   onChange={(event) => update({ occupation: event.target.value })}
                 />
                 <Input
                   id="reg-family-size"
-                  label="Family size"
+                  label={t("reg.family_size", "Family size")}
                   type="number"
                   min={1}
                   value={form.family_size}
@@ -451,48 +443,48 @@ export default function RegisterPage() {
                 />
                 <Select
                   id="reg-marital"
-                  label="Marital status"
+                  label={t("profile.marital_status", "Marital status")}
                   value={form.marital_status}
                   onChange={(event) => update({ marital_status: event.target.value })}
                 >
-                  <option value="">Prefer not to say</option>
-                  <option value="SINGLE">Single</option>
-                  <option value="MARRIED">Married</option>
-                  <option value="WIDOWED">Widowed</option>
-                  <option value="DIVORCED">Divorced</option>
+                  <option value="">{t("reg.prefer_not_say", "Prefer not to say")}</option>
+                  <option value="SINGLE">{t("marital.SINGLE", "Single")}</option>
+                  <option value="MARRIED">{t("marital.MARRIED", "Married")}</option>
+                  <option value="WIDOWED">{t("marital.WIDOWED", "Widowed")}</option>
+                  <option value="DIVORCED">{t("marital.DIVORCED", "Divorced")}</option>
                 </Select>
                 <Select
                   id="reg-social"
-                  label="Social category"
+                  label={t("profile.social_category", "Social category")}
                   value={form.social_category}
                   onChange={(event) => update({ social_category: event.target.value })}
                 >
-                  <option value="">Prefer not to say</option>
-                  <option value="GEN">General</option>
-                  <option value="OBC">OBC</option>
-                  <option value="SC">SC</option>
-                  <option value="ST">ST</option>
+                  <option value="">{t("reg.prefer_not_say", "Prefer not to say")}</option>
+                  <option value="GEN">{valueLabel("GEN", t)}</option>
+                  <option value="OBC">{valueLabel("OBC", t)}</option>
+                  <option value="SC">{valueLabel("SC", t)}</option>
+                  <option value="ST">{valueLabel("ST", t)}</option>
                 </Select>
                 <Select
                   id="reg-disability"
-                  label="Disability status"
+                  label={t("profile.disability_status", "Disability status")}
                   value={form.disability_status}
                   onChange={(event) => update({ disability_status: event.target.value })}
                 >
-                  <option value="NONE">None</option>
-                  <option value="PHYSICALLY_DISABLED">Physically disabled</option>
-                  <option value="VISUALLY_IMPAIRED">Visually impaired</option>
-                  <option value="HEARING_IMPAIRED">Hearing impaired</option>
-                  <option value="OTHER">Other</option>
+                  <option value="NONE">{valueLabel("NONE", t)}</option>
+                  <option value="PHYSICALLY_DISABLED">{valueLabel("PHYSICALLY_DISABLED", t)}</option>
+                  <option value="VISUALLY_IMPAIRED">{valueLabel("VISUALLY_IMPAIRED", t)}</option>
+                  <option value="HEARING_IMPAIRED">{valueLabel("HEARING_IMPAIRED", t)}</option>
+                  <option value="OTHER">{valueLabel("OTHER", t)}</option>
                 </Select>
                 <Input
                   id="reg-income"
-                  label="Annual income (₹)"
+                  label={t("profile.annual_income", "Annual income (₹)")}
                   type="number"
                   min={0}
                   inputMode="numeric"
                   value={form.annual_income}
-                  error={fieldErrors.annual_income}
+                  error={translateValidationError(fieldErrors.annual_income, t)}
                   onChange={(event) => {
                     const v = event.target.value;
                     update({ annual_income: v });
@@ -501,38 +493,38 @@ export default function RegisterPage() {
                 />
                 <Select
                   id="reg-emp"
-                  label="Employment status"
+                  label={t("profile.employment_status", "Employment status")}
                   value={form.employment_status}
                   onChange={(event) => update({ employment_status: event.target.value })}
                 >
-                  <option value="">Prefer not to say</option>
-                  <option value="EMPLOYED">Employed</option>
-                  <option value="UNEMPLOYED">Unemployed</option>
-                  <option value="SELF_EMPLOYED">Self-employed</option>
-                  <option value="FARMER">Farmer</option>
-                  <option value="STUDENT">Student</option>
-                  <option value="RETIRED">Retired</option>
+                  <option value="">{t("reg.prefer_not_say", "Prefer not to say")}</option>
+                  <option value="EMPLOYED">{valueLabel("EMPLOYED", t)}</option>
+                  <option value="UNEMPLOYED">{valueLabel("UNEMPLOYED", t)}</option>
+                  <option value="SELF_EMPLOYED">{valueLabel("SELF_EMPLOYED", t)}</option>
+                  <option value="FARMER">{valueLabel("FARMER", t)}</option>
+                  <option value="STUDENT">{valueLabel("STUDENT", t)}</option>
+                  <option value="RETIRED">{valueLabel("RETIRED", t)}</option>
                 </Select>
                 <Input
                   id="reg-income-source"
-                  label="Income source"
+                  label={t("reg.income_source", "Income source")}
                   value={form.income_source}
                   onChange={(event) => update({ income_source: event.target.value })}
                 />
                 <Select
                   id="reg-poverty"
-                  label="Poverty category"
+                  label={t("reg.poverty_cat", "Poverty category")}
                   value={form.poverty_category}
                   onChange={(event) => update({ poverty_category: event.target.value })}
                 >
-                  <option value="">Prefer not to say</option>
-                  <option value="APL">APL</option>
-                  <option value="BPL">BPL</option>
-                  <option value="AAY">AAY</option>
+                  <option value="">{t("reg.prefer_not_say", "Prefer not to say")}</option>
+                  <option value="APL">{valueLabel("APL", t)}</option>
+                  <option value="BPL">{valueLabel("BPL", t)}</option>
+                  <option value="AAY">{valueLabel("AAY", t)}</option>
                 </Select>
                 <Input
                   id="reg-land"
-                  label="Land holding size (hectares)"
+                  label={t("sim.land_holding_label", "Land holding size (hectares)")}
                   type="number"
                   min={0}
                   value={form.land_holding_size}
@@ -540,54 +532,57 @@ export default function RegisterPage() {
                 />
                 <Select
                   id="reg-bpl"
-                  label="BPL card holder"
+                  label={t("profile.bpl_holder", "BPL card holder")}
                   value={String(form.is_bpl_card_holder)}
                   onChange={(event) =>
                     update({ is_bpl_card_holder: event.target.value === "true" })
                   }
                 >
-                  <option value="false">No</option>
-                  <option value="true">Yes</option>
+                  <option value="false">{t("common.no", "No")}</option>
+                  <option value="true">{t("common.yes", "Yes")}</option>
                 </Select>
                 <Select
                   id="reg-tax"
-                  label="Income-tax payer"
+                  label={t("reg.tax_payer", "Income-tax payer")}
                   value={String(form.is_income_tax_payer)}
                   onChange={(event) =>
                     update({ is_income_tax_payer: event.target.value === "true" })
                   }
                 >
-                  <option value="false">No</option>
-                  <option value="true">Yes</option>
+                  <option value="false">{t("common.no", "No")}</option>
+                  <option value="true">{t("common.yes", "Yes")}</option>
                 </Select>
                 <Input
                   id="reg-state"
-                  label="State"
+                  label={t("profile.state", "State")}
+                  translate="no"
                   value={form.state}
                   onChange={(event) => update({ state: event.target.value })}
                 />
                 <Input
                   id="reg-district"
-                  label="District"
+                  label={t("profile.district", "District")}
+                  translate="no"
                   value={form.district}
                   onChange={(event) => update({ district: event.target.value })}
                 />
                 <Input
                   id="reg-village"
-                  label="Village / city"
+                  label={t("reg.village_city", "Village / city")}
+                  translate="no"
                   value={form.village_city}
                   onChange={(event) => update({ village_city: event.target.value })}
                 />
                 <Select
                   id="reg-area"
-                  label="Area type"
+                  label={t("profile.area_type", "Area type")}
                   value={form.area_type}
                   onChange={(event) => update({ area_type: event.target.value })}
                 >
-                  <option value="">Prefer not to say</option>
-                  <option value="RURAL">Rural</option>
-                  <option value="URBAN">Urban</option>
-                  <option value="SEMI_URBAN">Semi-Urban</option>
+                  <option value="">{t("reg.prefer_not_say", "Prefer not to say")}</option>
+                  <option value="RURAL">{valueLabel("RURAL", t)}</option>
+                  <option value="URBAN">{valueLabel("URBAN", t)}</option>
+                  <option value="SEMI_URBAN">{valueLabel("SEMI_URBAN", t)}</option>
                 </Select>
               </div>
             </div>
@@ -600,10 +595,10 @@ export default function RegisterPage() {
 
             <div className="flex justify-end gap-3 pt-2">
               <Link to="/login" className="text-sm text-ink-soft hover:text-ink">
-                Already have an account? Sign in
+                {t("auth.has_account")}
               </Link>
               <Button type="submit" disabled={loading}>
-                {loading ? "Creating account..." : "Create account and continue"}
+                {loading ? t("auth.creating_account") : t("auth.create_continue")}
               </Button>
             </div>
           </form>
@@ -611,7 +606,7 @@ export default function RegisterPage() {
       </Card>
 
       <p className="mt-8 text-center text-xs text-ink-soft">
-        You can edit this information later from your profile page.
+        {t("auth.edit_later_note")}
       </p>
     </div>
   );

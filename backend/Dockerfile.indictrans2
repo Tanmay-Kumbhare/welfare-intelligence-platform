@@ -1,0 +1,35 @@
+# Linux runtime image for FastAPI backend + CPU-optimized AI4Bharat IndicTrans2.
+# Uses prebuilt manylinux wheels for IndicTransToolkit and CPU-only PyTorch.
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    OMP_NUM_THREADS=4 \
+    MKL_NUM_THREADS=4 \
+    TOKENIZERS_PARALLELISM=false
+
+WORKDIR /app
+
+COPY requirements.txt /app/requirements.txt
+
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir -r /app/requirements.txt \
+    && pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.5.1+cpu \
+    && pip install --no-cache-dir transformers==4.46.3 accelerate==1.2.1 sentencepiece huggingface-hub indictranstoolkit==1.1.1
+
+# OCR runtime libraries used by local document processing. Keep these after the
+# translation dependency layers so rebuilding can reuse the existing CPU model stack.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgl1 \
+    libglib2.0-0 \
+    tesseract-ocr \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY . /app
+
+EXPOSE 8000
+
+# The IndicTrans2 profile is guarded to an isolated local test database by
+# docker-compose.indictrans2.yml. Apply additive migrations before serving.
+CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

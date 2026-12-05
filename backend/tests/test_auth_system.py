@@ -174,7 +174,7 @@ def test_google_callback_pkce_fallback_and_session_issuance(monkeypatch):
 
     monkeypatch.setattr(oauth_mod, "is_google_configured", lambda: True)
     monkeypatch.setattr(
-        oauth_mod,
+        auth_routes,
         "get_google_auth_url",
         lambda state, challenge: f"https://accounts.google.com/o/oauth2/v2/auth?state={state}&code_challenge={challenge}",
     )

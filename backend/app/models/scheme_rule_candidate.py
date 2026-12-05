@@ -18,6 +18,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
@@ -80,6 +81,9 @@ class SchemeRuleCandidate(Base):
             "group_operator IN ('AND','OR')",
             name="ck_rule_candidate_group_op",
         ),
+        Index("ix_rule_candidate_document", "source_document_id"),
+        Index("ix_rule_candidate_scheme", "scheme_id"),
+        Index("ix_rule_candidate_status", "status"),
     )
 
     candidate_id: Mapped[uuid.UUID] = mapped_column(
@@ -94,7 +98,6 @@ class SchemeRuleCandidate(Base):
             name="fk_rule_candidate_document",
         ),
         nullable=False,
-        index=True,
     )
     # Target scheme (if already associated with the snapshot or specified)
     scheme_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -105,7 +108,6 @@ class SchemeRuleCandidate(Base):
             name="fk_rule_candidate_scheme",
         ),
         nullable=True,
-        index=True,
     )
     # Optional resource reference from the snapshot
     resource_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -125,7 +127,9 @@ class SchemeRuleCandidate(Base):
     group_operator: Mapped[str] = mapped_column(
         String(5), nullable=False, default="AND"
     )
-    group_priority: Mapped[int] = mapped_column(Integer, default=1)
+    group_priority: Mapped[int | None] = mapped_column(
+        Integer, default=1, nullable=True, server_default="1"
+    )
 
     # Rule condition parameters: mirrors SchemeEligibilityRule
     parameter_name: Mapped[str] = mapped_column(String(100), nullable=False)
@@ -133,7 +137,9 @@ class SchemeRuleCandidate(Base):
     required_value: Mapped[str] = mapped_column(String(255), nullable=False)
     unit: Mapped[str | None] = mapped_column(String(50))
     rule_description: Mapped[str | None] = mapped_column(Text)
-    rule_priority: Mapped[int] = mapped_column(Integer, default=1)
+    rule_priority: Mapped[int | None] = mapped_column(
+        Integer, default=1, nullable=True, server_default="1"
+    )
     failure_stage_code: Mapped[str | None] = mapped_column(String(50))
     remedy_template: Mapped[str | None] = mapped_column(Text)
 
@@ -155,7 +161,7 @@ class SchemeRuleCandidate(Base):
     # Candidate review workflow
     # EXTRACTED -> IN_REVIEW -> APPROVED | REJECTED | CHANGES_REQUESTED
     status: Mapped[str] = mapped_column(
-        String(30), nullable=False, default="EXTRACTED", index=True
+        String(30), nullable=False, default="EXTRACTED"
     )
     reviewed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),

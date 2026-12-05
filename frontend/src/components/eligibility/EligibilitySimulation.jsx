@@ -6,7 +6,9 @@ import Input from "../ui/Input";
 import Select from "../ui/Select";
 import { eligibilityService } from "../../services/api";
 import { Sparkles, ArrowRight, CheckCircle, XCircle, AlertCircle, RefreshCw } from "lucide-react";
-import { categoryLabel } from "../../utils/ruleFormat";
+import { categoryLabel, valueLabel } from "../../utils/ruleFormat";
+import { useLanguage } from "../../i18n/LanguageContext";
+import { useTranslatedSchemes } from "../../i18n/useTranslatedData";
 
 /**
  * Citizen-facing What-If Eligibility Simulation component.
@@ -30,10 +32,12 @@ import { categoryLabel } from "../../utils/ruleFormat";
  * - area_type (string)
  */
 export default function EligibilitySimulation({ citizenId, className = "" }) {
+  const { t } = useLanguage();
   const [isOpen, setIsOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [result, setResult] = useState(null);
+  const translatedSimSchemes = useTranslatedSchemes(result?.simulated_schemes || []);
 
   // Form input state (string representations)
   const [form, setForm] = useState({
@@ -82,7 +86,7 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!citizenId) {
-      setError("Citizen profile ID is required to simulate eligibility.");
+      setError(t("sim.err_citizen_required", "Citizen profile ID is required to simulate eligibility."));
       return;
     }
 
@@ -120,7 +124,7 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
     if (form.state.trim() !== "") payload.state = form.state.trim();
 
     if (Object.keys(payload).length === 0) {
-      setError("Please specify at least one hypothetical profile attribute to simulate.");
+      setError(t("sim.err_empty_payload", "Please specify at least one hypothetical profile attribute to simulate."));
       return;
     }
 
@@ -134,7 +138,7 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
       setError(
         err?.response?.data?.detail ||
           err?.message ||
-          "Simulation request failed. Please check your inputs and try again."
+          t("sim.err_failed", "Simulation request failed. Please check your inputs and try again.")
       );
     } finally {
       setLoading(false);
@@ -144,15 +148,15 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
   const getOutcomeBadge = (change) => {
     switch (change) {
       case "BECAME_ELIGIBLE":
-        return <Badge variant="ok">Newly Eligible</Badge>;
+        return <Badge variant="ok">{t("sim.newly_eligible", "Newly Eligible")}</Badge>;
       case "BECAME_INELIGIBLE":
-        return <Badge variant="excl">Newly Ineligible</Badge>;
+        return <Badge variant="excl">{t("sim.newly_ineligible", "Newly Ineligible")}</Badge>;
       case "SCORE_IMPROVED":
-        return <Badge variant="neutral">Score Improved</Badge>;
+        return <Badge variant="neutral">{t("sim.improved_score", "Score Improved")}</Badge>;
       case "SCORE_DECREASED":
-        return <Badge variant="excl">Score Decreased</Badge>;
+        return <Badge variant="excl">{t("sim.score_decreased", "Score Decreased")}</Badge>;
       default:
-        return <Badge variant="neutral">Unchanged</Badge>;
+        return <Badge variant="neutral">{t("sim.unchanged", "Unchanged")}</Badge>;
     }
   };
 
@@ -162,10 +166,10 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
         <div>
           <div className="flex items-center gap-2">
             <Sparkles className="h-5 w-5 text-accent" aria-hidden="true" />
-            <h3 className="text-xl font-semibold text-ink mb-0">What-If Eligibility Simulation</h3>
+            <h3 className="text-xl font-semibold text-ink mb-0">{t("sim.title", "What-If Eligibility Simulation")}</h3>
           </div>
           <p className="text-xs text-ink-soft mt-1 mb-0">
-            Explore how hypothetical profile changes would affect your eligibility without saving anything to your real profile.
+            {t("sim.subtitle", "Explore how hypothetical profile changes would affect your eligibility without saving anything to your real profile.")}
           </p>
         </div>
         <Button
@@ -174,7 +178,7 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
           size="sm"
           onClick={() => setIsOpen((prev) => !prev)}
         >
-          {isOpen ? "Close Simulation" : "Open Simulation"}
+          {isOpen ? t("sim.close", "Close Simulation") : t("sim.open", "Open Simulation")}
         </Button>
       </div>
 
@@ -183,14 +187,14 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
           {/* Non-guarantee disclaimer */}
           <div className="mb-6 p-3 bg-paper rounded border border-line text-xs text-ink-soft">
             <p className="mb-0 leading-relaxed font-sans">
-              <strong>Note:</strong> What-If simulation results are purely hypothetical and do not alter your registered citizen profile, official records, or guarantee government scheme approval or grant disbursement.
+              {t("sim.note", "Note: What-If simulation results are purely hypothetical and do not alter your registered citizen profile, official records, or guarantee government scheme approval or grant disbursement.")}
             </p>
           </div>
 
           <form onSubmit={handleSubmit} className="mb-6">
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
               <Input
-                label="Annual Family Income (₹)"
+                label={t("profile.annual_income", "Annual Family Income (₹)")}
                 id="sim-annual-income"
                 name="annual_income"
                 type="number"
@@ -201,7 +205,7 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
                 onChange={handleChange}
               />
               <Input
-                label="Land Holding Size (Hectares)"
+                label={t("sim.land_holding_label", "Land Holding Size (Hectares)")}
                 id="sim-land-holding"
                 name="land_holding_size"
                 type="number"
@@ -212,7 +216,7 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
                 onChange={handleChange}
               />
               <Input
-                label="Age (Years)"
+                label={t("sim.age_label", "Age (Years)")}
                 id="sim-age"
                 name="age"
                 type="number"
@@ -226,84 +230,84 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
               <Select
-                label="Citizen Type / Primary Role"
+                label={t("sim.citizen_type_label", "Citizen Type / Primary Role")}
                 id="sim-citizen-type"
                 name="citizen_type"
                 value={form.citizen_type}
                 onChange={handleChange}
               >
-                <option value="">Keep current profile value</option>
-                <option value="FARMER">Farmer</option>
-                <option value="STUDENT">Student</option>
-                <option value="SENIOR">Senior Citizen</option>
-                <option value="GENERAL">General Citizen</option>
+                <option value="">{t("sim.keep_current", "Keep current profile value")}</option>
+                <option value="FARMER">{valueLabel("FARMER", t)}</option>
+                <option value="STUDENT">{valueLabel("STUDENT", t)}</option>
+                <option value="SENIOR">{valueLabel("SENIOR", t)}</option>
+                <option value="GENERAL">{valueLabel("GENERAL", t)}</option>
               </Select>
 
               <Select
-                label="Income Tax Payer"
+                label={t("profile.tax_payer", "Income Tax Payer")}
                 id="sim-tax-payer"
                 name="is_income_tax_payer"
                 value={form.is_income_tax_payer}
                 onChange={handleChange}
               >
-                <option value="">Keep current profile value</option>
-                <option value="false">No (Non-tax payer)</option>
-                <option value="true">Yes (Tax payer)</option>
+                <option value="">{t("sim.keep_current", "Keep current profile value")}</option>
+                <option value="false">{t("sim.non_tax_payer", "No (Non-tax payer)")}</option>
+                <option value="true">{t("sim.tax_payer_yes", "Yes (Tax payer)")}</option>
               </Select>
 
               <Select
-                label="BPL Card Holder"
+                label={t("profile.bpl_holder", "BPL Card Holder")}
                 id="sim-bpl-card"
                 name="is_bpl_card_holder"
                 value={form.is_bpl_card_holder}
                 onChange={handleChange}
               >
-                <option value="">Keep current profile value</option>
-                <option value="true">Yes (BPL Card Holder)</option>
-                <option value="false">No (Not a BPL Card Holder)</option>
+                <option value="">{t("sim.keep_current", "Keep current profile value")}</option>
+                <option value="true">{t("sim.bpl_yes", "Yes (BPL Card Holder)")}</option>
+                <option value="false">{t("sim.bpl_no", "No (Not a BPL Card Holder)")}</option>
               </Select>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
               <Select
-                label="Employment Status"
+                label={t("profile.employment_status", "Employment Status")}
                 id="sim-employment"
                 name="employment_status"
                 value={form.employment_status}
                 onChange={handleChange}
               >
-                <option value="">Keep current profile value</option>
-                <option value="UNEMPLOYED">Unemployed</option>
-                <option value="EMPLOYED">Employed</option>
-                <option value="SELF_EMPLOYED">Self-employed</option>
-                <option value="RETIRED">Retired</option>
+                <option value="">{t("sim.keep_current", "Keep current profile value")}</option>
+                <option value="UNEMPLOYED">{valueLabel("UNEMPLOYED", t)}</option>
+                <option value="EMPLOYED">{valueLabel("EMPLOYED", t)}</option>
+                <option value="SELF_EMPLOYED">{valueLabel("SELF_EMPLOYED", t)}</option>
+                <option value="RETIRED">{valueLabel("RETIRED", t)}</option>
               </Select>
 
               <Select
-                label="Social Category"
+                label={t("profile.social_category", "Social Category")}
                 id="sim-social-category"
                 name="social_category"
                 value={form.social_category}
                 onChange={handleChange}
               >
-                <option value="">Keep current profile value</option>
-                <option value="GEN">General</option>
-                <option value="OBC">OBC</option>
-                <option value="SC">SC</option>
-                <option value="ST">ST</option>
+                <option value="">{t("sim.keep_current", "Keep current profile value")}</option>
+                <option value="GEN">{valueLabel("GEN", t)}</option>
+                <option value="OBC">{valueLabel("OBC", t)}</option>
+                <option value="SC">{valueLabel("SC", t)}</option>
+                <option value="ST">{valueLabel("ST", t)}</option>
               </Select>
 
               <Select
-                label="Area Type"
+                label={t("profile.area_type", "Area Type")}
                 id="sim-area-type"
                 name="area_type"
                 value={form.area_type}
                 onChange={handleChange}
               >
-                <option value="">Keep current profile value</option>
-                <option value="RURAL">Rural</option>
-                <option value="URBAN">Urban</option>
-                <option value="SEMI_URBAN">Semi-Urban</option>
+                <option value="">{t("sim.keep_current", "Keep current profile value")}</option>
+                <option value="RURAL">{valueLabel("RURAL", t)}</option>
+                <option value="URBAN">{valueLabel("URBAN", t)}</option>
+                <option value="SEMI_URBAN">{valueLabel("SEMI_URBAN", t)}</option>
               </Select>
             </div>
 
@@ -316,7 +320,7 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
 
             <div className="flex flex-wrap items-center gap-3">
               <Button type="submit" variant="primary" size="sm" disabled={loading}>
-                {loading ? "Simulating..." : "Run Simulation"}
+                {loading ? t("sim.running", "Simulating...") : t("sim.run", "Run Simulation")}
               </Button>
               <Button
                 type="button"
@@ -326,7 +330,7 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
                 disabled={loading}
               >
                 <RefreshCw className="h-3.5 w-3.5 inline mr-1" aria-hidden="true" />
-                Reset Overrides
+                {t("sim.reset", "Reset Overrides")}
               </Button>
             </div>
           </form>
@@ -335,34 +339,34 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
           {result && (
             <div className="border-t border-line pt-6 mt-6">
               <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
-                <h4 className="text-lg font-semibold text-ink mb-0">Simulation Comparison</h4>
+                <h4 className="text-lg font-semibold text-ink mb-0">{t("sim.comparison", "Simulation Comparison")}</h4>
                 <span className="text-xs text-ink-soft font-mono">
-                  {result.total_schemes_evaluated} schemes evaluated
+                  {t("sim.schemes_evaluated_count", "{count} schemes evaluated", { count: result.total_schemes_evaluated })}
                 </span>
               </div>
 
               {/* Summary Cards */}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
                 <div className="p-3 bg-paper rounded border border-line">
-                  <span className="text-xs text-ink-soft block mb-1">Newly Eligible</span>
+                  <span className="text-xs text-ink-soft block mb-1">{t("sim.newly_eligible", "Newly Eligible")}</span>
                   <span className="text-xl font-bold text-ok-ink">
                     +{result.newly_eligible_count}
                   </span>
                 </div>
                 <div className="p-3 bg-paper rounded border border-line">
-                  <span className="text-xs text-ink-soft block mb-1">Newly Ineligible</span>
+                  <span className="text-xs text-ink-soft block mb-1">{t("sim.newly_ineligible", "Newly Ineligible")}</span>
                   <span className="text-xl font-bold text-excl-ink">
                     -{result.newly_ineligible_count}
                   </span>
                 </div>
                 <div className="p-3 bg-paper rounded border border-line">
-                  <span className="text-xs text-ink-soft block mb-1">Unaltered Eligible</span>
+                  <span className="text-xs text-ink-soft block mb-1">{t("sim.unaltered", "Unaltered Eligible")}</span>
                   <span className="text-xl font-bold text-ink">
                     {result.unaltered_eligible_count}
                   </span>
                 </div>
                 <div className="p-3 bg-paper rounded border border-line">
-                  <span className="text-xs text-ink-soft block mb-1">Improved Score</span>
+                  <span className="text-xs text-ink-soft block mb-1">{t("sim.improved_score", "Improved Score")}</span>
                   <span className="text-xl font-bold text-accent-ink">
                     {result.improved_score_count}
                   </span>
@@ -377,8 +381,8 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
 
               {/* Scheme List with Deltas */}
               <div className="space-y-3">
-                {result.simulated_schemes &&
-                  result.simulated_schemes.map((scheme) => {
+                {translatedSimSchemes &&
+                  translatedSimSchemes.map((scheme) => {
                     const bScore =
                       scheme.baseline_match_score !== null && scheme.baseline_match_score !== undefined
                         ? Math.round(Number(scheme.baseline_match_score))
@@ -404,7 +408,7 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
                             <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-soft">
                               {scheme.scheme_category && (
                                 <Badge variant="neutral" pill>
-                                  {categoryLabel(scheme.scheme_category)}
+                                  {categoryLabel(scheme.scheme_category, t)}
                                 </Badge>
                               )}
                               {scheme.department_name && <span>{scheme.department_name}</span>}
@@ -414,7 +418,7 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
                           {/* Side-by-side status */}
                           <div className="flex items-center gap-4 bg-paper-raised px-3 py-1.5 rounded border border-line text-xs">
                             <div className="text-center">
-                              <span className="text-[10px] text-ink-soft block">Baseline</span>
+                              <span className="text-[10px] text-ink-soft block">{t("sim.baseline", "Baseline")}</span>
                               <span
                                 className={`font-semibold inline-flex items-center gap-1 ${
                                   scheme.baseline_eligible ? "text-ok-ink" : "text-excl-ink"
@@ -425,7 +429,7 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
                                 ) : (
                                   <XCircle className="h-3.5 w-3.5 text-excl" />
                                 )}
-                                {scheme.baseline_eligible ? "Eligible" : "Ineligible"}
+                                {scheme.baseline_eligible ? t("dash.eligible", "Eligible") : t("sim.ineligible", "Ineligible")}
                               </span>
                               {bScore !== null && (
                                 <span className="text-[10px] text-ink-soft block font-mono">
@@ -437,7 +441,7 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
                             <ArrowRight className="h-4 w-4 text-ink-soft/60" aria-hidden="true" />
 
                             <div className="text-center">
-                              <span className="text-[10px] text-ink-soft block">Simulated</span>
+                              <span className="text-[10px] text-ink-soft block">{t("sim.simulated", "Simulated")}</span>
                               <span
                                 className={`font-semibold inline-flex items-center gap-1 ${
                                   scheme.simulated_eligible ? "text-ok-ink" : "text-excl-ink"
@@ -448,7 +452,7 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
                                 ) : (
                                   <XCircle className="h-3.5 w-3.5 text-excl" />
                                 )}
-                                {scheme.simulated_eligible ? "Eligible" : "Ineligible"}
+                                {scheme.simulated_eligible ? t("dash.eligible", "Eligible") : t("sim.ineligible", "Ineligible")}
                               </span>
                               {sScore !== null && (
                                 <span className="text-[10px] text-ink-soft block font-mono">
@@ -469,7 +473,7 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
                         {scheme.changed_conditions && scheme.changed_conditions.length > 0 && (
                           <div className="mt-2 pt-2 border-t border-line/60">
                             <span className="text-[11px] font-medium text-ink block mb-1">
-                              Changed Conditions:
+                              {t("sim.changed_conditions", "Changed Conditions:")}
                             </span>
                             <div className="space-y-1.5">
                               {scheme.changed_conditions.map((delta, dIdx) => (
@@ -481,10 +485,10 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
                                     <span className="font-medium text-ink">
                                       {delta.parameter_label || delta.parameter}:
                                     </span>
-                                    <span className="text-ink-soft ml-1">
-                                      {delta.baseline_value ?? "Not provided"} →{" "}
+                                    <span className="text-ink-soft ml-1 notranslate" translate="no">
+                                      {delta.baseline_value ?? t("common.not_provided", "Not provided")} →{" "}
                                       <strong className="text-ink">
-                                        {delta.simulated_value ?? "Not provided"}
+                                        {delta.simulated_value ?? t("common.not_provided", "Not provided")}
                                       </strong>
                                     </span>
                                   </div>

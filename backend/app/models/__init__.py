@@ -69,6 +69,9 @@ from app.models.scheme_rule_version import (
     SchemeRuleVersion,
 )
 
+# RAG Chatbot chunks
+from app.models.rag import RagDocumentChunk
+
 __all__ = [
     "CitizenMaster",
     "DemographicProfile",
@@ -134,4 +137,3 @@ __all__ = [
     "SchemeRuleVersion",
     "RULE_VERSION_STATUSES",
 ]
-

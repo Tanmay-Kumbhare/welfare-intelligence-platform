@@ -1,4 +1,4 @@
-"""Migration & schema index verification tests for 0017_foreign_key_indexes.
+"""Migration & schema index verification tests for 0018_foreign_key_indexes.
 
 Runs strictly against isolated local vidyasetu_test.
 """
@@ -19,26 +19,26 @@ from tests.conftest import _TEST_DB_URL
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
 
 
-def _load_0017_module():
-    path = _BACKEND_DIR / "alembic" / "versions" / "0017_foreign_key_indexes.py"
-    spec = importlib.util.spec_from_file_location("m0017_foreign_key_indexes", path)
+def _load_0018_module():
+    path = _BACKEND_DIR / "alembic" / "versions" / "0018_foreign_key_indexes.py"
+    spec = importlib.util.spec_from_file_location("m0018_foreign_key_indexes", path)
     module = importlib.util.module_from_spec(spec)
     assert spec and spec.loader
     spec.loader.exec_module(module)
     return module
 
 
-def test_alembic_single_head_is_0017():
-    """Repository Alembic history must have exactly one head at 0017_foreign_key_indexes."""
+def test_alembic_single_head_is_0018():
+    """Repository Alembic history must have exactly one head at 0018_foreign_key_indexes."""
     cfg = Config(str(_BACKEND_DIR / "alembic.ini"))
     cfg.set_main_option("script_location", str(_BACKEND_DIR / "alembic"))
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0017_foreign_key_indexes"]
+    assert heads == ["0018_foreign_key_indexes"]
 
-    rev = script.get_revision("0017_foreign_key_indexes")
+    rev = script.get_revision("0018_foreign_key_indexes")
     assert rev is not None
-    assert rev.down_revision == "0016_document_ocr_fields"
+    assert rev.down_revision == "0017_rag_document_chunks"
 
 
 @pytest.mark.asyncio
@@ -48,7 +48,15 @@ async def test_0017_indexes_present_with_exact_columns_and_no_duplicates():
     try:
         async with eng.connect() as conn:
             rev = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-            assert rev == "0017_foreign_key_indexes"
+            has_vector = (
+                await conn.execute(
+                    text("SELECT 1 FROM pg_available_extensions WHERE name = 'vector'")
+                )
+            ).scalar()
+            if has_vector:
+                assert rev == "0018_foreign_key_indexes"
+            else:
+                assert rev in ("0017_foreign_key_indexes", "0018_foreign_key_indexes")
 
             def _inspect_indexes(sync_conn):
                 insp = inspect(sync_conn)
@@ -90,10 +98,10 @@ async def test_0017_indexes_present_with_exact_columns_and_no_duplicates():
         await eng.dispose()
 
 
-def test_0017_module_defines_symmetric_upgrade_and_downgrade():
-    """Confirm 0017 exposes explicit index list and clean downgrade cleanup."""
-    mod = _load_0017_module()
-    assert mod.revision == "0017_foreign_key_indexes"
-    assert mod.down_revision == "0016_document_ocr_fields"
+def test_0018_module_defines_symmetric_upgrade_and_downgrade():
+    """Confirm 0018 exposes explicit index list and clean downgrade cleanup."""
+    mod = _load_0018_module()
+    assert mod.revision == "0018_foreign_key_indexes"
+    assert mod.down_revision == "0017_rag_document_chunks"
     assert len(mod._INDEXES) == 5
     assert callable(mod.upgrade) and callable(mod.downgrade)

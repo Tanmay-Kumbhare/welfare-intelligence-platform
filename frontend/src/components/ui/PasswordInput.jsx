@@ -19,9 +19,10 @@ export default function PasswordInput({ id, label, hint, error, required, classN
           id={id}
           type={visible ? "text" : "password"}
           required={required}
+          translate="no"
           aria-invalid={!!error}
           aria-describedby={error ? `${id}-error` : hint ? `${id}-hint` : undefined}
-          className={`w-full font-sans text-sm px-3 py-2.5 pr-11 bg-white text-ink border rounded-sm focus:outline-2 focus:outline-accent focus:outline-offset-1 ${
+          className={`w-full font-sans text-sm px-3 py-2.5 pr-11 bg-white text-ink border rounded-sm focus:outline-2 focus:outline-accent focus:outline-offset-1 notranslate ${
             error ? "border-excl-ink" : "border-line"
           } ${className}`}
           {...props}

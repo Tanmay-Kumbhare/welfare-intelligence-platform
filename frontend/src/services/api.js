@@ -371,6 +371,14 @@ export const documentService = {
       : `/documents/${documentId}/ocr`;
     return api.get(path);
   },
+  ocrPreview: (file, docType = "auto") => {
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("doc_type", docType);
+    return api.post("/documents/ocr-preview", formData, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+  },
 };
 
 // Phase 2C: database-driven dynamic form
@@ -395,6 +403,26 @@ export const formSubmissionService = {
     const res = await api.post(`/forms/submissions/${submissionId}/normalize`, data);
     invalidateClientCache("/citizens");
     return res;
+  },
+};
+
+export const translationService = {
+  getLanguages: () => cachedGet(api, "/translate/languages"),
+  resolve: (payload) => api.post("/translate/resolve", payload),
+};
+
+export const chatService = {
+  sendMessage: (message, history = [], citizenId = null) =>
+    api.post("/chat", { message, history, citizen_id: citizenId || null }),
+  sendWithFile: (file, message = "", history = [], citizenId = null) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    if (message) formData.append("message", message);
+    formData.append("history", JSON.stringify(history || []));
+    if (citizenId) formData.append("citizen_id", citizenId);
+    return api.post("/chat/upload", formData, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
   },
 };
 

@@ -7,6 +7,7 @@ import { EmptyState, ErrorState, LoadingState } from "../ui/StatusStates";
 import ConfirmDialog from "./ConfirmDialog";
 import { extractApiErrorMessage } from "../../utils/apiError";
 import { adminService } from "../../services/api";
+import { useLanguage } from "../../i18n/LanguageContext";
 
 /**
  * Scheme ↔ source-snapshot association panel over the BACKEND's existing
@@ -21,6 +22,7 @@ const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function LinkForm({ schemeId, linkedIds, onChanged, onError }) {
+  const { t } = useLanguage();
   const [sourceDocumentId, setSourceDocumentId] = useState("");
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState("");
@@ -44,7 +46,7 @@ function LinkForm({ schemeId, linkedIds, onChanged, onError }) {
 
   return (
     <form onSubmit={submit} className="border border-line rounded-sm p-4 bg-paper-raised mb-4">
-      <h3 className="text-base text-ink mb-1.5">Link an existing source snapshot</h3>
+      <h3 className="text-base text-ink mb-1.5">{t("admin.link_snapshot_heading", "Link an existing source snapshot")}</h3>
       <p className="text-xs text-ink-soft mb-3 max-w-[75ch]">
         Paste the snapshot ID shown in a run's detail on the{" "}
         <strong>Sources</strong> page. Only association changes here — content,
@@ -82,6 +84,7 @@ function LinkForm({ schemeId, linkedIds, onChanged, onError }) {
 }
 
 export default function SourceLinkPanel({ schemeId }) {
+  const { t } = useLanguage();
   const [documents, setDocuments] = useState(null);
   const [error, setError] = useState("");
   const [bannerError, setBannerError] = useState("");
@@ -124,10 +127,10 @@ export default function SourceLinkPanel({ schemeId }) {
   };
 
   if (error && documents === null) {
-    return <ErrorState title="Unable to load sources" message={error} onRetry={load} />;
+    return <ErrorState title={t("admin.err_sources_title", "Unable to load sources")} message={error} onRetry={load} />;
   }
   if (documents === null) {
-    return <LoadingState label="Loading linked sources..." />;
+    return <LoadingState label={t("admin.loading_linked_sources", "Loading linked sources...")} />;
   }
 
   const linkedIds = new Set(
@@ -147,15 +150,15 @@ export default function SourceLinkPanel({ schemeId }) {
 
       <div className="flex items-center justify-between mb-3">
         <h2 className="text-lg text-ink">
-          Linked source snapshots{" "}
+          {t("admin.linked_snapshots", "Linked source snapshots")}{" "}
           <Badge pill>{documents.length}</Badge>
         </h2>
       </div>
 
       {documents.length === 0 ? (
         <EmptyState
-          title="Nothing linked yet"
-          message="Fetch a source on the Sources pages, then link its snapshot here so rule citations and provenance can be traced."
+          title={t("admin.nothing_linked_title", "Nothing linked yet")}
+          message={t("admin.nothing_linked_msg", "Fetch a source on the Sources pages, then link its snapshot here so rule citations and provenance can be traced.")}
         />
       ) : (
         <div className="space-y-3">

@@ -1,20 +1,62 @@
 from datetime import datetime, timezone
+from pathlib import Path
 import uuid
 from typing import Any
 from pydantic import BaseModel
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_authenticated_user, require_same_citizen
+from app.config import get_settings
 from app.database import get_db, release_read_only_session
 from app.models.auth import UserAccount
 from app.models.citizen import CitizenMaster
 from app.repositories.citizen_repository import CitizenRepository
 from app.services.document_service import DocumentService
 from app.services.ocr_service import OCRService
+from app.services.rag_service import extract_structured_profile_fields
 
 router = APIRouter()
+
+_PREVIEW_ALLOWED_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
+
+
+@router.post("/ocr-preview")
+async def ocr_preview_for_profile(
+    file: UploadFile = File(...),
+    doc_type: str = Form(default="auto"),
+) -> Any:
+    """Stateless OCR + structured field extraction for auto-filling /profile."""
+    settings = get_settings()
+    filename = file.filename or "document"
+    ext = Path(filename).suffix.lower()
+    if ext not in _PREVIEW_ALLOWED_EXTS:
+        raise HTTPException(
+            status_code=415,
+            detail="Unsupported file type. Upload PDF, PNG, JPG, JPEG, or WebP.",
+        )
+
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(file_bytes) > settings.MAX_DOCUMENT_FILE_SIZE_BYTES:
+        raise HTTPException(status_code=413, detail="File exceeds 10 MB limit.")
+
+    try:
+        return await extract_structured_profile_fields(
+            file_bytes=file_bytes,
+            filename=filename,
+            content_type=file.content_type or "",
+            doc_type=doc_type,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"OCR preview failed: {exc}",
+        ) from exc
 
 
 class DocumentUploadRequest(BaseModel):

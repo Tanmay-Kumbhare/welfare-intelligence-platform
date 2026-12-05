@@ -467,4 +467,3 @@ async def test_legacy_rule_groups_remain_fully_functional(db: AsyncSession):
     assert len(refetched.rule_groups) == 1
     assert len(refetched.rule_groups[0].rules) == 1
     assert refetched.rule_groups[0].rules[0].parameter_name == "age"
-

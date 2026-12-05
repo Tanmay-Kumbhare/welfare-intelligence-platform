@@ -5,8 +5,10 @@ import { ErrorState, LoadingState } from "../ui/StatusStates";
 import { useAuth } from "../../context/AuthContext";
 import { authService } from "../../services/api";
 import { clearAuth, getToken, getUser, mergeUserWithMe, saveUser } from "../../services/auth";
+import { useLanguage } from "../../i18n/LanguageContext";
 
 export default function AuthGate({ children, allowPublic = false }) {
+  const { t } = useLanguage();
   const location = useLocation();
   const auth = useAuth();
 
@@ -50,7 +52,7 @@ export default function AuthGate({ children, allowPublic = false }) {
   const status = auth ? auth.status : fallbackStatus;
 
   if (status === "checking") {
-    return <LoadingState label="Loading account…" />;
+    return <LoadingState label={t("auth.loading_account")} />;
   }
 
   if (status === "error") {

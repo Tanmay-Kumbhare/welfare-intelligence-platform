@@ -130,6 +130,7 @@ export const GENDER_OPTIONS = [
 export const SOCIAL_CATEGORIES = [
   { value: "OPEN", label: "Open / General" },
   { value: "OBC", label: "Other Backward Class (OBC)" },
+  { value: "SEBC", label: "Socially and Educationally Backward Class (SEBC)" },
   { value: "SC", label: "Scheduled Caste (SC)" },
   { value: "ST", label: "Scheduled Tribe (ST)" },
   { value: "EWS", label: "Economically Weaker Section (EWS)" },

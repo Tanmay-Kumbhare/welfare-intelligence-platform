@@ -1,4 +1,5 @@
 import Select from "../../ui/Select";
+import { useLanguage } from "../../../i18n/LanguageContext";
 
 const YES_NO = [
   { option_code: "YES", option_label: "Yes" },
@@ -12,6 +13,7 @@ const YES_NO = [
  * present.
  */
 export default function BooleanQuestion({ question, value, error, onChange }) {
+  const { t } = useLanguage();
   const options = question.options?.length > 0 ? question.options : YES_NO;
   const boolToCode = (v) => (v === true ? "YES" : v === false ? "NO" : "");
   const codeToBool = (code) => (code === "YES" ? true : code === "NO" ? false : null);
@@ -33,10 +35,14 @@ export default function BooleanQuestion({ question, value, error, onChange }) {
         onChange(mapped);
       }}
     >
-      <option value="">Please select</option>
+      <option value="">{t("common.please_select", "Please select")}</option>
       {options.map((option) => (
         <option key={option.option_id || option.option_code} value={option.option_code}>
-          {option.option_label}
+          {option.option_code === "YES"
+            ? t("common.yes", option.option_label)
+            : option.option_code === "NO"
+            ? t("common.no", option.option_label)
+            : option.option_label}
         </option>
       ))}
     </Select>

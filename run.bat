@@ -27,15 +27,56 @@ echo.
 echo Ensuring database and cache services are running...
 docker compose up -d db redis >nul 2>&1
 
-:: 1. Start Backend using existing virtual environment and uvicorn
-echo Starting Backend Server (FastAPI / Uvicorn on port 8000)...
-if exist "%BACKEND_DIR%\venv\Scripts\activate.bat" (
-    start "VidyaSetu - Backend" /D "%BACKEND_DIR%" cmd /k "call venv\Scripts\activate.bat && uvicorn app.main:app --reload --host 127.0.0.1 --port 8000"
-) else (
-    start "VidyaSetu - Backend" /D "%BACKEND_DIR%" cmd /k "uvicorn app.main:app --reload --host 127.0.0.1 --port 8000"
+:: 0. Ensure backend .env exists
+if not exist "%BACKEND_DIR%\.env" (
+    if exist "%BACKEND_DIR%\.env.example" (
+        echo [INFO] Creating backend\.env from .env.example...
+        copy /Y "%BACKEND_DIR%\.env.example" "%BACKEND_DIR%\.env" >nul
+        echo [WARN] Please verify DATABASE_URL and other secrets in backend\.env if needed.
+    ) else (
+        echo [ERROR] backend\.env is missing and no .env.example was found.
+        pause
+        exit /b 1
+    )
 )
 
-:: 2. Start Frontend using existing npm run dev
+:: 1. Ensure backend virtual environment and dependencies
+if not exist "%BACKEND_DIR%\venv\Scripts\python.exe" (
+    echo Creating Python virtual environment in backend\venv...
+    python -m venv "%BACKEND_DIR%\venv"
+    if errorlevel 1 (
+        echo [ERROR] Failed to create virtual environment.
+        pause
+        exit /b 1
+    )
+    echo Installing backend dependencies...
+    "%BACKEND_DIR%\venv\Scripts\pip.exe" install -r "%BACKEND_DIR%\requirements.txt"
+    if errorlevel 1 (
+        echo [ERROR] Failed to install backend dependencies.
+        pause
+        exit /b 1
+    )
+)
+
+:: 2. Ensure frontend dependencies
+if not exist "%FRONTEND_DIR%\node_modules" (
+    echo Installing frontend dependencies...
+    pushd "%FRONTEND_DIR%"
+    call npm install
+    if errorlevel 1 (
+        popd
+        echo [ERROR] Failed to install frontend dependencies.
+        pause
+        exit /b 1
+    )
+    popd
+)
+
+:: 3. Start Backend using virtual environment
+echo Starting Backend Server (FastAPI / Uvicorn on port 8000)...
+start "VidyaSetu - Backend" /D "%BACKEND_DIR%" cmd /k "call venv\Scripts\activate.bat && uvicorn app.main:app --reload --host 127.0.0.1 --port 8000"
+
+:: 4. Start Frontend
 echo Starting Frontend Server (Vite on port 5173)...
 start "VidyaSetu - Frontend" /D "%FRONTEND_DIR%" cmd /k "npm run dev"
 

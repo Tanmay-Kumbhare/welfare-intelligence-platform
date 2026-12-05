@@ -1243,9 +1243,17 @@ export default function ProfilePage() {
       case 1:
         return (
           <section className="space-y-4">
-            <div className="border-b border-line pb-3 mb-4">
-              <h2 className="text-xl font-semibold text-ink">Step 1 — Basic Information</h2>
-              <p className="text-xs text-ink-soft">Enter your legal identity and demographic details.</p>
+            <div className="border-b border-line pb-3 mb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h2 className="text-xl font-semibold text-ink">Step 1 — Basic Information</h2>
+                <p className="text-xs text-ink-soft">Enter your legal identity and demographic details.</p>
+              </div>
+              <a
+                href="/documents"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-900 hover:bg-amber-100 transition-colors self-start sm:self-auto"
+              >
+                Auto-fill from Document (OCR) &rarr;
+              </a>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-x-5">

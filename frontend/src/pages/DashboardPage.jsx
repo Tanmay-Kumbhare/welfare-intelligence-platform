@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { User, FileText, CheckCircle, Clock, AlertCircle, Search, Settings, XCircle } from "lucide-react";
+import { User, FileText, CheckCircle, Clock, AlertCircle, Search, Settings, XCircle, Sparkles } from "lucide-react";
 import Card from "../components/ui/Card";
 import Button from "../components/ui/Button";
 import Badge from "../components/ui/Badge";
 import ProfileAuditAlert from "../components/dashboard/ProfileAuditAlert";
+import DashboardAnalytics from "../components/dashboard/DashboardAnalytics";
 import { LoadingState, ErrorState } from "../components/ui/StatusStates";
 import { useLanguage } from "../i18n/LanguageContext";
 import { useTranslatedSchemes } from "../i18n/useTranslatedData";
@@ -191,6 +192,12 @@ export default function DashboardPage() {
       {/* Profile Conflict and Stale Fact Audit Alert */}
       <ProfileAuditAlert citizenId={citizen.citizen_id} />
 
+      {/* Persisted Eligibility Analytics */}
+      <DashboardAnalytics
+        recommendations={recommendations}
+        citizenId={citizen.citizen_id}
+      />
+
       <div className="grid md:grid-cols-2 gap-6 mb-6">
         {/* Profile Status */}
         <Card className="flex flex-col">
@@ -220,33 +227,91 @@ export default function DashboardPage() {
           </div>
         </Card>
 
-        {/* Eligibility Summary */}
+        {/* Next Best Action / Unlock More Schemes */}
         <Card className="flex flex-col">
           <div className="flex items-center gap-3 mb-4">
-            <Search className="h-6 w-6 text-accent-ink" />
-            <h2 className="text-xl font-medium m-0">{t("dash.eligibility_summary")}</h2>
+            <Sparkles className="h-6 w-6 text-accent-ink" aria-hidden="true" />
+            <h2 className="text-xl font-medium m-0">
+              {t("dash.next_action_title", "Next Best Action")}
+            </h2>
           </div>
           <div className="flex-1">
             {!recommendations ? (
-              <p className="text-ink-soft text-sm">{t("dash.not_checked_yet")}</p>
+              <>
+                <p className="text-sm font-semibold text-ink mb-1.5">
+                  {t("dash.next_action_check_title", "Run your first eligibility check")}
+                </p>
+                <p className="text-sm text-ink-soft mb-0">
+                  {t("dash.not_checked_yet")}
+                </p>
+              </>
+            ) : missingRequiredDocs.length > 0 ? (
+              <>
+                <p className="text-sm font-semibold text-ink mb-1.5">
+                  {t("dash.next_action_docs_title", "Unlock more schemes by uploading missing documents")}
+                </p>
+                <p className="text-sm text-ink-soft mb-3">
+                  {t(
+                    "dash.next_action_docs_desc",
+                    "{count} required document(s) still need upload or verification to complete your applications.",
+                    { count: missingRequiredDocs.length }
+                  )}
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {missingRequiredDocs.slice(0, 3).map((docName) => (
+                    <Badge key={docName} variant="excl">{docName}</Badge>
+                  ))}
+                </div>
+              </>
+            ) : (recommendations.information_needed_count || 0) > 0 || !isProfileComplete ? (
+              <>
+                <p className="text-sm font-semibold text-ink mb-1.5">
+                  {t("dash.next_action_profile_title", "Complete your profile to resolve pending schemes")}
+                </p>
+                <p className="text-sm text-ink-soft mb-0">
+                  {t(
+                    "dash.next_action_profile_desc",
+                    "Adding missing profile details helps confirm whether you qualify for schemes marked Insufficient Information."
+                  )}
+                </p>
+              </>
             ) : (
-              <div className="flex gap-8 items-center h-full">
-                <div>
-                  <p className="text-4xl font-semibold text-ok-ink mb-1">{recommendations.eligible_count}</p>
-                  <p className="text-sm text-ink-soft">{t("dash.eligible_schemes")}</p>
-                </div>
-                <div className="h-12 w-px bg-line" />
-                <div>
-                  <p className="text-4xl font-semibold text-excl-ink mb-1">{recommendations.ineligible_count}</p>
-                  <p className="text-sm text-ink-soft">{t("dash.not_eligible")}</p>
-                </div>
-              </div>
+              <>
+                <p className="text-sm font-semibold text-ok-ink mb-1.5">
+                  {t("dash.next_action_ready_title", "All eligibility checks and documents are up to date")}
+                </p>
+                <p className="text-sm text-ink-soft mb-0">
+                  {t(
+                    "dash.next_action_ready_desc",
+                    "Review your matched schemes and official application links in full results."
+                  )}
+                </p>
+              </>
             )}
           </div>
-          <div className="mt-4 pt-4 border-t border-line">
-            <Button to={recommendations ? `/results/${citizen.citizen_id}` : "/check-eligibility"} variant={recommendations ? "secondary" : "primary"} size="sm">
-              {recommendations ? t("dash.view_all_results") : t("nav.check_eligibility")}
-            </Button>
+          <div className="mt-4 pt-4 border-t border-line flex flex-wrap gap-2">
+            {!recommendations ? (
+              <Button to="/check-eligibility" variant="primary" size="sm">
+                {t("nav.check_eligibility")}
+              </Button>
+            ) : missingRequiredDocs.length > 0 ? (
+              <Button to="/documents" variant="primary" size="sm">
+                {t("dash.upload_now", "Upload Documents")}
+              </Button>
+            ) : (recommendations.information_needed_count || 0) > 0 || !isProfileComplete ? (
+              <Button to="/profile" variant="primary" size="sm">
+                {t("dash.view_edit_profile")}
+              </Button>
+            ) : (
+              <Button to={`/results/${citizen.citizen_id}`} variant="secondary" size="sm">
+                {t("dash.view_all_results")}
+              </Button>
+            )}
+            {recommendations && (
+              <Button to={`/results/${citizen.citizen_id}`} variant="secondary" size="sm">
+                {t("dash.view_all_results")}
+              </Button>
+            )}
           </div>
         </Card>
 

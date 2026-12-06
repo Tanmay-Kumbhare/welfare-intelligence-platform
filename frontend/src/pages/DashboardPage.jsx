@@ -9,6 +9,7 @@ import { LoadingState, ErrorState } from "../components/ui/StatusStates";
 import { useAuth } from "../context/AuthContext";
 import { useLanguage } from "../i18n/LanguageContext";
 import { useTranslatedSchemes } from "../i18n/useTranslatedData";
+import { valueLabel } from "../utils/ruleFormat";
 import { authService, citizenService, documentService, recommendationService } from "../services/api";
 
 export default function DashboardPage() {
@@ -137,15 +138,76 @@ export default function DashboardPage() {
   missingRequiredDocs = [...new Set(missingRequiredDocs)];
 
   const previewSchemeMap = new Map((translatedPreviewSchemes || []).map((s) => [s.scheme_id, s]));
+  const docProgressPct = reqDocs > 0 ? Math.round((validDocs / reqDocs) * 100) : 0;
+  const profileStepScore = (isProfileComplete ? 50 : 25) + (recommendations ? 25 : 0) + Math.round((docProgressPct / 100) * 25);
 
   return (
-    <div className="max-w-[1000px] mx-auto py-4">
-      <header className="mb-8">
-        <h1 className="text-3xl font-semibold mb-2">
-          {t("dash.welcome_back", { name: citizen.full_name || t("dash.citizen_fallback") })}
-        </h1>
-        <p className="text-ink-soft">{t("dash.summary_sub")}</p>
+    <div className="max-w-6xl mx-auto">
+      <header className="mb-6 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 border-b border-line pb-5">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-semibold mb-1">
+            {t("dash.welcome_back", { name: citizen.full_name || t("dash.citizen_fallback") })}
+          </h1>
+          <p className="text-sm text-ink-soft">{t("dash.summary_sub")}</p>
+        </div>
+        <div className="w-full sm:w-64 shrink-0 bg-surface-soft border border-line rounded-sm p-3">
+          <div className="flex items-center justify-between text-xs font-medium text-ink mb-1.5">
+            <span>{t("dash.overall_completion")}</span>
+            <span className="font-mono text-accent-ink">{profileStepScore}%</span>
+          </div>
+          <div className="w-full h-2 bg-line/60 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-accent transition-all duration-300"
+              style={{ width: `${profileStepScore}%` }}
+            />
+          </div>
+        </div>
       </header>
+
+      {/* Quick Actions & Category Navigation */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
+        <Link
+          to="/explore"
+          className="flex items-center gap-2.5 rounded-sm border border-line bg-paper-raised px-3.5 py-2.5 text-sm font-medium text-ink hover:border-accent hover:bg-surface-soft transition-colors"
+        >
+          <Search className="h-4 w-4 text-accent-ink shrink-0" aria-hidden="true" />
+          <span className="truncate">{t("nav.explore")}</span>
+        </Link>
+        <Link
+          to="/check-eligibility"
+          className="flex items-center gap-2.5 rounded-sm border border-line bg-paper-raised px-3.5 py-2.5 text-sm font-medium text-ink hover:border-accent hover:bg-surface-soft transition-colors"
+        >
+          <CheckCircle className="h-4 w-4 text-ok shrink-0" aria-hidden="true" />
+          <span className="truncate">{t("nav.check_eligibility")}</span>
+        </Link>
+        <Link
+          to="/documents"
+          className="flex items-center gap-2.5 rounded-sm border border-line bg-paper-raised px-3.5 py-2.5 text-sm font-medium text-ink hover:border-accent hover:bg-surface-soft transition-colors"
+        >
+          <FileText className="h-4 w-4 text-accent-ink shrink-0" aria-hidden="true" />
+          <span className="truncate">{t("nav.documents")}</span>
+        </Link>
+        <Link
+          to="/profile"
+          className="flex items-center gap-2.5 rounded-sm border border-line bg-paper-raised px-3.5 py-2.5 text-sm font-medium text-ink hover:border-accent hover:bg-surface-soft transition-colors"
+        >
+          <Settings className="h-4 w-4 text-accent-ink shrink-0" aria-hidden="true" />
+          <span className="truncate">{t("nav.profile")}</span>
+        </Link>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 mb-6">
+        <span className="text-xs font-medium text-ink-soft me-1">{t("explore.category_label")}:</span>
+        {["EDUCATION", "AGRICULTURE", "HEALTHCARE", "HOUSING", "PENSION", "EMPLOYMENT"].map((cat) => (
+          <Link
+            key={cat}
+            to={`/explore?category=${cat}`}
+            className="text-xs px-2.5 py-1 rounded-full border border-line bg-paper-raised text-ink hover:border-accent hover:bg-accent-tint/50 transition-colors"
+          >
+            {t(`explore.cat.${cat}`, cat)}
+          </Link>
+        ))}
+      </div>
 
       {/* Profile Conflict and Stale Fact Audit Alert */}
       <ProfileAuditAlert citizenId={citizen.citizen_id} />
@@ -167,7 +229,7 @@ export default function DashboardPage() {
                 <p className="text-xs text-ink-soft mb-2 font-mono uppercase tracking-wider">{t("dash.your_domains")}</p>
                 <div className="flex flex-wrap gap-2">
                   {citizen.profile_types.map(pt => (
-                    <Badge key={pt} variant="neutral">{pt.replace(/_/g, " ")}</Badge>
+                    <Badge key={pt} variant="neutral">{valueLabel(pt, t)}</Badge>
                   ))}
                 </div>
               </div>
@@ -246,7 +308,7 @@ export default function DashboardPage() {
                   {missingRequiredDocs.length === 0 ? t("dash.all_docs_complete") : t("dash.docs_attention")}
                 </p>
                 {missingRequiredDocs.length > 0 && (
-                  <ul className="list-disc pl-5 text-sm text-excl-ink space-y-1">
+                  <ul className="list-disc ps-5 text-sm text-excl-ink space-y-1">
                     {missingRequiredDocs.map(name => (
                       <li key={name}>{name}</li>
                     ))}

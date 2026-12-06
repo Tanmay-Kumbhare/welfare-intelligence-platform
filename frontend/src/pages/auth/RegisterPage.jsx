@@ -593,11 +593,11 @@ export default function RegisterPage() {
               </div>
             )}
 
-            <div className="flex justify-end gap-3 pt-2">
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3 pt-2">
               <Link to="/login" className="text-sm text-ink-soft hover:text-ink">
                 {t("auth.has_account")}
               </Link>
-              <Button type="submit" disabled={loading}>
+              <Button type="submit" disabled={loading} className="w-full sm:w-auto">
                 {loading ? t("auth.creating_account") : t("auth.create_continue")}
               </Button>
             </div>

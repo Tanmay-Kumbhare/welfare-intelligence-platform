@@ -246,7 +246,7 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
             type="file"
             id={`file-${requirement.type}`}
             aria-label={`Upload ${reqName}`}
-            className="text-sm text-ink-soft file:mr-4 file:py-2 file:px-4 file:rounded file:border-0 file:text-sm file:font-medium file:bg-surface file:text-ink hover:file:bg-line cursor-pointer disabled:opacity-50"
+            className="text-sm text-ink-soft file:me-4 file:py-2 file:px-4 file:rounded file:border-0 file:text-sm file:font-medium file:bg-surface file:text-ink hover:file:bg-line cursor-pointer disabled:opacity-50"
             onChange={handleFileChange}
             disabled={uploading || deleting}
           />

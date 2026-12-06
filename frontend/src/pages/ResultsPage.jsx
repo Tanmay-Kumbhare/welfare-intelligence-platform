@@ -467,7 +467,7 @@ export default function ResultsPage() {
           <button
             type="button"
             onClick={() => setActiveTab("ALL")}
-            className={`text-left p-3 rounded-md transition-colors ${
+            className={`text-start p-3 rounded-md transition-colors ${
               activeTab === "ALL" ? "bg-accent-tint/50 border border-accent/40" : "hover:bg-canvas-subtle"
             }`}
           >
@@ -478,7 +478,7 @@ export default function ResultsPage() {
           <button
             type="button"
             onClick={() => setActiveTab("ELIGIBLE")}
-            className={`text-left p-3 rounded-md transition-colors ${
+            className={`text-start p-3 rounded-md transition-colors ${
               activeTab === "ELIGIBLE" ? "bg-ok-tint/50 border border-ok/40" : "hover:bg-canvas-subtle"
             }`}
           >
@@ -492,7 +492,7 @@ export default function ResultsPage() {
           <button
             type="button"
             onClick={() => setActiveTab("NEEDED")}
-            className={`text-left p-3 rounded-md transition-colors ${
+            className={`text-start p-3 rounded-md transition-colors ${
               activeTab === "NEEDED" ? "bg-amber-500/15 border border-amber-500/40" : "hover:bg-canvas-subtle"
             }`}
           >
@@ -506,7 +506,7 @@ export default function ResultsPage() {
           <button
             type="button"
             onClick={() => setActiveTab("NOT_ELIGIBLE")}
-            className={`text-left p-3 rounded-md transition-colors ${
+            className={`text-start p-3 rounded-md transition-colors ${
               activeTab === "NOT_ELIGIBLE" ? "bg-excl-tint/50 border border-excl/40" : "hover:bg-canvas-subtle"
             }`}
           >

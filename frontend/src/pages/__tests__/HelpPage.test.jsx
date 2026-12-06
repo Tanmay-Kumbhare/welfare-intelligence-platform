@@ -12,7 +12,7 @@ describe("HelpPage Modernization", () => {
     );
 
     // Title and introduction
-    expect(screen.getByText("Help & About VidyaSetu")).toBeInTheDocument();
+    expect(screen.getByText("VidyaSetu Help Center")).toBeInTheDocument();
     expect(
       screen.getByText(/deterministic welfare intelligence platform/i)
     ).toBeInTheDocument();

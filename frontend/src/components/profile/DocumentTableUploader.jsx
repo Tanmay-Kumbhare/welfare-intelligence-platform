@@ -136,15 +136,113 @@ export default function DocumentTableUploader({ onDraftUpdated, onVaultUpdated }
         </p>
       </div>
 
-      <div className="overflow-x-auto">
-        <table className="w-full text-left text-xs border-collapse">
+      {/* Mobile stacked card view (< md) */}
+      <div className="md:hidden divide-y divide-stone-200">
+        {DOC_ROWS.map((docRow) => {
+          const st = rowsState[docRow.id] || {};
+          const isEditing = editingRowId === docRow.id;
+          const nonEmptyEntries = Object.entries(st.fields || {}).filter(
+            ([, val]) => isEditing || (val !== null && val !== "")
+          );
+          return (
+            <div key={`mob-${docRow.id}`} className="p-4 space-y-2.5 text-xs">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-semibold text-stone-900">{t(docRow.labelKey)}</div>
+                  <div className="text-[11px] text-stone-500">{t(docRow.hintKey)}</div>
+                </div>
+                {typeof st.confidence === "number" && (
+                  <span className="inline-block shrink-0 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-medium text-emerald-800">
+                    {Math.round(st.confidence * 100)}%
+                  </span>
+                )}
+              </div>
+
+              <div className="text-stone-600">
+                {st.loading ? (
+                  <span className="text-amber-800 font-medium animate-pulse">{t("docs.ocr_extracting_short")}</span>
+                ) : st.filename ? (
+                  <div className="space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewItem({ name: st.filename, url: st.previewUrl, type: st.fileType })}
+                      className="text-amber-900 font-medium underline text-start break-all"
+                    >
+                      {st.filename}
+                    </button>
+                    {st.savedToDb && (
+                      <div className="text-[10px] text-emerald-700 font-medium">{t("docs.ocr_saved_vault")}</div>
+                    )}
+                    {st.error && <div className="text-[11px] text-red-700">{st.error}</div>}
+                  </div>
+                ) : (
+                  <span className="text-stone-400">{t("docs.not_uploaded_label")}</span>
+                )}
+              </div>
+
+              {nonEmptyEntries.length > 0 && (
+                <div className="grid grid-cols-1 gap-1.5">
+                  {nonEmptyEntries.map(([key, val]) => (
+                    <div key={key} className="bg-stone-50 border border-stone-200 rounded px-2 py-1">
+                      <div className="text-[10px] uppercase text-stone-500">{key.replace(/_/g, " ")}</div>
+                      {isEditing ? (
+                        <input
+                          type="text"
+                          value={val ?? ""}
+                          onChange={(e) => handleFieldEdit(docRow.id, key, e.target.value)}
+                          className="mt-0.5 w-full rounded border border-stone-300 bg-white px-1.5 py-0.5 text-xs text-stone-900"
+                        />
+                      ) : (
+                        <div className="font-medium text-stone-800 truncate">{String(val)}</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <button
+                  type="button"
+                  disabled={st.loading}
+                  onClick={() => fileInputsRef.current[docRow.id]?.click()}
+                  className="rounded border border-amber-800 bg-amber-800 text-white hover:bg-amber-900 px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                >
+                  {st.filename ? t("docs.ocr_btn_replace") : t("docs.ocr_btn_upload")}
+                </button>
+                {st.previewUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewItem({ name: st.filename, url: st.previewUrl, type: st.fileType })}
+                    className="rounded border border-stone-300 bg-white hover:bg-stone-100 text-stone-700 px-2.5 py-1.5 text-xs font-medium"
+                  >
+                    {t("docs.ocr_btn_preview")}
+                  </button>
+                )}
+                {st.fields && (
+                  <button
+                    type="button"
+                    onClick={() => setEditingRowId(isEditing ? null : docRow.id)}
+                    className="rounded border border-stone-300 bg-white hover:bg-stone-100 text-stone-700 px-2.5 py-1.5 text-xs font-medium"
+                  >
+                    {isEditing ? t("docs.ocr_btn_save") : t("docs.ocr_btn_edit")}
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Desktop table view (md+) */}
+      <div className="hidden md:block overflow-x-auto">
+        <table className="w-full text-start text-xs border-collapse">
           <thead className="bg-stone-50 border-b border-stone-200 text-stone-600 uppercase text-[11px]">
             <tr>
               <th className="px-4 py-2.5 font-semibold">{t("docs.ocr_col_document")}</th>
               <th className="px-4 py-2.5 font-semibold">{t("docs.ocr_col_status")}</th>
               <th className="px-4 py-2.5 font-semibold">{t("docs.ocr_col_confidence")}</th>
               <th className="px-4 py-2.5 font-semibold">{t("docs.ocr_col_extracted")}</th>
-              <th className="px-4 py-2.5 font-semibold text-right">{t("docs.ocr_col_actions")}</th>
+              <th className="px-4 py-2.5 font-semibold text-end">{t("docs.ocr_col_actions")}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-200">

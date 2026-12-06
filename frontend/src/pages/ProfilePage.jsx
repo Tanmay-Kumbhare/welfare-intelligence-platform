@@ -72,7 +72,7 @@ function Row({ label, value, notranslate = false }) {
   return (
     <div className="flex flex-col sm:flex-row sm:justify-between gap-1 py-3 first:pt-0 last:pb-0">
       <dt className="text-xs font-medium text-ink-soft">{label}</dt>
-      <dd className={`text-sm text-ink sm:text-right font-medium ${notranslate ? "notranslate" : ""}`} translate={notranslate ? "no" : undefined}>
+      <dd className={`text-sm text-ink sm:text-end font-medium ${notranslate ? "notranslate" : ""}`} translate={notranslate ? "no" : undefined}>
         {value === null || value === undefined || value === "" ? (
           <span className="text-ink-soft/60 font-normal italic">{t("common.not_provided", "Not provided")}</span>
         ) : (
@@ -2330,7 +2330,7 @@ export default function ProfilePage() {
                 value={
                   draft.profile_types?.length > 0
                     ? draft.profile_types
-                        .map((pt) => PROFILE_TYPE_OPTIONS.find((o) => o.value === pt)?.label || pt)
+                        .map((pt) => valueLabel(pt, t))
                         .join(", ")
                     : valueLabel("GEN", t)
                 }
@@ -2741,7 +2741,7 @@ export default function ProfilePage() {
             <Row
               label={t("profile.profile_types_label", "Profile Types")}
               value={citizen.profile_types
-                ?.map((pt) => PROFILE_TYPE_OPTIONS.find((o) => o.value === pt)?.label || pt)
+                ?.map((pt) => valueLabel(pt, t))
                 .join(", ")}
             />
             <Row label={t("profile.mobile_short", "Mobile")} value={citizen.mobile_number} notranslate />

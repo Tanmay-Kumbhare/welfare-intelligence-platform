@@ -516,7 +516,7 @@ SERVER_UI_CATALOG: dict[str, str] = {
     "sim.baseline": "Baseline",
     "sim.simulated": "Simulated",
     # Help Page
-    "help.title": "Help & About VidyaSetu",
+    "help.title": "VidyaSetu Help Center",
     "help.intro": "VidyaSetu is a deterministic welfare intelligence platform designed to help citizens discover government welfare schemes and check eligibility with mathematical certainty — never approximations, unverified estimates, or generative AI guesses.",
     "help.principles_title": "Core Platform Principles",
     "help.principle1_title": "Deterministic Evaluation",

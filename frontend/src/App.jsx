@@ -1,11 +1,10 @@
 import { lazy, Suspense } from "react";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { LanguageProvider } from "./i18n/LanguageContext";
 import Layout from "./components/layout/Layout";
 import AuthLayout from "./components/auth/AuthLayout";
 import ChatWidget from "./components/chat/ChatWidget";
 import HomePage from "./pages/HomePage";
-import SchemesPage from "./pages/SchemesPage";
 import DashboardPage from "./pages/DashboardPage";
 import CheckEligibilityPage from "./pages/CheckEligibilityPage";
 import ProfilePage from "./pages/ProfilePage";
@@ -49,6 +48,21 @@ function RouteLoader() {
   );
 }
 
+function SchemesRedirect() {
+  const { search } = useLocation();
+  const params = new URLSearchParams(search);
+  const next = new URLSearchParams();
+  for (const [k, v] of params.entries()) {
+    if (k === "search" && !params.has("q")) {
+      next.set("q", v);
+    } else {
+      next.set(k, v);
+    }
+  }
+  const qs = next.toString();
+  return <Navigate to={qs ? `/explore?${qs}` : "/explore"} replace />;
+}
+
 function App() {
   return (
     <LanguageProvider>
@@ -68,7 +82,7 @@ function App() {
                 <Route path="/documents" element={<DocumentsPage />} />
                 <Route element={<ProfileCompletionGate />}>
                   <Route path="/dashboard" element={<DashboardPage />} />
-                  <Route path="/schemes" element={<SchemesPage />} />
+                  <Route path="/schemes" element={<SchemesRedirect />} />
                   <Route path="/schemes/:id" element={<SchemeDetailPage />} />
                   <Route path="/explore" element={<ExplorePage />} />
                   <Route path="/help" element={<HelpPage />} />

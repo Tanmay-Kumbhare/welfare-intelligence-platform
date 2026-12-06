@@ -8,7 +8,11 @@ import {
   useState,
 } from "react";
 import { translationService } from "../services/api";
-import { DEFAULT_UI_CATALOG, UI_CATALOG_KEYS } from "./defaultCatalog";
+import {
+  DEFAULT_UI_CATALOG,
+  UI_CATALOG_KEYS,
+  UI_CATALOG_VERSION,
+} from "./defaultCatalog";
 import {
   DEFAULT_LANGUAGE,
   LANGUAGE_STORAGE_KEY,
@@ -29,12 +33,15 @@ function hasAllCatalogKeys(cached) {
   return UI_CATALOG_KEYS.every((k) => Object.prototype.hasOwnProperty.call(cached, k));
 }
 
-function readJsonCache(storageKey) {
+function readJsonCache(storageKey, expectedVersion = null) {
   try {
     const raw = window.localStorage.getItem(storageKey);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed.expiresAt !== "number" || Date.now() > parsed.expiresAt) {
+      return null;
+    }
+    if (expectedVersion && parsed.version !== expectedVersion) {
       return null;
     }
     return parsed.data ?? null;
@@ -43,11 +50,12 @@ function readJsonCache(storageKey) {
   }
 }
 
-function writeJsonCache(storageKey, data) {
+function writeJsonCache(storageKey, data, version = null) {
   try {
     window.localStorage.setItem(
       storageKey,
       JSON.stringify({
+        version,
         expiresAt: Date.now() + CACHE_TTL_MS,
         data,
       })
@@ -55,6 +63,21 @@ function writeJsonCache(storageKey, data) {
   } catch {
     // ignore storage quota errors
   }
+}
+
+async function resolveWithRetry(payload, { timeout = 20000, retries = 1 } = {}) {
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      return await translationService.resolve(payload, { timeout });
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
+    }
+  }
+  throw lastErr;
 }
 
 function interpolate(template, vars) {
@@ -103,7 +126,7 @@ export function LanguageProvider({ children, initialLanguage }) {
   const [catalogByLang, setCatalogByLang] = useState(() => {
     const initial = new Map([[DEFAULT_LANGUAGE, DEFAULT_UI_CATALOG]]);
     if (isSupportedLanguage(language) && language !== DEFAULT_LANGUAGE) {
-      const cached = readJsonCache(`${CACHE_PREFIX}${language}`);
+      const cached = readJsonCache(`${CACHE_PREFIX}${language}`, UI_CATALOG_VERSION);
       if (hasAllCatalogKeys(cached)) initial.set(language, cached);
     }
     return initial;
@@ -156,7 +179,7 @@ export function LanguageProvider({ children, initialLanguage }) {
       return;
     }
 
-    const cached = readJsonCache(`${CACHE_PREFIX}${reqLang}`);
+    const cached = readJsonCache(`${CACHE_PREFIX}${reqLang}`, UI_CATALOG_VERSION);
     if (hasAllCatalogKeys(cached)) {
       setCatalogByLang((prev) => {
         const next = new Map(prev);
@@ -173,17 +196,19 @@ export function LanguageProvider({ children, initialLanguage }) {
 
     setTranslating(true);
 
-    const request = translationService
-      .resolve({
+    const request = resolveWithRetry(
+      {
         target_lang: reqLang,
         keys: UI_CATALOG_KEYS,
-      })
+      },
+      { timeout: 20000, retries: 1 }
+    )
       .then((res) => {
         const data = res?.data || {};
         const translations = data.translations || DEFAULT_UI_CATALOG;
         const usedFallback = Boolean(data.fallback_used);
         if (!usedFallback) {
-          writeJsonCache(`${CACHE_PREFIX}${reqLang}`, translations);
+          writeJsonCache(`${CACHE_PREFIX}${reqLang}`, translations, UI_CATALOG_VERSION);
         }
         setCatalogByLang((prev) => {
           const next = new Map(prev);

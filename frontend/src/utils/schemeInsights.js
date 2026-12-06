@@ -80,6 +80,7 @@ export function countSchemesByLens(schemes, lensKey) {
       const values = String(rule.required_value)
         .split(",")
         .map((value) => value.trim());
+      if (rule.operator === "!=" && values.includes("NONE")) return true;
       return lens.requiredValues.some((value) => values.includes(value));
     });
   }).length;

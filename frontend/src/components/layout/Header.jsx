@@ -9,8 +9,7 @@ import LanguageSelector from "./LanguageSelector";
 const PRIMARY_LINKS = [
   { to: "/", key: "nav.home", label: "Home", end: true },
   { to: "/dashboard", key: "nav.dashboard", label: "Dashboard" },
-  { to: "/schemes", key: "nav.schemes", label: "Schemes" },
-  { to: "/explore", key: "nav.explore", label: "Explore" },
+  { to: "/explore", key: "nav.explore_schemes", label: "Explore Schemes" },
   { to: "/check-eligibility", key: "nav.check_eligibility", label: "Check Eligibility" },
   { to: "/documents", key: "nav.documents", label: "Documents" },
   { to: "/profile", key: "nav.profile", label: "My Profile" },

@@ -193,6 +193,7 @@ export default function CheckEligibilityPage() {
   const [message, setMessage] = useState("");
   const [saveState, setSaveState] = useState("idle");
   const [fieldErrors, setFieldErrors] = useState(() => new Map());
+  const [prefillInfo, setPrefillInfo] = useState(null);
   const [loadKey, setLoadKey] = useState(0);
 
   const answersRef = useRef(answers);
@@ -329,9 +330,39 @@ export default function CheckEligibilityPage() {
     if (phase !== "form" || !citizen || !form || submission) return;
     let cancelled = false;
 
-    ensureSubmission().then(async (draft) => {
+    const prefillReq =
+      typeof formService.getPrefill === "function"
+        ? Promise.resolve(formService.getPrefill(FORM_CODE)).catch(() => null)
+        : Promise.resolve(null);
+
+    Promise.all([ensureSubmission(), prefillReq]).then(([draft, prefillRes]) => {
       if (cancelled || !draft) return;
       const stored = storedAnswersByQuestionId(draft);
+      const prefillValues = prefillRes?.data?.values || {};
+      let prefilledCount = 0;
+
+      if (Object.keys(prefillValues).length > 0 && Array.isArray(form.sections)) {
+        for (const section of form.sections) {
+          for (const question of section.questions || []) {
+            if (!stored.has(question.question_id)) {
+              const val = prefillValues[question.question_code];
+              if (val !== undefined && val !== null && val !== "") {
+                stored.set(question.question_id, val);
+                prefilledCount += 1;
+              }
+            }
+          }
+        }
+      }
+
+      setPrefillInfo(
+        prefilledCount > 0
+          ? {
+              count: prefilledCount,
+              sources: (prefillRes?.data?.sources || []).map((s) => s.original_filename).filter(Boolean),
+            }
+          : null
+      );
       setSubmission(draft);
       setAnswers(stored);
     });
@@ -534,6 +565,12 @@ export default function CheckEligibilityPage() {
             />
           </div>
         </div>
+        {prefillInfo?.count > 0 && (
+          <div className="mb-4 p-3 rounded border border-accent/30 bg-accent-tint/40 text-xs text-ink">
+            <strong>Prefilled {prefillInfo.count} answer(s)</strong> from your profile and uploaded documents
+            {prefillInfo.sources?.length > 0 ? ` (${prefillInfo.sources.join(", ")})` : ""}. Review or edit any field before submitting.
+          </div>
+        )}
         {message && (
           <div className="mb-4">
             <ErrorState title="Error" message={message} />

@@ -1,11 +1,94 @@
 import { useEffect, useState } from "react";
-import { UploadCloud, CheckCircle, XCircle, Clock, Trash2, Eye, Download, FileText, Copy, Check } from "lucide-react";
+import { 
+  UploadCloud, 
+  CheckCircle, 
+  XCircle, 
+  Clock, 
+  Trash2, 
+  Eye, 
+  Download, 
+  FileText, 
+  Copy, 
+  Check, 
+  GitCompare 
+} from "lucide-react";
 import Button from "../components/ui/Button";
 import Card from "../components/ui/Card";
 import Badge from "../components/ui/Badge";
 import { LoadingState, ErrorState } from "../components/ui/StatusStates";
 import { authService, citizenService, documentService } from "../services/api";
 import { getStoredCitizenId, clearStoredCitizenId } from "../utils/citizenStorage";
+
+const FIELD_LABELS = {
+  full_name: "Full Name",
+  student_name: "Student Name",
+  applicant_name: "Applicant Name",
+  account_holder_name: "Account Holder Name",
+  owner_name: "Owner / Khatedar Name",
+  roll_number: "Roll Number",
+  mother_name: "Mother's Name",
+  father_name: "Father's / Guardian's Name",
+  date_of_birth: "Date of Birth",
+  gender: "Gender",
+  document_number: "Document / ID Number",
+  aadhaar_number: "Aadhaar Number",
+  pan_number: "PAN Number",
+  voter_id: "Voter ID",
+  registration_number: "Registration Number",
+  place_of_birth: "Place of Birth",
+  examination_name: "Examination Name",
+  examination_year: "Examination Year",
+  academic_year: "Academic Year",
+  year_of_study: "Year of Study / Semester",
+  course: "Course / Qualification",
+  school_name: "School Name",
+  school_code: "School Code",
+  institution_name: "Institution Name",
+  overall_result: "Overall Result",
+  percentage: "Percentage / Grade",
+  cgpa: "CGPA",
+  sgpa: "SGPA",
+  annual_income: "Annual Income",
+  financial_year: "Financial Year",
+  issuing_authority: "Issuing Authority",
+  certificate_number: "Certificate Number",
+  validity_number: "Validity Certificate Number",
+  issue_date: "Date of Issue",
+  ration_card_number: "Ration / BPL Card Number",
+  card_type: "Card Type",
+  poverty_category: "Poverty Category",
+  family_members_count: "Family Members Count",
+  social_category: "Social Category",
+  caste_name: "Caste / Community",
+  udid_number: "UDID Number",
+  disability_type: "Disability Type",
+  disability_percentage: "Disability Percentage (%)",
+  disability_status: "Disability Classification",
+  bank_name: "Bank Name",
+  bank_seeding_status: "Aadhaar-Bank Seeding Status",
+  last_updated_date: "Last Updated Date",
+  branch_name: "Branch Name",
+  account_number: "Account Number",
+  ifsc_code: "IFSC Code",
+  micr_code: "MICR Code",
+  cif_number: "CIF Number",
+  survey_number: "Survey / Gat / Khata No.",
+  land_holding_size: "Land Holding (Hectares)",
+  land_area_display: "Recorded Land Area",
+  farmer_id: "Farmer ID / PM-KISAN ID",
+  village: "Village",
+  taluka: "Taluka / Tehsil",
+  udyam_number: "Udyam Registration Number",
+  enterprise_name: "Enterprise / Business Name",
+  enterprise_type: "Enterprise Size Category",
+  major_activity: "Major Business Activity",
+  date_of_incorporation: "Date of Incorporation",
+  pin_code: "PIN Code",
+  pincode: "PIN Code",
+  district: "District",
+  state: "State",
+  address: "Address",
+};
 
 const fileToBase64 = (file) => new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -25,6 +108,14 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
   const [ocrModalOpen, setOcrModalOpen] = useState(false);
   const [extractedText, setExtractedText] = useState("");
   const [copied, setCopied] = useState(false);
+  const [processingExtraction, setProcessingExtraction] = useState(false);
+  const [fetchingExtraction, setFetchingExtraction] = useState(false);
+  const [extractionModalOpen, setExtractionModalOpen] = useState(false);
+  const [extractedData, setExtractedData] = useState(null);
+  const [processingComparison, setProcessingComparison] = useState(false);
+  const [fetchingComparison, setFetchingComparison] = useState(false);
+  const [comparisonModalOpen, setComparisonModalOpen] = useState(false);
+  const [comparisonData, setComparisonData] = useState(null);
   const [error, setError] = useState(null);
   const [uploadSuccess, setUploadSuccess] = useState(null);
   const doc = requirement.document;
@@ -73,6 +164,77 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
       setTimeout(() => setCopied(false), 2000);
     } catch {
       // Fallback
+    }
+  };
+
+  const handleExtractData = async () => {
+    if (!doc?.document_id || processingExtraction || uploading || deleting) return;
+    setProcessingExtraction(true);
+    setError(null);
+    setUploadSuccess(null);
+    try {
+      const response = await documentService.extractData(citizenId, doc.document_id);
+      if (response.data?.extraction_status === "COMPLETED") {
+        setUploadSuccess("Structured data extracted successfully.");
+        if (response.data?.extracted_data) {
+          setExtractedData(response.data.extracted_data);
+          setExtractionModalOpen(true);
+        }
+      } else if (response.data?.extraction_status === "FAILED") {
+        setError(response.data?.extraction_error || "Structured data extraction failed.");
+      }
+      onUploadComplete();
+    } catch (err) {
+      setError(err?.response?.data?.detail || "Failed to process structured data extraction.");
+    } finally {
+      setProcessingExtraction(false);
+    }
+  };
+
+  const handleViewExtractedData = async () => {
+    if (!doc?.document_id || fetchingExtraction) return;
+    setFetchingExtraction(true);
+    setError(null);
+    try {
+      const response = await documentService.getExtraction(citizenId, doc.document_id);
+      setExtractedData(response.data?.extracted_data || {});
+      setExtractionModalOpen(true);
+    } catch (err) {
+      setError(err?.response?.data?.detail || "Failed to load extracted data.");
+    } finally {
+      setFetchingExtraction(false);
+    }
+  };
+
+  const handleCompareWithProfile = async () => {
+    if (!doc?.document_id || processingComparison || uploading || deleting) return;
+    setProcessingComparison(true);
+    setError(null);
+    setUploadSuccess(null);
+    try {
+      const response = await documentService.compareWithProfile(citizenId, doc.document_id);
+      setComparisonData(response.data?.comparison_data || {});
+      setComparisonModalOpen(true);
+      onUploadComplete();
+    } catch (err) {
+      setError(err?.response?.data?.detail || "Failed to compare document data with profile.");
+    } finally {
+      setProcessingComparison(false);
+    }
+  };
+
+  const handleViewComparison = async () => {
+    if (!doc?.document_id || fetchingComparison) return;
+    setFetchingComparison(true);
+    setError(null);
+    try {
+      const response = await documentService.getComparison(citizenId, doc.document_id);
+      setComparisonData(response.data?.comparison_data || {});
+      setComparisonModalOpen(true);
+    } catch (err) {
+      setError(err?.response?.data?.detail || "Failed to load comparison results.");
+    } finally {
+      setFetchingComparison(false);
     }
   };
 
@@ -147,7 +309,6 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
       `Are you sure you want to delete your uploaded ${requirement.name}?`
     );
     if (!confirmed) return;
-
     setDeleting(true);
     setError(null);
     setUploadSuccess(null);
@@ -161,6 +322,8 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
       setDeleting(false);
     }
   };
+
+  const isBusy = uploading || deleting || viewing || downloading || processingOcr || fetchingOcrText || processingExtraction || fetchingExtraction || processingComparison || fetchingComparison;
 
   return (
     <Card className="mb-4">
@@ -201,8 +364,9 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
                 
                 <div className="text-xs text-ink-soft mt-3">File: {doc.original_filename}</div>
 
-                {/* OCR Status Display */}
-                <div className="mt-3 pt-3 border-t border-line text-xs">
+                {/* Processing Pipelines Status Box */}
+                <div className="mt-3 pt-3 border-t border-line text-xs space-y-2">
+                  {/* OCR Status */}
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-ink-soft">Text Extraction (OCR):</span>
                     {doc.ocr_status === "COMPLETED" && (
@@ -219,10 +383,49 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
                     )}
                   </div>
                   {doc.ocr_status === "FAILED" && doc.ocr_error && (
-                    <div className="mt-1.5 p-2 bg-white rounded border border-line text-excl-ink font-mono text-[11px] break-words">
+                    <div className="mt-1 p-2 bg-white rounded border border-line text-excl-ink font-mono text-[11px] break-words">
                       {doc.ocr_error}
                     </div>
                   )}
+
+                  {/* Structured Data Extraction Status */}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-ink-soft">Structured Data:</span>
+                    {doc.extraction_status === "COMPLETED" && (
+                      <Badge variant="ok">DATA EXTRACTED</Badge>
+                    )}
+                    {doc.extraction_status === "PROCESSING" && (
+                      <Badge variant="neutral">EXTRACTING...</Badge>
+                    )}
+                    {doc.extraction_status === "FAILED" && (
+                      <Badge variant="excl">EXTRACTION FAILED</Badge>
+                    )}
+                    {(!doc.extraction_status || doc.extraction_status === "NOT_PROCESSED") && (
+                      <Badge variant="neutral">NOT EXTRACTED</Badge>
+                    )}
+                  </div>
+                  {doc.extraction_status === "FAILED" && doc.extraction_error && (
+                    <div className="mt-1 p-2 bg-white rounded border border-line text-excl-ink font-mono text-[11px] break-words">
+                      {doc.extraction_error}
+                    </div>
+                  )}
+
+                  {/* Profile Comparison Status */}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-ink-soft">Profile Comparison:</span>
+                    {doc.comparison_status === "CONSISTENT" && (
+                      <Badge variant="ok">CONSISTENT</Badge>
+                    )}
+                    {doc.comparison_status === "DISCREPANCY_DETECTED" && (
+                      <Badge variant="excl">DISCREPANCY DETECTED</Badge>
+                    )}
+                    {doc.comparison_status === "INSUFFICIENT_DATA" && (
+                      <Badge variant="neutral">INSUFFICIENT DATA</Badge>
+                    )}
+                    {(!doc.comparison_status || doc.comparison_status === "NOT_COMPARED") && (
+                      <Badge variant="neutral">NOT COMPARED</Badge>
+                    )}
+                  </div>
                 </div>
               </div>
             ) : (
@@ -249,12 +452,13 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
           )}
           {doc && (
             <div className="flex flex-col gap-1.5 mt-1">
+              {/* Document Viewing and Downloading */}
               <div className="flex items-center gap-2">
                 <Button
                   variant="secondary"
                   size="sm"
                   onClick={() => handleViewOrDownload("view")}
-                  disabled={uploading || deleting || viewing || downloading}
+                  disabled={isBusy}
                   className="flex-1"
                 >
                   <Eye className="h-4 w-4" /> {viewing ? "Opening..." : "View"}
@@ -263,7 +467,7 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
                   variant="secondary"
                   size="sm"
                   onClick={() => handleViewOrDownload("download")}
-                  disabled={uploading || deleting || viewing || downloading || processingOcr || fetchingOcrText}
+                  disabled={isBusy}
                   className="flex-1"
                 >
                   <Download className="h-4 w-4" /> {downloading ? "Downloading..." : "Download"}
@@ -276,7 +480,7 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
                   variant="secondary"
                   size="sm"
                   onClick={handleViewOCRText}
-                  disabled={uploading || deleting || viewing || downloading || processingOcr || fetchingOcrText}
+                  disabled={isBusy}
                   className="w-full"
                 >
                   <FileText className="h-4 w-4" /> {fetchingOcrText ? "Loading Text..." : "View Extracted Text"}
@@ -286,7 +490,7 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
                   variant="secondary"
                   size="sm"
                   onClick={handleTriggerOCR}
-                  disabled={uploading || deleting || viewing || downloading || processingOcr || fetchingOcrText}
+                  disabled={isBusy}
                   className="w-full"
                 >
                   <FileText className="h-4 w-4" />{" "}
@@ -298,11 +502,89 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
                 </Button>
               )}
 
+              {/* Structured Data Action: Extract Data or View Extracted Data */}
+              {doc.extraction_status === "COMPLETED" ? (
+                <div className="flex items-center gap-1.5 w-full">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleViewExtractedData}
+                    disabled={isBusy}
+                    className="flex-1"
+                  >
+                    <FileText className="h-4 w-4" /> {fetchingExtraction ? "Loading Data..." : "View Extracted Data"}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleExtractData}
+                    disabled={isBusy}
+                    className="flex-1"
+                    title="Re-run structured data extraction"
+                  >
+                    <Clock className="h-4 w-4" /> {processingExtraction ? "Extracting..." : "Re-extract"}
+                  </Button>
+                </div>
+              ) : (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleExtractData}
+                  disabled={isBusy || doc.ocr_status !== "COMPLETED"}
+                  className="w-full"
+                  title={doc.ocr_status !== "COMPLETED" ? "Extract OCR text first" : "Extract structured data"}
+                >
+                  <FileText className="h-4 w-4" />{" "}
+                  {processingExtraction
+                    ? "Extracting Data..."
+                    : doc.extraction_status === "FAILED"
+                    ? "Retry Data Extraction"
+                    : "Extract Data"}
+                </Button>
+              )}
+
+              {/* Profile Comparison Action: Compare With Profile or View Comparison */}
+              {doc.comparison_status && doc.comparison_status !== "NOT_COMPARED" ? (
+                <div className="flex items-center gap-1.5 w-full">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleViewComparison}
+                    disabled={isBusy}
+                    className="flex-1"
+                  >
+                    <GitCompare className="h-4 w-4" /> {fetchingComparison ? "Loading..." : "View Comparison"}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleCompareWithProfile}
+                    disabled={isBusy}
+                    className="flex-1"
+                    title="Re-run comparison against profile"
+                  >
+                    <Clock className="h-4 w-4" /> {processingComparison ? "Comparing..." : "Re-compare"}
+                  </Button>
+                </div>
+              ) : (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleCompareWithProfile}
+                  disabled={isBusy || doc.ocr_status !== "COMPLETED"}
+                  className="w-full"
+                  title={doc.ocr_status !== "COMPLETED" ? "Extract OCR text first" : "Compare with profile"}
+                >
+                  <GitCompare className="h-4 w-4" />{" "}
+                  {processingComparison ? "Comparing..." : "Compare With Profile"}
+                </Button>
+              )}
+
               <Button
                 variant="danger"
                 size="sm"
                 onClick={handleDelete}
-                disabled={uploading || deleting || viewing || downloading || processingOcr || fetchingOcrText}
+                disabled={isBusy}
               >
                 {deleting ? "Deleting..." : "Delete Document"}
               </Button>
@@ -359,6 +641,292 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
                 variant="primary"
                 size="sm"
                 onClick={() => setOcrModalOpen(false)}
+              >
+                Close
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Extracted Structured Data Modal */}
+      {extractionModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="extraction-modal-title"
+        >
+          <div className="bg-white rounded-lg border border-line shadow-2xl max-w-2xl md:max-w-3xl w-full p-6 max-h-[85vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-line pb-3 mb-4">
+              <div>
+                <h3 id="extraction-modal-title" className="text-lg font-semibold text-ink">
+                  Extracted Structured Data
+                </h3>
+                <p className="text-xs text-ink-soft">{doc?.original_filename}</p>
+              </div>
+              <button
+                onClick={() => setExtractionModalOpen(false)}
+                className="text-ink-soft hover:text-ink text-xl font-bold p-1 cursor-pointer"
+                aria-label="Close modal"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto mb-4 space-y-4">
+              {(() => {
+                const subjects = extractedData?.subjects || extractedData?.subject_marks || [];
+                const displayEntries = Object.entries(extractedData || {}).filter(([key, val]) => {
+                  if (key === "subjects" || key === "subject_marks") return false;
+                  if (key === "full_name" && (extractedData?.student_name || extractedData?.applicant_name || extractedData?.account_holder_name || extractedData?.owner_name)) return false;
+                  if (key === "institution_name" && extractedData?.school_name) return false;
+                  if (key === "land_holding_size" && extractedData?.land_area_display) return false;
+                  if (val === null || val === undefined) return false;
+                  if (typeof val === "string" && val.trim() === "") return false;
+                  return true;
+                });
+
+                if (displayEntries.length === 0 && subjects.length === 0) {
+                  return (
+                    <p className="text-xs text-ink-soft italic p-4 text-center bg-paper/50 rounded border border-line">
+                      No structured fields were extracted from this document.
+                    </p>
+                  );
+                }
+
+                return (
+                  <>
+                    {/* Basic structured fields */}
+                    {displayEntries.length > 0 && (
+                      <div className="border border-line rounded-md overflow-hidden bg-white">
+                        <table className="w-full text-xs text-left">
+                          <thead className="bg-paper border-b border-line font-medium text-ink-soft">
+                            <tr>
+                              <th className="py-2.5 px-3">Field</th>
+                              <th className="py-2.5 px-3">Extracted Value</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-line">
+                            {displayEntries.map(([key, val]) => (
+                              <tr key={key} className="hover:bg-paper/40">
+                                <td className="py-2 px-3 font-semibold text-ink-soft whitespace-nowrap">
+                                  {FIELD_LABELS[key] || key.replace(/_/g, " ").replace(/\b\w/g, (l) => l.toUpperCase())}
+                                </td>
+                                <td className="py-2 px-3 font-mono text-ink">
+                                  {key === "overall_result" ? (
+                                    <Badge variant={String(val).toUpperCase() === "PASS" || String(val).toUpperCase() === "PASSED" ? "ok" : "excl"}>
+                                      {String(val)}
+                                    </Badge>
+                                  ) : key === "examination_year" || key === "academic_year" ? (
+                                    String(val)
+                                  ) : key === "annual_income" && typeof val === "number" ? (
+                                    `₹${val.toLocaleString("en-IN")}`
+                                  ) : (key === "percentage" || key === "disability_percentage") && typeof val === "number" ? (
+                                    `${val}%`
+                                  ) : typeof val === "number" ? (
+                                    val.toLocaleString("en-IN")
+                                  ) : typeof val === "object" ? (
+                                    JSON.stringify(val)
+                                  ) : (
+                                    String(val)
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                    {/* Subject-wise Marks Table */}
+                    {subjects.length > 0 && (() => {
+                      const hasMaxMarks = subjects.some((s) => s.max_marks !== null && s.max_marks !== undefined);
+                      return (
+                        <div className="border border-line rounded-md overflow-hidden bg-white">
+                          <div className="bg-paper px-3 py-2 border-b border-line font-semibold text-ink text-xs">
+                            Subject-wise Marks
+                          </div>
+                          <table className="w-full text-xs text-left">
+                            <thead className="bg-paper/50 border-b border-line text-ink-soft">
+                              <tr>
+                                <th className="py-2 px-3">Subject</th>
+                                <th className="py-2 px-3 text-center">Theory</th>
+                                <th className="py-2 px-3 text-center">Practical / IA</th>
+                                {hasMaxMarks && <th className="py-2 px-3 text-center">Max Marks</th>}
+                                <th className="py-2 px-3 text-center">Total Marks</th>
+                                <th className="py-2 px-3 text-center">Grade</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-line">
+                              {subjects.map((subj, idx) => (
+                                <tr key={idx} className="hover:bg-paper/30">
+                                  <td className="py-2 px-3 font-medium text-ink">
+                                    {subj.subject_code ? `${subj.subject_code} - ` : ""}{subj.subject_name}
+                                  </td>
+                                  <td className="py-2 px-3 font-mono text-center text-ink">{subj.theory_marks !== null && subj.theory_marks !== undefined ? subj.theory_marks : "—"}</td>
+                                  <td className="py-2 px-3 font-mono text-center text-ink">{subj.practical_marks !== null && subj.practical_marks !== undefined ? subj.practical_marks : "—"}</td>
+                                  {hasMaxMarks && (
+                                    <td className="py-2 px-3 font-mono text-center text-ink">{subj.max_marks !== null && subj.max_marks !== undefined ? subj.max_marks : "—"}</td>
+                                  )}
+                                  <td className="py-2 px-3 font-mono text-center font-bold text-ink">{subj.total_marks !== null && subj.total_marks !== undefined ? subj.total_marks : "—"}</td>
+                                  <td className="py-2 px-3 font-mono text-center text-ink">{subj.grade ?? "—"}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      );
+                    })()}
+                  </>
+                );
+              })()}
+              <p className="text-[11px] text-ink-soft mt-3 italic">
+                Note: Structured fields are extracted deterministically from OCR text. Extracted data does not alter citizen profile facts.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-line">
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => setExtractionModalOpen(false)}
+              >
+                Close
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Comparison Results Modal */}
+      {comparisonModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="comparison-modal-title"
+        >
+          <div className="bg-white rounded-lg border border-line shadow-2xl max-w-3xl w-full p-6 max-h-[85vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-line pb-3 mb-4">
+              <div className="flex items-center gap-3">
+                <div>
+                  <h3 id="comparison-modal-title" className="text-lg font-semibold text-ink">
+                    Profile Comparison Results
+                  </h3>
+                  <p className="text-xs text-ink-soft">{doc?.original_filename}</p>
+                </div>
+                {comparisonData?.overall_status === "CONSISTENT" && (
+                  <Badge variant="ok">CONSISTENT</Badge>
+                )}
+                {comparisonData?.overall_status === "DISCREPANCY_DETECTED" && (
+                  <Badge variant="excl">DISCREPANCY DETECTED</Badge>
+                )}
+                {comparisonData?.overall_status === "INSUFFICIENT_DATA" && (
+                  <Badge variant="neutral">INSUFFICIENT DATA</Badge>
+                )}
+              </div>
+              <button
+                onClick={() => setComparisonModalOpen(false)}
+                className="text-ink-soft hover:text-ink text-xl font-bold p-1 cursor-pointer"
+                aria-label="Close modal"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto mb-4 space-y-4">
+              {/* Summary metrics */}
+              {comparisonData?.summary && (
+                <div className="grid grid-cols-4 gap-2 bg-paper/60 p-3 rounded border border-line text-xs text-center">
+                  <div>
+                    <p className="text-ink-soft">Evaluated</p>
+                    <p className="font-semibold text-ink">{comparisonData.summary.total_evaluated}</p>
+                  </div>
+                  <div>
+                    <p className="text-ok">Matches</p>
+                    <p className="font-semibold text-ok">{comparisonData.summary.matched_count}</p>
+                  </div>
+                  <div>
+                    <p className="text-excl">Mismatches</p>
+                    <p className="font-semibold text-excl">{comparisonData.summary.mismatched_count}</p>
+                  </div>
+                  <div>
+                    <p className="text-ink-soft">Not Available</p>
+                    <p className="font-semibold text-ink-soft">{comparisonData.summary.not_available_count}</p>
+                  </div>
+                </div>
+              )}
+
+              {/* Comparison table */}
+              {comparisonData?.fields && comparisonData.fields.length > 0 ? (
+                <div className="border border-line rounded-md overflow-hidden bg-white">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-paper border-b border-line font-medium text-ink-soft">
+                      <tr>
+                        <th className="py-2.5 px-3">Field</th>
+                        <th className="py-2.5 px-3">Extracted Value</th>
+                        <th className="py-2.5 px-3">Profile Value</th>
+                        <th className="py-2.5 px-3 text-center">Result</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {comparisonData.fields.map((field) => (
+                        <tr key={field.field_key} className="hover:bg-paper/40">
+                          <td className="py-2.5 px-3">
+                            <div className="font-semibold text-ink">{field.field_label}</div>
+                            {field.message && (
+                              <div className="text-[11px] text-ink-soft mt-0.5">{field.message}</div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-ink">
+                            {field.extracted_value !== null && field.extracted_value !== undefined ? (
+                              typeof field.extracted_value === "number" ? field.extracted_value.toLocaleString("en-IN") : String(field.extracted_value)
+                            ) : (
+                              <span className="text-ink-soft italic font-sans">—</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-ink">
+                            {field.profile_value !== null && field.profile_value !== undefined ? (
+                              typeof field.profile_value === "number" ? field.profile_value.toLocaleString("en-IN") : String(field.profile_value)
+                            ) : (
+                              <span className="text-ink-soft italic font-sans">—</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-center">
+                            <Badge
+                              variant={
+                                field.result === "MATCH"
+                                  ? "ok"
+                                  : field.result === "MISMATCH"
+                                  ? "excl"
+                                  : "neutral"
+                              }
+                            >
+                              {field.result}
+                            </Badge>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="text-xs text-ink-soft italic p-4 text-center bg-paper/50 rounded border border-line">
+                  No comparison fields are available for this document.
+                </p>
+              )}
+
+              <div className="p-2.5 bg-paper/50 rounded border border-line text-[11px] text-ink-soft leading-relaxed">
+                <strong>Audit Notice:</strong> Profile comparison is deterministic and advisory. It highlights potential discrepancies for verification review without modifying citizen profile facts or changing document validation status.
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-line">
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => setComparisonModalOpen(false)}
               >
                 Close
               </Button>

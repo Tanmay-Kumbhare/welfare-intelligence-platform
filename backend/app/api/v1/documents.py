@@ -12,6 +12,9 @@ from app.models.auth import UserAccount
 from app.repositories.citizen_repository import CitizenRepository
 from app.services.document_service import DocumentService
 from app.services.ocr_service import OCRService
+from app.services.document_extraction_service import DocumentExtractionService
+from app.services.document_comparison_service import DocumentComparisonService
+from app.services.document_provenance_service import DocumentProvenanceService
 
 router = APIRouter()
 
@@ -187,6 +190,242 @@ async def get_citizen_document_ocr(
     return await get_document_ocr(document_id=document_id, db=db, user=user)
 
 
+# ---------------------------------------------------------------------------
+# Phase 3: Structured Data Extraction Endpoints
+# ---------------------------------------------------------------------------
+
+@router.post("/{document_id}/extract")
+async def extract_document_data(
+    document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: UserAccount = Depends(get_authenticated_user),
+) -> Any:
+    """
+    Extract structured fields from OCR text of a citizen document.
+    Requires prior OCR text extraction.
+    """
+    doc_service = DocumentService(db)
+    doc = await doc_service.get_document(document_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    await require_same_citizen(user, doc.citizen_id, db)
+
+    if not doc.extracted_text or not doc.extracted_text.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Document OCR text has not been extracted yet. Please extract text first.",
+        )
+
+    doc.extraction_status = "PROCESSING"
+    await db.commit()
+
+    extractor = DocumentExtractionService()
+    result = extractor.extract_structured_data(
+        doc.extracted_text,
+        detected_type=doc.detected_type,
+        requirement_type=doc.requirement_type,
+    )
+
+    doc.extraction_status = result.status
+    doc.extracted_data = result.data if result.is_success else None
+    doc.extraction_error = result.error_message if not result.is_success else None
+    doc.extracted_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(doc)
+
+    # Phase 4: Automatically integrate document candidate facts into profile facts & provenance
+    integration_info = None
+    if result.is_success and result.data:
+        prov_service = DocumentProvenanceService(db)
+        try:
+            integration_info = await prov_service.integrate_document_facts(
+                doc, acting_user_id=user.user_id
+            )
+        except Exception as e:
+            integration_info = {"error": str(e)}
+
+    return {
+        "document_id": str(doc.document_id),
+        "extraction_status": doc.extraction_status,
+        "extraction_error": doc.extraction_error,
+        "extracted_at": doc.extracted_at.isoformat() if doc.extracted_at else None,
+        "extracted_data": doc.extracted_data,
+        "fact_integration": integration_info,
+    }
+
+
+@router.get("/{document_id}/extraction")
+async def get_document_extraction(
+    document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: UserAccount = Depends(get_authenticated_user),
+) -> Any:
+    """
+    Retrieve structured extraction results for a document.
+    """
+    doc_service = DocumentService(db)
+    doc = await doc_service.get_document(document_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    await require_same_citizen(user, doc.citizen_id, db)
+
+    return {
+        "document_id": str(doc.document_id),
+        "extraction_status": doc.extraction_status,
+        "extraction_error": doc.extraction_error,
+        "extracted_at": doc.extracted_at.isoformat() if doc.extracted_at else None,
+        "extracted_data": doc.extracted_data,
+    }
+
+
+@router.post("/{citizen_id}/{document_id}/extract")
+async def extract_citizen_document_data(
+    citizen_id: uuid.UUID,
+    document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: UserAccount = Depends(get_authenticated_user),
+) -> Any:
+    """
+    Extract structured data scoped to a citizen profile and document.
+    """
+    await require_same_citizen(user, citizen_id, db)
+    return await extract_document_data(document_id=document_id, db=db, user=user)
+
+
+@router.get("/{citizen_id}/{document_id}/extraction")
+async def get_citizen_document_extraction(
+    citizen_id: uuid.UUID,
+    document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: UserAccount = Depends(get_authenticated_user),
+) -> Any:
+    """
+    Retrieve structured extraction scoped to a citizen profile and document.
+    """
+    await require_same_citizen(user, citizen_id, db)
+    return await get_document_extraction(document_id=document_id, db=db, user=user)
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Profile Comparison Endpoints
+# ---------------------------------------------------------------------------
+
+@router.post("/{document_id}/compare")
+async def compare_document_with_profile(
+    document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: UserAccount = Depends(get_authenticated_user),
+) -> Any:
+    """
+    Compare structured document extraction against the citizen's profile.
+    Auto-extracts structured fields if not already done.
+    """
+    doc_service = DocumentService(db)
+    doc = await doc_service.get_document(document_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    await require_same_citizen(user, doc.citizen_id, db)
+
+    if not doc.extracted_text or not doc.extracted_text.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Document OCR text has not been extracted yet. Please extract text first.",
+        )
+
+    # Auto-run structured extraction if not completed
+    if doc.extraction_status != "COMPLETED" or not doc.extracted_data:
+        extractor = DocumentExtractionService()
+        result = extractor.extract_structured_data(
+            doc.extracted_text,
+            detected_type=doc.detected_type,
+            requirement_type=doc.requirement_type,
+        )
+        doc.extraction_status = result.status
+        doc.extracted_data = result.data if result.is_success else None
+        doc.extraction_error = result.error_message if not result.is_success else None
+        doc.extracted_at = datetime.now(timezone.utc)
+        await db.commit()
+
+    citizen_repo = CitizenRepository(db)
+    citizen = await citizen_repo.get_by_id(doc.citizen_id)
+    if not citizen:
+        raise HTTPException(status_code=404, detail="Citizen profile not found")
+
+    comparator = DocumentComparisonService()
+    report = comparator.compare_document_with_profile(doc, citizen)
+
+    doc.comparison_data = report.to_dict()
+    doc.comparison_status = report.overall_status
+    doc.compared_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(doc)
+
+    return {
+        "document_id": str(doc.document_id),
+        "citizen_id": str(doc.citizen_id),
+        "comparison_status": doc.comparison_status,
+        "overall_status": report.overall_status,
+        "compared_at": doc.compared_at.isoformat() if doc.compared_at else None,
+        "comparison_data": doc.comparison_data,
+    }
+
+
+@router.get("/{document_id}/comparison")
+async def get_document_comparison(
+    document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: UserAccount = Depends(get_authenticated_user),
+) -> Any:
+    """
+    Retrieve profile comparison results for a document.
+    """
+    doc_service = DocumentService(db)
+    doc = await doc_service.get_document(document_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    await require_same_citizen(user, doc.citizen_id, db)
+
+    return {
+        "document_id": str(doc.document_id),
+        "citizen_id": str(doc.citizen_id),
+        "comparison_status": doc.comparison_status or "NOT_COMPARED",
+        "compared_at": doc.compared_at.isoformat() if doc.compared_at else None,
+        "comparison_data": doc.comparison_data,
+    }
+
+
+@router.post("/{citizen_id}/{document_id}/compare")
+async def compare_citizen_document_with_profile(
+    citizen_id: uuid.UUID,
+    document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: UserAccount = Depends(get_authenticated_user),
+) -> Any:
+    """
+    Compare document with profile scoped to a citizen profile and document.
+    """
+    await require_same_citizen(user, citizen_id, db)
+    return await compare_document_with_profile(document_id=document_id, db=db, user=user)
+
+
+@router.get("/{citizen_id}/{document_id}/comparison")
+async def get_citizen_document_comparison(
+    citizen_id: uuid.UUID,
+    document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: UserAccount = Depends(get_authenticated_user),
+) -> Any:
+    """
+    Retrieve comparison results scoped to a citizen profile and document.
+    """
+    await require_same_citizen(user, citizen_id, db)
+    return await get_document_comparison(document_id=document_id, db=db, user=user)
+
+
 @router.delete("/{citizen_id}/{document_id}")
 async def delete_document(
     citizen_id: uuid.UUID,
@@ -269,3 +508,45 @@ async def get_citizen_document_file(
         filename=filename,
         content_disposition_type=disposition,
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: Document Fact Integration Endpoints
+# ---------------------------------------------------------------------------
+
+@router.post("/{document_id}/integrate-facts")
+async def integrate_document_facts_endpoint(
+    document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: UserAccount = Depends(get_authenticated_user),
+) -> Any:
+    """
+    Explicitly trigger integration of document-extracted candidate facts
+    into canonical profile facts and provenance audit tables.
+    """
+    doc_service = DocumentService(db)
+    doc = await doc_service.get_document(document_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    await require_same_citizen(user, doc.citizen_id, db)
+
+    provenance_service = DocumentProvenanceService(db)
+    result = await provenance_service.integrate_document_facts(
+        doc, acting_user_id=user.user_id
+    )
+    return result
+
+
+@router.post("/{citizen_id}/{document_id}/integrate-facts")
+async def integrate_citizen_document_facts_endpoint(
+    citizen_id: uuid.UUID,
+    document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: UserAccount = Depends(get_authenticated_user),
+) -> Any:
+    """
+    Citizen-scoped endpoint to trigger integration of document candidate facts.
+    """
+    await require_same_citizen(user, citizen_id, db)
+    return await integrate_document_facts_endpoint(document_id=document_id, db=db, user=user)

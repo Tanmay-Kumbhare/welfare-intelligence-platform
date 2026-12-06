@@ -173,3 +173,74 @@ async def audit_citizen_profile(
         schemes=schemes,
         documents=documents,
     )
+
+
+# ----------------------------------------------------------------------
+# Profile Facts & Provenance Endpoints (Phase 4)
+# ----------------------------------------------------------------------
+
+@router.get("/{citizen_id}/facts")
+async def get_citizen_profile_facts(
+    citizen_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: UserAccount = Depends(get_authenticated_user),
+) -> Any:
+    """
+    Retrieve all active profile facts for a citizen with complete provenance records,
+    verification statuses, source documents, and conflict indicators.
+    """
+    await require_same_citizen(user, citizen_id, db)
+    from app.services.document_provenance_service import DocumentProvenanceService
+    service = DocumentProvenanceService(db)
+    return await service.get_citizen_facts_with_provenance(citizen_id)
+
+
+@router.get("/{citizen_id}/facts/conflicts")
+async def get_citizen_conflicting_facts(
+    citizen_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: UserAccount = Depends(get_authenticated_user),
+) -> Any:
+    """
+    Retrieve only active profile facts that have detected conflicts between
+    user-provided data and document-extracted candidate values.
+    """
+    await require_same_citizen(user, citizen_id, db)
+    from app.services.document_provenance_service import DocumentProvenanceService
+    service = DocumentProvenanceService(db)
+    return await service.get_conflicting_facts(citizen_id)
+
+
+@router.get("/{citizen_id}/extracted-prefill")
+async def get_citizen_extracted_prefill(
+    citizen_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: UserAccount = Depends(get_authenticated_user),
+) -> Any:
+    """
+    Read-only prefill suggestions derived from the citizen's uploaded & extracted
+    documents for Profile editing and Eligibility questionnaire autofill.
+    """
+    await require_same_citizen(user, citizen_id, db)
+    from app.services.document_provenance_service import DocumentProvenanceService
+    service = DocumentProvenanceService(db)
+    return await service.build_extracted_prefill(citizen_id)
+
+
+@router.get("/{citizen_id}/facts/{fact_id}/history")
+async def get_fact_provenance_history(
+    citizen_id: uuid.UUID,
+    fact_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: UserAccount = Depends(get_authenticated_user),
+) -> Any:
+    """
+    Retrieve full chronological audit trail and provenance history for a single fact.
+    """
+    await require_same_citizen(user, citizen_id, db)
+    from app.services.document_provenance_service import DocumentProvenanceService
+    service = DocumentProvenanceService(db)
+    history = await service.get_fact_history(fact_id, citizen_id)
+    if not history:
+        raise HTTPException(status_code=404, detail="Profile fact not found")
+    return history

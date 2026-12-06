@@ -99,6 +99,7 @@ class SimulationService:
                 f.fact_code: f.fact_value
                 for f in citizen.profile_facts
                 if getattr(f, "effective_until", None) is None
+                and (getattr(f, "source", None) not in ("DOCUMENT", "OCR") or getattr(f, "verified", False))
             }
 
         raw_overrides = simulation_input.model_dump(exclude_unset=True, exclude_none=True)

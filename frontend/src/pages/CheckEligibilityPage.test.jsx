@@ -16,6 +16,7 @@ vi.mock("../services/api", () => ({
   },
   formService: {
     getActive: vi.fn(),
+    getPrefill: vi.fn(),
   },
   eligibilityService: {
     evaluate: vi.fn(),
@@ -374,5 +375,20 @@ describe("CheckEligibilityPage — document status feedback", () => {
     expect(await screen.findByText("✕ Invalid")).toBeInTheDocument();
     expect(await screen.findByText("⚠ Review Required")).toBeInTheDocument();
     expect(await screen.findByText("⚠ Missing")).toBeInTheDocument();
+  });
+
+  it("prefills unanswered questionnaire fields from formService.getPrefill", async () => {
+    api.citizenService.get.mockResolvedValue({ data: CITIZEN_FULL });
+    api.formService.getPrefill.mockResolvedValue({
+      data: {
+        values: { ANNUAL_INCOME: 80000, CURRENTLY_STUDYING: true },
+        sources: [{ original_filename: "income.pdf" }],
+      },
+    });
+
+    renderPage(["/check-eligibility?mode=form"]);
+
+    expect(await screen.findByText(/Prefilled \d+ answer\(s\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/income\.pdf/i)).toBeInTheDocument();
   });
 });

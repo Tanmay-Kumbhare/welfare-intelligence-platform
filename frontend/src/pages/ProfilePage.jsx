@@ -108,6 +108,91 @@ function formatAnswer(value) {
   return String(value);
 }
 
+function EducationRecordRows({ record, index, showHeading = false }) {
+  const d = record.details || {};
+  const degreeLabel = d.degree
+    ? d.degree === "OTHER_UG" || d.degree === "OTHER_PG"
+      ? d.other_degree || d.degree
+      : formatOption([...UG_DEGREE_OPTIONS, ...PG_DEGREE_OPTIONS], d.degree)
+    : null;
+  const boardLabel = d.board
+    ? d.board === "OTHER"
+      ? d.other_board || d.board
+      : formatOption(SSC_BOARD_OPTIONS, d.board)
+    : null;
+  const streamOrBranch =
+    d.branch ||
+    (d.stream
+      ? d.stream === "OTHER"
+        ? d.other_stream || d.stream
+        : formatOption(HSC_STREAM_OPTIONS, d.stream)
+      : null);
+
+  return (
+    <div className={showHeading && index > 0 ? "pt-4 mt-2 border-t-2 border-line" : ""}>
+      {showHeading && (
+        <p className="text-xs font-semibold uppercase tracking-wider text-accent-ink mb-2">
+          Qualification {index + 1} — {formatEducationLevel(record.level)}
+        </p>
+      )}
+      <div className="divide-y divide-line">
+        <Row
+          label="Qualification Level"
+          value={`${formatEducationLevel(record.level)}${record.is_current ? " (Currently Pursuing)" : ""}`}
+        />
+        {degreeLabel && <Row label="Degree / Program" value={degreeLabel} />}
+        {streamOrBranch && <Row label="Branch / Stream" value={streamOrBranch} />}
+        {boardLabel && <Row label="Board" value={boardLabel} />}
+        {d.university && <Row label="University" value={d.university} />}
+        {d.institute && <Row label="School / College / Institute" value={d.institute} />}
+        {d.current_year && (
+          <Row label="Current Year" value={formatOption(CURRENT_YEAR_OPTIONS, d.current_year)} />
+        )}
+        {d.current_semester && <Row label="Current Semester" value={d.current_semester} />}
+        {d.cgpa !== null && d.cgpa !== undefined && (
+          <Row label="CGPA" value={`${d.cgpa} / ${d.cgpa_scale || 10}`} />
+        )}
+        {record.percentage !== null && record.percentage !== undefined && (
+          <Row label="Percentage" value={`${record.percentage}%`} />
+        )}
+        {record.passing_year && <Row label="Passing Year" value={record.passing_year} />}
+        {d.result_status && (
+          <Row label="Result Status" value={formatOption(RESULT_STATUS_OPTIONS, d.result_status)} />
+        )}
+        {d.seat_number && <Row label="Seat / Roll Number" value={d.seat_number} />}
+      </div>
+    </div>
+  );
+}
+
+function LocationRows({ loc, isReview = false }) {
+  const emptyVal = isReview ? "Not provided" : null;
+  const cur = loc?.current_address || {};
+  return (
+    <>
+      <Row label="Address Line 1" value={loc?.address_line_1 || emptyVal} />
+      {loc?.address_line_2 && <Row label="Address Line 2" value={loc.address_line_2} />}
+      <Row label="Village / City / Taluka" value={loc?.village_city || emptyVal} />
+      <Row label="District" value={loc?.district || emptyVal} />
+      <Row label="State" value={loc?.state || emptyVal} />
+      <Row label="PIN Code" value={loc?.pincode || emptyVal} />
+      <Row label="Area Type" value={formatOption(AREA_TYPE_OPTIONS, loc?.area_type)} />
+      {loc?.same_as_permanent !== false ? (
+        <Row label="Current Address" value="Same as permanent address" />
+      ) : (
+        <>
+          <Row label="Current Address Line 1" value={cur.address_line_1 || emptyVal} />
+          {cur.address_line_2 && <Row label="Current Address Line 2" value={cur.address_line_2} />}
+          <Row label="Current Village / City" value={cur.village_city || emptyVal} />
+          <Row label="Current District" value={cur.district || emptyVal} />
+          <Row label="Current State" value={cur.state || emptyVal} />
+          <Row label="Current PIN Code" value={cur.pincode || emptyVal} />
+        </>
+      )}
+    </>
+  );
+}
+
 function initProfileState(citizen = {}, authenticatedEmail = "") {
   const { firstName, middleName, lastName } = splitFullName(citizen.full_name || "");
   const meta = citizen.demographic?.type_specific_metadata || {};
@@ -177,6 +262,116 @@ function initProfileState(citizen = {}, authenticatedEmail = "") {
       },
     },
   };
+}
+
+function applyExtractedPrefillToDraft(baseDraft, extProfile, savedCitizen = null) {
+  if (!baseDraft || !extProfile || typeof extProfile !== "object") {
+    return { nextDraft: baseDraft, filledCount: 0 };
+  }
+  const isEmpty = (v) => v === null || v === undefined || v === "";
+  let filledCount = 0;
+
+  const next = {
+    ...baseDraft,
+    demographic: { ...(baseDraft.demographic || {}) },
+    financial: { ...(baseDraft.financial || {}) },
+    location: {
+      ...(baseDraft.location || {}),
+      current_address: { ...(baseDraft.location?.current_address || {}) },
+    },
+  };
+
+  if (isEmpty(next.firstName) && isEmpty(next.lastName) && extProfile.full_name) {
+    const parts = splitFullName(extProfile.full_name);
+    next.firstName = parts.firstName;
+    next.middleName = parts.middleName;
+    next.lastName = parts.lastName;
+    if (parts.firstName) filledCount += 1;
+  }
+  if (isEmpty(next.date_of_birth) && extProfile.date_of_birth) {
+    next.date_of_birth = extProfile.date_of_birth;
+    filledCount += 1;
+  }
+  if (isEmpty(next.gender) && extProfile.gender) {
+    next.gender = extProfile.gender;
+    filledCount += 1;
+  }
+  if (next.citizen_type === "GENERAL" && extProfile.citizen_type) {
+    next.citizen_type = extProfile.citizen_type;
+    if (!next.profile_types?.includes(extProfile.citizen_type)) {
+      next.profile_types = [...(next.profile_types || []), extProfile.citizen_type];
+    }
+    filledCount += 1;
+  }
+
+  // Demographic
+  if (isEmpty(next.demographic.social_category) && extProfile.social_category) {
+    next.demographic.social_category = extProfile.social_category;
+    filledCount += 1;
+  }
+  if (isEmpty(next.demographic.education_level) && extProfile.education_level) {
+    next.demographic.education_level = extProfile.education_level;
+    filledCount += 1;
+  }
+  if (isEmpty(next.demographic.family_size) && extProfile.family_size != null) {
+    next.demographic.family_size = extProfile.family_size;
+    filledCount += 1;
+  }
+  if (
+    (!next.demographic.disability_status || next.demographic.disability_status === "NONE") &&
+    extProfile.disability_status
+  ) {
+    next.demographic.disability_status = extProfile.disability_status;
+    filledCount += 1;
+  }
+  if (isEmpty(next.demographic.disability_type) && extProfile.disability_type) {
+    next.demographic.disability_type = extProfile.disability_type;
+    filledCount += 1;
+  }
+  if (isEmpty(next.demographic.disability_percentage) && extProfile.disability_percentage != null) {
+    next.demographic.disability_percentage = extProfile.disability_percentage;
+    filledCount += 1;
+  }
+  if (isEmpty(next.demographic.udid_number) && extProfile.udid_number) {
+    next.demographic.udid_number = extProfile.udid_number;
+    filledCount += 1;
+  }
+
+  // Financial
+  if (isEmpty(next.financial.annual_income) && extProfile.annual_income != null) {
+    next.financial.annual_income = extProfile.annual_income;
+    filledCount += 1;
+  }
+  if (isEmpty(next.financial.poverty_category) && extProfile.poverty_category) {
+    next.financial.poverty_category = extProfile.poverty_category;
+    filledCount += 1;
+  }
+  if (!savedCitizen?.financial && extProfile.is_bpl_card_holder !== undefined && !next.financial.is_bpl_card_holder) {
+    next.financial.is_bpl_card_holder = Boolean(extProfile.is_bpl_card_holder);
+  }
+  if (isEmpty(next.financial.land_holding_size) && extProfile.land_holding_size != null) {
+    next.financial.land_holding_size = extProfile.land_holding_size;
+    filledCount += 1;
+  }
+
+  // Location
+  if ((!savedCitizen?.location?.state || isEmpty(next.location.state)) && extProfile.state) {
+    if (!savedCitizen?.location?.state && extProfile.state !== next.location.state) {
+      next.location.state = extProfile.state;
+      filledCount += 1;
+    } else if (isEmpty(next.location.state)) {
+      next.location.state = extProfile.state;
+      filledCount += 1;
+    }
+  }
+  for (const locKey of ["district", "village_city", "address_line_1", "pincode"]) {
+    if (isEmpty(next.location[locKey]) && extProfile[locKey]) {
+      next.location[locKey] = extProfile[locKey];
+      filledCount += 1;
+    }
+  }
+
+  return { nextDraft: next, filledCount };
 }
 
 // ---------------------------------------------------------------------------
@@ -773,6 +968,30 @@ export default function ProfilePage() {
   const [savedAnswers, setSavedAnswers] = useState(null);
   const [formSections, setFormSections] = useState(null);
 
+  // Phase 4: Profile Facts & Provenance + Document Extracted Prefill
+  const [profileFacts, setProfileFacts] = useState([]);
+  const [loadingFacts, setLoadingFacts] = useState(false);
+  const [selectedFactHistory, setSelectedFactHistory] = useState(null);
+  const [historyModalOpen, setHistoryModalOpen] = useState(false);
+  const [extractedPrefill, setExtractedPrefill] = useState(null);
+  const [prefillNoticeCount, setPrefillNoticeCount] = useState(0);
+  const [importingEdu, setImportingEdu] = useState(false);
+
+  const handleViewFactHistory = async (fact) => {
+    setSelectedFactHistory(fact);
+    setHistoryModalOpen(true);
+    try {
+      if (citizenId && fact.fact_id) {
+        const resp = await citizenService.getFactHistory(citizenId, fact.fact_id);
+        if (resp.data) {
+          setSelectedFactHistory(resp.data);
+        }
+      }
+    } catch {
+      // Retain already-passed fact details
+    }
+  };
+
   const reloadProfile = useCallback(async () => {
     try {
       const me = await authService.me();
@@ -823,14 +1042,31 @@ export default function ProfilePage() {
         return;
       }
 
-      const [citizenResp, eduResp] = await Promise.all([
+      const prefillReq =
+        typeof citizenService.getExtractedPrefill === "function"
+          ? Promise.resolve(citizenService.getExtractedPrefill(id)).catch(() => ({ data: null }))
+          : Promise.resolve({ data: null });
+
+      const [citizenResp, eduResp, factsResp, prefillResp] = await Promise.all([
         citizenService.get(id),
         citizenService.getEducation(id).catch(() => ({ data: [] })),
+        citizenService.getProfileFacts(id).catch(() => ({ data: [] })),
+        prefillReq,
       ]);
 
+      const extBundle = prefillResp?.data || null;
+      setExtractedPrefill(extBundle);
       setCitizen(citizenResp.data);
-      setDraft(initProfileState(citizenResp.data, email));
+      const baseDraft = initProfileState(citizenResp.data, email);
+      const { nextDraft, filledCount } = applyExtractedPrefillToDraft(
+        baseDraft,
+        extBundle?.profile,
+        citizenResp.data
+      );
+      setDraft(nextDraft);
+      setPrefillNoticeCount(filledCount);
       setEducationRecords(eduResp.data || citizenResp.data.education_records || []);
+      setProfileFacts(factsResp.data || []);
       setStatus("ready");
 
       try {
@@ -880,6 +1116,52 @@ export default function ProfilePage() {
   // -------------------------------------------------------------------------
   // Education Record Actions
   // -------------------------------------------------------------------------
+  const startEditingStep = (step = 1) => {
+    const baseDraft = initProfileState(citizen || {}, authenticatedEmail);
+    const { nextDraft, filledCount } = applyExtractedPrefillToDraft(
+      baseDraft,
+      extractedPrefill?.profile,
+      citizen
+    );
+    setDraft(nextDraft);
+    setPrefillNoticeCount(filledCount);
+    setEditing(true);
+    setCurrentStep(step);
+  };
+
+  const missingExtractedEducation = (extractedPrefill?.education_records || []).filter(
+    (rec) => !educationRecords.some((existing) => (existing.level || "").toUpperCase() === (rec.level || "").toUpperCase())
+  );
+
+  const handleImportExtractedEducation = async () => {
+    if (missingExtractedEducation.length === 0) return;
+    setImportingEdu(true);
+    setError("");
+    try {
+      for (const rec of missingExtractedEducation) {
+        const cleanRec = {
+          level: rec.level,
+          is_current: Boolean(rec.is_current),
+          passing_year: rec.passing_year ?? null,
+          percentage: rec.percentage ?? null,
+          details: rec.details || {},
+        };
+        if (citizenId) {
+          const res = await citizenService.addEducation(citizenId, cleanRec);
+          setEducationRecords((prev) => [...prev, res.data]);
+        } else {
+          setEducationRecords((prev) => [...prev, { ...cleanRec, _tempId: Date.now() + Math.random() }]);
+        }
+      }
+      setSaveSuccessMsg(`Imported ${missingExtractedEducation.length} qualification(s) from your uploaded marksheets.`);
+      setTimeout(() => setSaveSuccessMsg(""), 4000);
+    } catch (err) {
+      setError(extractApiErrorMessage(err, "Failed to import education records from documents."));
+    } finally {
+      setImportingEdu(false);
+    }
+  };
+
   const handleSaveEducationRecord = async (recordData) => {
     setSavingEdu(true);
     setError("");
@@ -1367,6 +1649,23 @@ export default function ProfilePage() {
                 </Button>
               )}
             </div>
+
+            {missingExtractedEducation.length > 0 && (
+              <div className="p-3.5 rounded-md border border-accent/30 bg-accent-tint/30 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs text-ink">
+                  <strong>Found {missingExtractedEducation.length} qualification(s) in your uploaded marksheets:</strong>{" "}
+                  {missingExtractedEducation.map((r) => formatEducationLevel(r.level)).join(", ")}
+                </div>
+                <Button
+                  size="sm"
+                  type="button"
+                  onClick={handleImportExtractedEducation}
+                  disabled={importingEdu}
+                >
+                  {importingEdu ? "Importing..." : "Import from Marksheets"}
+                </Button>
+              </div>
+            )}
 
             {(isAddingEdu || editingEduRecord) && (
               <EducationRecordEditor
@@ -2173,26 +2472,14 @@ export default function ProfilePage() {
               {educationRecords.length === 0 ? (
                 <p className="text-xs text-ink-soft py-2">No education records added.</p>
               ) : (
-                educationRecords.map((r, i) => {
-                  const d = r.details || {};
-                  return (
-                    <Row
-                      key={i}
-                      label={formatEducationLevel(r.level)}
-                      value={[
-                        d.degree ? (d.degree === "OTHER_UG" || d.degree === "OTHER_PG" ? d.other_degree || d.degree : d.degree) : null,
-                        d.branch || d.stream,
-                        d.institute || d.university,
-                        d.cgpa ? `CGPA ${d.cgpa}/${d.cgpa_scale || 10}` : null,
-                        r.percentage ? `${r.percentage}%` : null,
-                        r.passing_year ? `Year ${r.passing_year}` : null,
-                        r.is_current ? "(Current)" : null,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    />
-                  );
-                })
+                educationRecords.map((r, i) => (
+                  <EducationRecordRows
+                    key={r.record_id || r._tempId || i}
+                    record={r}
+                    index={i}
+                    showHeading={educationRecords.length > 1}
+                  />
+                ))
               )}
             </Section>
 
@@ -2273,39 +2560,7 @@ export default function ProfilePage() {
 
             {/* Section 5 Review */}
             <Section title="5. Address & Location" onEdit={() => setCurrentStep(5)}>
-              <Row
-                label="Permanent Address"
-                value={[
-                  draft.location?.address_line_1,
-                  draft.location?.address_line_2,
-                  draft.location?.village_city,
-                  draft.location?.district,
-                  draft.location?.state,
-                  draft.location?.pincode ? `PIN: ${draft.location.pincode}` : null,
-                ]
-                  .filter(Boolean)
-                  .join(", ") || "Not provided"}
-              />
-              <Row
-                label="Current Address"
-                value={
-                  draft.location?.same_as_permanent
-                    ? "Same as permanent address"
-                    : [
-                        draft.location?.current_address?.address_line_1,
-                        draft.location?.current_address?.address_line_2,
-                        draft.location?.current_address?.village_city,
-                        draft.location?.current_address?.district,
-                        draft.location?.current_address?.state,
-                        draft.location?.current_address?.pincode
-                          ? `PIN: ${draft.location.current_address.pincode}`
-                          : null,
-                      ]
-                        .filter(Boolean)
-                        .join(", ") || "Not provided"
-                }
-              />
-              <Row label="Area Type" value={draft.location?.area_type} />
+              <LocationRows loc={draft.location} isReview />
             </Section>
 
             {/* Section 6 Review */}
@@ -2369,11 +2624,7 @@ export default function ProfilePage() {
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => {
-                  setDraft(initProfileState(citizen, authenticatedEmail));
-                  setEditing(true);
-                  setCurrentStep(1);
-                }}
+                onClick={() => startEditingStep(1)}
               >
                 Edit Profile
               </Button>
@@ -2406,6 +2657,18 @@ export default function ProfilePage() {
       {saveSuccessMsg && (
         <div className="mb-6 p-3 bg-ok-tint text-ok-ink text-sm rounded border border-ok/30 flex items-center gap-2">
           <span>✓</span> {saveSuccessMsg}
+        </div>
+      )}
+
+      {(editing || status === "needs-profile") && prefillNoticeCount > 0 && (
+        <div className="mb-6 p-3.5 rounded border border-accent/30 bg-accent-tint/30 text-xs text-ink flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <strong>Prefilled {prefillNoticeCount} blank field(s)</strong> from your uploaded documents
+            {extractedPrefill?.sources?.length > 0
+              ? ` (${extractedPrefill.sources.map((s) => s.original_filename).join(", ")})`
+              : ""}
+            . Review each step and click <strong>Save Draft</strong> or <strong>Submit Profile</strong> to save.
+          </div>
         </div>
       )}
 
@@ -2505,6 +2768,25 @@ export default function ProfilePage() {
       ) : (
         /* READ-ONLY VIEW MODE */
         <div className="space-y-7">
+          {(prefillNoticeCount > 0 || missingExtractedEducation.length > 0) && (
+            <div className="p-4 rounded-md border border-accent/30 bg-accent-tint/25 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs sm:text-sm text-ink">
+                <strong>Document Prefill Available:</strong>{" "}
+                {prefillNoticeCount > 0 && `${prefillNoticeCount} unfilled profile field(s)`}
+                {prefillNoticeCount > 0 && missingExtractedEducation.length > 0 ? " and " : ""}
+                {missingExtractedEducation.length > 0 &&
+                  `${missingExtractedEducation.length} extracted education record(s)`}{" "}
+                ready from your uploaded documents.
+              </div>
+              <Button
+                size="sm"
+                onClick={() => startEditingStep(prefillNoticeCount > 0 ? 1 : 2)}
+              >
+                Review &amp; Prefill Profile
+              </Button>
+            </div>
+          )}
+
           {savedAnswers && formSections && formSections.length > 0 && (
             <section>
               <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
@@ -2543,17 +2825,11 @@ export default function ProfilePage() {
           {/* Basic Personal Details */}
           <Section
             title="Personal & Identity"
-            onEdit={() => {
-              setDraft(initProfileState(citizen, authenticatedEmail));
-              setEditing(true);
-              setCurrentStep(1);
-            }}
+            onEdit={() => startEditingStep(1)}
           >
             <Row label="Full Name" value={citizen.full_name} />
-            <Row
-              label="Date of Birth"
-              value={`${citizen.date_of_birth} (Age: ${calculateAge(citizen.date_of_birth) ?? "—"})`}
-            />
+            <Row label="Date of Birth" value={citizen.date_of_birth} />
+            <Row label="Age" value={calculateAge(citizen.date_of_birth) !== null ? `${calculateAge(citizen.date_of_birth)} years` : null} />
             <Row label="Gender" value={formatOption(GENDER_OPTIONS, citizen.gender)} />
             <Row
               label="Citizen Category"
@@ -2572,46 +2848,26 @@ export default function ProfilePage() {
           {/* Education Records */}
           <Section
             title="Education Qualifications"
-            onEdit={() => {
-              setDraft(initProfileState(citizen, authenticatedEmail));
-              setEditing(true);
-              setCurrentStep(2);
-            }}
+            onEdit={() => startEditingStep(2)}
           >
             {educationRecords.length === 0 ? (
               <p className="text-xs text-ink-soft py-2">No education records on file.</p>
             ) : (
-              educationRecords.map((r, i) => {
-                const d = r.details || {};
-                return (
-                  <Row
-                    key={i}
-                    label={formatEducationLevel(r.level)}
-                    value={[
-                      d.degree ? (d.degree === "OTHER_UG" || d.degree === "OTHER_PG" ? d.other_degree || d.degree : d.degree) : null,
-                      d.branch || d.stream,
-                      d.institute || d.university,
-                      d.cgpa ? `CGPA ${d.cgpa}/${d.cgpa_scale || 10}` : null,
-                      r.percentage ? `${r.percentage}%` : null,
-                      r.passing_year ? `Year ${r.passing_year}` : null,
-                      r.is_current ? "(Current)" : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  />
-                );
-              })
+              educationRecords.map((r, i) => (
+                <EducationRecordRows
+                  key={r.record_id || r._tempId || i}
+                  record={r}
+                  index={i}
+                  showHeading={educationRecords.length > 1}
+                />
+              ))
             )}
           </Section>
 
           {/* Financial Details */}
           <Section
             title="Financial & Household"
-            onEdit={() => {
-              setDraft(initProfileState(citizen, authenticatedEmail));
-              setEditing(true);
-              setCurrentStep(3);
-            }}
+            onEdit={() => startEditingStep(3)}
           >
             <Row
               label="Annual Family Income"
@@ -2656,11 +2912,7 @@ export default function ProfilePage() {
           {/* Social Details */}
           <Section
             title="Social & Special Categories"
-            onEdit={() => {
-              setDraft(initProfileState(citizen, authenticatedEmail));
-              setEditing(true);
-              setCurrentStep(4);
-            }}
+            onEdit={() => startEditingStep(4)}
           >
             <Row
               label="Social Category"
@@ -2693,46 +2945,268 @@ export default function ProfilePage() {
           {/* Address & Location */}
           <Section
             title="Address & Location"
-            onEdit={() => {
-              setDraft(initProfileState(citizen, authenticatedEmail));
-              setEditing(true);
-              setCurrentStep(5);
-            }}
+            onEdit={() => startEditingStep(5)}
           >
-            <Row
-              label="Permanent Address"
-              value={[
-                citizen.location?.address_line_1,
-                citizen.location?.address_line_2,
-                citizen.location?.village_city,
-                citizen.location?.district,
-                citizen.location?.state,
-                citizen.location?.pincode ? `PIN: ${citizen.location.pincode}` : null,
-              ]
-                .filter(Boolean)
-                .join(", ") || null}
-            />
-            <Row
-              label="Current Address"
-              value={
-                citizen.location?.same_as_permanent
-                  ? "Same as permanent address"
-                  : [
-                      citizen.location?.current_address?.address_line_1,
-                      citizen.location?.current_address?.address_line_2,
-                      citizen.location?.current_address?.village_city,
-                      citizen.location?.current_address?.district,
-                      citizen.location?.current_address?.state,
-                      citizen.location?.current_address?.pincode
-                        ? `PIN: ${citizen.location.current_address.pincode}`
-                        : null,
-                    ]
-                      .filter(Boolean)
-                      .join(", ") || "Not provided"
-              }
-            />
-            <Row label="Area Type" value={citizen.location?.area_type} />
+            <LocationRows loc={citizen.location} />
           </Section>
+
+          {(extractedPrefill?.profile?.bank_name || extractedPrefill?.profile?.account_number) && (
+            <Section title="Bank Account Details (Extracted from Passbook / Aadhaar Seeding)">
+              <Row label="Account Holder Name" value={extractedPrefill?.profile?.full_name || citizen.full_name} />
+              <Row label="Bank Name" value={extractedPrefill?.profile?.bank_name} />
+              <Row label="Branch Name" value={extractedPrefill?.profile?.branch_name} />
+              <Row label="Account Number" value={extractedPrefill?.profile?.account_number} />
+              <Row label="IFSC Code" value={extractedPrefill?.profile?.ifsc_code} />
+              <Row label="MICR Code" value={extractedPrefill?.profile?.micr_code} />
+              <Row label="CIF / Customer ID" value={extractedPrefill?.profile?.cif_number} />
+            </Section>
+          )}
+
+          {/* Phase 4: Profile Facts & Document Provenance Section */}
+          <section className="mt-8 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-semibold text-ink flex items-center gap-2">
+                  Profile Facts & Document Provenance
+                  <span className="text-xs px-2 py-0.5 rounded-full bg-accent-tint text-accent-ink font-normal font-sans">
+                    Phase 4
+                  </span>
+                </h2>
+                <p className="text-xs text-ink-soft">
+                  Traceable profile facts linked to registration forms, verified documents, and candidate extractions.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="px-2.5 py-1 rounded-md bg-paper border border-line text-ink font-medium">
+                  Total Facts: {profileFacts.length}
+                </span>
+                {profileFacts.some((f) => f.has_conflict) && (
+                  <span className="px-2.5 py-1 rounded-md bg-amber-500/10 border border-amber-500/30 text-amber-700 font-semibold">
+                    ⚠️ {profileFacts.filter((f) => f.has_conflict).length} Conflict(s)
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Conflict Warning Banner */}
+            {profileFacts.some((f) => f.has_conflict) && (
+              <div className="p-4 rounded-lg bg-amber-500/10 border border-amber-500/30 text-ink space-y-1">
+                <div className="flex items-center gap-2 text-amber-800 font-semibold text-sm">
+                  <span>⚠️ Conflict Detected Between Document & Profile</span>
+                </div>
+                <p className="text-xs text-amber-900 leading-relaxed">
+                  One or more document-extracted values differ from your active profile facts. To protect your data,
+                  your profile values have been preserved untouched while candidate document values are marked <strong>Pending Review</strong> for administrative verification.
+                </p>
+              </div>
+            )}
+
+            <Card>
+              {loadingFacts ? (
+                <div className="py-8 text-center text-xs text-ink-soft">Loading profile facts and provenance...</div>
+              ) : profileFacts.length === 0 ? (
+                <div className="py-6 text-center text-xs text-ink-soft">
+                  No normalized profile facts on file yet. Complete profile questions or upload and extract documents to generate traceable facts.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-line text-ink-soft uppercase tracking-wider text-[11px]">
+                        <th className="py-2.5 px-3">Fact Name</th>
+                        <th className="py-2.5 px-3">Profile Value</th>
+                        <th className="py-2.5 px-3">Source</th>
+                        <th className="py-2.5 px-3">Verification Status</th>
+                        <th className="py-2.5 px-3">Source Document / Reference</th>
+                        <th className="py-2.5 px-3 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {profileFacts.map((fact) => (
+                        <tr
+                          key={fact.fact_id}
+                          className={`hover:bg-paper/50 ${fact.has_conflict ? "bg-amber-500/5" : ""}`}
+                        >
+                          <td className="py-3 px-3 font-medium text-ink">
+                            <div>{fact.fact_label}</div>
+                            <div className="text-[10px] font-mono text-ink-soft/70">{fact.fact_code}</div>
+                          </td>
+                          <td className="py-3 px-3">
+                            <div className="font-semibold text-ink">{fact.fact_value || "—"}</div>
+                            {fact.has_conflict && (
+                              <div className="mt-1 text-[11px] text-amber-700 bg-amber-100/60 border border-amber-300 rounded px-1.5 py-0.5 inline-block">
+                                Candidate: <strong>{fact.conflicting_value}</strong>
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium ${
+                                fact.source === "DOCUMENT" || fact.source === "OCR"
+                                  ? "bg-purple-100 text-purple-800"
+                                  : fact.source === "ADMIN_VERIFIED"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : "bg-blue-100 text-blue-800"
+                              }`}
+                            >
+                              {fact.source === "USER_INPUT"
+                                ? "User Provided"
+                                : fact.source === "DOCUMENT"
+                                ? "Document Extracted"
+                                : fact.source === "ADMIN_VERIFIED"
+                                ? "Admin Verified"
+                                : fact.source}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold ${
+                                fact.verification_status === "VERIFIED"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : fact.verification_status === "PENDING_REVIEW"
+                                  ? "bg-amber-100 text-amber-800"
+                                  : fact.verification_status === "REJECTED"
+                                  ? "bg-rose-100 text-rose-800"
+                                  : "bg-blue-50 text-blue-700"
+                              }`}
+                            >
+                              {fact.verification_status}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 text-ink-soft max-w-xs truncate">
+                            {fact.latest_document_name ? (
+                              <span className="font-medium text-ink" title={fact.latest_document_name}>
+                                📄 {fact.latest_document_name}
+                              </span>
+                            ) : (
+                              <span>Registration / Profile Form</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 text-right">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => handleViewFactHistory(fact)}
+                              className="text-[11px] py-1 px-2.5"
+                            >
+                              Audit Trail ({fact.provenance_count})
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Card>
+          </section>
+        </div>
+      )}
+
+      {/* Provenance Audit History Modal */}
+      {historyModalOpen && selectedFactHistory && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="history-modal-title"
+        >
+          <div className="bg-white rounded-lg border border-line shadow-2xl max-w-3xl w-full p-6 max-h-[85vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-line pb-3 mb-4">
+              <div>
+                <h3 id="history-modal-title" className="text-lg font-semibold text-ink">
+                  Provenance Audit Trail
+                </h3>
+                <p className="text-xs text-ink-soft">
+                  {selectedFactHistory.fact_label} ({selectedFactHistory.fact_code}) · Current:{" "}
+                  <strong>{selectedFactHistory.fact_value}</strong>
+                </p>
+              </div>
+              <button
+                onClick={() => setHistoryModalOpen(false)}
+                className="text-ink-soft hover:text-ink text-xl font-bold p-1 cursor-pointer"
+                aria-label="Close modal"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto mb-4 space-y-3">
+              {!selectedFactHistory.provenance_records || selectedFactHistory.provenance_records.length === 0 ? (
+                <p className="text-xs text-ink-soft text-center py-4">No provenance audit records available.</p>
+              ) : (
+                <div className="divide-y divide-line border border-line rounded-lg overflow-hidden">
+                  {selectedFactHistory.provenance_records.map((p, idx) => (
+                    <div key={p.provenance_id || idx} className="p-3 text-xs bg-white hover:bg-paper/40 space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                            p.action_performed === "CONFLICT_DETECTED"
+                              ? "bg-amber-100 text-amber-800"
+                              : p.action_performed === "DOCUMENT_CONFIRMED"
+                              ? "bg-emerald-100 text-emerald-800"
+                              : p.action_performed === "FACT_CREATED"
+                              ? "bg-blue-100 text-blue-800"
+                              : "bg-gray-100 text-gray-800"
+                          }`}
+                        >
+                          {p.action_performed || "PROVENANCE_RECORDED"}
+                        </span>
+                        <span className="text-[11px] text-ink-soft">
+                          {p.created_at ? new Date(p.created_at).toLocaleString("en-IN") : "—"}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 pt-1">
+                        <div>
+                          <span className="text-ink-soft block text-[10px] uppercase">Previous Value</span>
+                          <span className="font-mono text-ink">
+                            {p.previous_value !== null && p.previous_value !== undefined
+                              ? p.previous_value
+                              : "—"}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-ink-soft block text-[10px] uppercase">New / Candidate Value</span>
+                          <span className="font-mono text-ink font-semibold">
+                            {p.new_value !== null && p.new_value !== undefined ? p.new_value : "—"}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="pt-1 text-[11px] text-ink-soft">
+                        <span>
+                          Source: <strong>{p.source_type}</strong>
+                        </span>
+                        {p.document_filename && (
+                          <span className="ml-2">
+                            · Document: <strong>{p.document_filename}</strong>
+                          </span>
+                        )}
+                        {p.source_reference && !p.document_filename && (
+                          <span className="ml-2">
+                            · Ref: <strong>{p.source_reference}</strong>
+                          </span>
+                        )}
+                      </div>
+
+                      {p.reason && (
+                        <div className="text-[11px] text-ink-soft bg-paper/80 p-2 rounded border border-line mt-1">
+                          {p.reason}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end pt-3 border-t border-line">
+              <Button variant="primary" size="sm" onClick={() => setHistoryModalOpen(false)}>
+                Close
+              </Button>
+            </div>
+          </div>
         </div>
       )}
     </div>

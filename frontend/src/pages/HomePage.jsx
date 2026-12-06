@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowUpRight, CheckCircle2, ClipboardList, Database, Lightbulb, Lock, Scale, ShieldCheck } from "lucide-react";
+import { ArrowUpRight, ClipboardList, Lightbulb, Scale, ShieldCheck } from "lucide-react";
 import Button from "../components/ui/Button";
 import Card from "../components/ui/Card";
 import Badge from "../components/ui/Badge";
@@ -114,10 +114,10 @@ export default function HomePage() {
           </p>
           <ul className="space-y-4">
             <li className="flex items-start gap-3">
-              <div className="h-9 w-9 rounded-lg bg-accent-tint text-accent-ink flex items-center justify-center shrink-0">
-                <Database className="h-4.5 w-4.5" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
+              <span className="font-mono text-xs font-semibold text-accent-ink tabular-nums pt-0.5 shrink-0">
+                01
+              </span>
+              <div className="min-w-0 border-s-2 border-accent/40 ps-3">
                 <p className="text-sm font-semibold text-ink mb-0.5 tabular-nums">
                   {schemes ? `${schemes.length} ` : ""}
                   {t("home.highlights_schemes_title", "Verified Welfare Schemes")}
@@ -128,10 +128,10 @@ export default function HomePage() {
               </div>
             </li>
             <li className="flex items-start gap-3">
-              <div className="h-9 w-9 rounded-lg bg-[#DCFCE7] text-[#166534] flex items-center justify-center shrink-0">
-                <CheckCircle2 className="h-4.5 w-4.5" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
+              <span className="font-mono text-xs font-semibold text-accent-ink tabular-nums pt-0.5 shrink-0">
+                02
+              </span>
+              <div className="min-w-0 border-s-2 border-accent/40 ps-3">
                 <p className="text-sm font-semibold text-ink mb-0.5">
                   {t("home.highlights_rules_title", "Instant Rule-Based Matching")}
                 </p>
@@ -141,10 +141,10 @@ export default function HomePage() {
               </div>
             </li>
             <li className="flex items-start gap-3">
-              <div className="h-9 w-9 rounded-lg bg-[#F1F5F9] text-[#0F1E36] flex items-center justify-center shrink-0">
-                <Lock className="h-4.5 w-4.5" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
+              <span className="font-mono text-xs font-semibold text-accent-ink tabular-nums pt-0.5 shrink-0">
+                03
+              </span>
+              <div className="min-w-0 border-s-2 border-accent/40 ps-3">
                 <p className="text-sm font-semibold text-ink mb-0.5">
                   {t("home.highlights_privacy_title", "Citizen-Controlled Privacy")}
                 </p>

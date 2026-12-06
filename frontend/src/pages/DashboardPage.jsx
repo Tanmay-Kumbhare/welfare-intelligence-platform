@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { User, FileText, CheckCircle, Clock, AlertCircle, Search, Settings, XCircle, Sparkles } from "lucide-react";
+import { User, FileText, CheckCircle, Clock, AlertCircle, Search, Settings, XCircle, ArrowRight } from "lucide-react";
 import Card from "../components/ui/Card";
 import Button from "../components/ui/Button";
 import Badge from "../components/ui/Badge";
@@ -230,7 +230,7 @@ export default function DashboardPage() {
         {/* Next Best Action / Unlock More Schemes */}
         <Card className="flex flex-col">
           <div className="flex items-center gap-3 mb-4">
-            <Sparkles className="h-6 w-6 text-accent-ink" aria-hidden="true" />
+            <ArrowRight className="h-5 w-5 text-accent-ink" aria-hidden="true" />
             <h2 className="text-xl font-medium m-0">
               {t("dash.next_action_title", "Next Best Action")}
             </h2>

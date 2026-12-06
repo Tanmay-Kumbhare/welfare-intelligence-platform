@@ -12,7 +12,7 @@ import {
   ExternalLink,
   ShieldCheck,
   ClipboardList,
-  Sparkles,
+  ListChecks,
 } from "lucide-react";
 import AdminGate from "../../components/auth/AdminGate";
 import LanguageSelector from "../../components/layout/LanguageSelector";
@@ -28,7 +28,7 @@ const ADMIN_LINKS = [
   { to: "/admin/sources", label: "Sources", icon: FlaskConical },
   { to: "/admin/resources", key: "admin.resources", label: "Resources", icon: Database },
   { to: "/admin/ingestion-runs", key: "admin.ingestion", label: "Ingestion", icon: History },
-  { to: "/admin/rule-candidates", key: "admin.rule_candidates", label: "Rule Candidates", icon: Sparkles },
+  { to: "/admin/rule-candidates", key: "admin.rule_candidates", label: "Rule Candidates", icon: ListChecks },
   { to: "/admin/audit", key: "admin.audit", label: "Audit Logs", icon: ClipboardList },
 ];
 

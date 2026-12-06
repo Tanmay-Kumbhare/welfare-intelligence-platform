@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { ChevronLeft, ChevronRight, Megaphone, Pause, Play } from "lucide-react";
+import { ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
 import { getActiveAnnouncements } from "../../data/announcements";
 import { useLanguage } from "../../i18n/LanguageContext";
 
@@ -62,8 +62,7 @@ export default function LatestUpdatesBar({ items }) {
     >
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center gap-2 sm:gap-3 min-h-[34px]">
         {/* Amber Latest Updates pill badge */}
-        <div className="inline-flex items-center gap-1.5 bg-accent text-white text-xs font-semibold px-2.5 sm:px-3 py-1 rounded-e-full shrink-0 -ms-4 sm:-ms-6 lg:-ms-8 ps-4 sm:ps-6 lg:ps-8">
-          <Megaphone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <div className="inline-flex items-center bg-accent text-white text-xs font-semibold px-3 py-1 rounded-e-full shrink-0 -ms-4 sm:-ms-6 lg:-ms-8 ps-4 sm:ps-6 lg:ps-8">
           <span className="whitespace-nowrap">{t("updates.label", "Latest Updates")}</span>
         </div>
 

@@ -5,7 +5,7 @@ import Card from "../ui/Card";
 import Input from "../ui/Input";
 import Select from "../ui/Select";
 import { eligibilityService } from "../../services/api";
-import { Sparkles, ArrowRight, CheckCircle, XCircle, AlertCircle, RefreshCw } from "lucide-react";
+import { ArrowRight, CheckCircle, XCircle, AlertCircle, RefreshCw } from "lucide-react";
 import { categoryLabel, valueLabel } from "../../utils/ruleFormat";
 import { useLanguage } from "../../i18n/LanguageContext";
 import { useTranslatedSchemes } from "../../i18n/useTranslatedData";
@@ -165,7 +165,7 @@ export default function EligibilitySimulation({ citizenId, className = "" }) {
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4 mb-4">
         <div>
           <div className="flex items-center gap-2">
-            <Sparkles className="h-5 w-5 text-accent" aria-hidden="true" />
+            <RefreshCw className="h-4 w-4 text-accent" aria-hidden="true" />
             <h3 className="text-xl font-semibold text-ink mb-0">{t("sim.title", "What-If Eligibility Simulation")}</h3>
           </div>
           <p className="text-xs text-ink-soft mt-1 mb-0">

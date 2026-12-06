@@ -162,6 +162,25 @@ from app.models.scheme_rule_candidate import (
     EXTRACTION_METHODS,
     SchemeRuleCandidate,
 )
+from app.models.scheme_metadata_candidate import (
+    METADATA_EXTRACTION_METHODS,
+    SchemeDocumentCandidate,
+    SchemeMetadataCandidate,
+)
+from app.schemas.scheme_metadata_candidate import (
+    CandidateReviewDecisionRequest,
+    DocumentCandidateOut,
+    DocumentCandidateUpdate,
+    MetadataCandidateDetailOut,
+    MetadataCandidateSummaryOut,
+    MetadataCandidateUpdate,
+    MetadataExtractionRequest,
+    MetadataExtractionResponse,
+)
+from app.services.scheme_metadata_extraction_service import (
+    SchemeMetadataExtractionError,
+    SchemeMetadataExtractionService,
+)
 from app.schemas.rule_candidate import (
     RuleCandidateOut,
     RuleCandidateReviewDecision,
@@ -5656,3 +5675,375 @@ async def admin_rollback_scheme_rule_version(
     defer_all_recommendations_invalidation(db)
 
     return await _serialize_rule_version(version, db)
+
+
+# ------------------------------------------------------------------
+# Batch 3A: Scheme Metadata & Required-Document Extraction & Review
+# ------------------------------------------------------------------
+
+_METADATA_CANDIDATE_SORT_FIELDS = {
+    "created_at": SchemeMetadataCandidate.created_at,
+    "extracted_at": SchemeMetadataCandidate.extracted_at,
+    "scheme_name": SchemeMetadataCandidate.scheme_name,
+    "status": SchemeMetadataCandidate.status,
+    "confidence": SchemeMetadataCandidate.confidence,
+}
+
+
+async def _serialize_metadata_summary(
+    cand: SchemeMetadataCandidate, db: AsyncSession
+) -> MetadataCandidateSummaryOut:
+    doc = await db.get(SchemeSourceDocument, cand.source_document_id)
+    scheme = await db.get(SchemeMaster, cand.scheme_id) if cand.scheme_id else None
+    doc_count = (
+        await db.execute(
+            select(func.count())
+            .select_from(SchemeDocumentCandidate)
+            .where(SchemeDocumentCandidate.metadata_candidate_id == cand.candidate_id)
+        )
+    ).scalar_one()
+    return MetadataCandidateSummaryOut(
+        candidate_id=cand.candidate_id,
+        source_document_id=cand.source_document_id,
+        normalized_content_id=cand.normalized_content_id,
+        extracted_content_id=cand.extracted_content_id,
+        scheme_id=cand.scheme_id,
+        resource_id=cand.resource_id,
+        scheme_name=cand.scheme_name,
+        official_scheme_identifier=cand.official_scheme_identifier,
+        department_name=cand.department_name,
+        scheme_category=cand.scheme_category,
+        target_persona=cand.target_persona,
+        application_mode=cand.application_mode,
+        application_url=cand.application_url,
+        application_window_type=cand.application_window_type,
+        start_date=cand.start_date,
+        end_date=cand.end_date,
+        extraction_method=cand.extraction_method,
+        model_provider=cand.model_provider,
+        model_version=cand.model_version,
+        confidence=cand.confidence,
+        status=cand.status,
+        reviewed_by_user_id=cand.reviewed_by_user_id,
+        reviewed_at=cand.reviewed_at,
+        review_notes=cand.review_notes,
+        extracted_at=cand.extracted_at,
+        created_at=cand.created_at,
+        updated_at=cand.updated_at,
+        document_count=int(doc_count),
+        conflict_count=len(cand.conflicts_json or []),
+        missing_fields_count=len(cand.missing_fields_json or []),
+        document_name=doc.document_name if doc else None,
+        scheme_name_linked=scheme.scheme_name if scheme else None,
+    )
+
+
+async def _serialize_metadata_detail(
+    cand: SchemeMetadataCandidate, db: AsyncSession
+) -> MetadataCandidateDetailOut:
+    summary = await _serialize_metadata_summary(cand, db)
+    docs_res = await db.execute(
+        select(SchemeDocumentCandidate)
+        .where(SchemeDocumentCandidate.metadata_candidate_id == cand.candidate_id)
+        .order_by(SchemeDocumentCandidate.created_at, SchemeDocumentCandidate.doc_candidate_id)
+    )
+    doc_items = [DocumentCandidateOut.model_validate(d) for d in docs_res.scalars().all()]
+    return MetadataCandidateDetailOut(
+        **summary.model_dump(exclude={"document_count"}),
+        document_count=len(doc_items),
+        description=cand.description,
+        benefit_description=cand.benefit_description,
+        benefits_json=cand.benefits_json,
+        official_source_url=cand.official_source_url,
+        deadlines_json=cand.deadlines_json,
+        contact_details_json=cand.contact_details_json,
+        field_evidence_json=cand.field_evidence_json,
+        conflicts_json=cand.conflicts_json,
+        missing_fields_json=cand.missing_fields_json,
+        documents=doc_items,
+    )
+
+
+@router.post(
+    "/snapshots/{source_document_id}/extract-metadata",
+    response_model=MetadataExtractionResponse,
+)
+async def admin_extract_metadata_from_snapshot(
+    source_document_id: uuid.UUID,
+    body: MetadataExtractionRequest = MetadataExtractionRequest(),
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Extract structured government scheme metadata and required document
+    candidates from NORMALIZED English content into reviewable candidate tables.
+    Never modifies live tbl_scheme_master or tbl_scheme_document_master.
+    """
+    service = SchemeMetadataExtractionService(db)
+    try:
+        cand, reused = await service.extract_metadata_from_snapshot(
+            source_document_id,
+            scheme_id=body.scheme_id,
+            force_strategy=body.force_strategy,
+            preferred_provider=body.preferred_provider,
+            force=body.force,
+            auto_normalize=body.auto_normalize,
+            admin_user=admin,
+        )
+    except SchemeMetadataExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return MetadataExtractionResponse(
+        candidate=await _serialize_metadata_detail(cand, db),
+        reused=reused,
+    )
+
+
+@router.get(
+    "/snapshots/{source_document_id}/metadata-candidates",
+    response_model=Paged,
+)
+async def admin_list_snapshot_metadata_candidates(
+    source_document_id: uuid.UUID,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    status: str | None = None,
+    sort_by: str | None = None,
+    sort_order: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """List reviewable scheme metadata candidates for a snapshot."""
+    page, size = _resolve_paging(page, page_size)
+    clauses = [SchemeMetadataCandidate.source_document_id == source_document_id]
+    if status is not None and status.upper() != "ALL":
+        if status.upper() not in CANDIDATE_STATUSES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"status must be one of: {', '.join(CANDIDATE_STATUSES)}",
+            )
+        clauses.append(SchemeMetadataCandidate.status == status.upper())
+
+    order_col = _resolve_order(
+        sort_by,
+        sort_order,
+        _METADATA_CANDIDATE_SORT_FIELDS,
+        default_key="created_at",
+        default_order="desc",
+    )
+    total = (
+        await db.execute(
+            select(func.count()).select_from(SchemeMetadataCandidate).where(*clauses)
+        )
+    ).scalar_one()
+    items = list(
+        (
+            await db.execute(
+                select(SchemeMetadataCandidate)
+                .where(*clauses)
+                .order_by(order_col, SchemeMetadataCandidate.candidate_id)
+                .offset((page - 1) * size)
+                .limit(size)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    serialized = [await _serialize_metadata_summary(c, db) for c in items]
+    await release_read_only_session(db)
+    return Paged(
+        items=serialized,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get("/metadata-candidates", response_model=Paged)
+async def admin_list_metadata_candidates(
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    status: str | None = None,
+    scheme_id: uuid.UUID | None = None,
+    extraction_method: str | None = None,
+    search: str | None = None,
+    sort_by: str | None = None,
+    sort_order: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Global paged review queue for extracted scheme metadata candidates."""
+    page, size = _resolve_paging(page, page_size)
+    clauses = []
+    if status is not None and status.upper() != "ALL":
+        if status.upper() not in CANDIDATE_STATUSES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"status must be one of: {', '.join(CANDIDATE_STATUSES)}",
+            )
+        clauses.append(SchemeMetadataCandidate.status == status.upper())
+    if scheme_id is not None:
+        clauses.append(SchemeMetadataCandidate.scheme_id == scheme_id)
+    if extraction_method is not None and extraction_method.upper() != "ALL":
+        if extraction_method.upper() not in METADATA_EXTRACTION_METHODS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"extraction_method must be one of: {', '.join(METADATA_EXTRACTION_METHODS)}",
+            )
+        clauses.append(
+            SchemeMetadataCandidate.extraction_method == extraction_method.upper()
+        )
+    if search is not None:
+        pattern = ilike_pattern(str(search))
+        if pattern:
+            clauses.append(
+                or_(
+                    SchemeMetadataCandidate.scheme_name.ilike(pattern, escape="\\"),
+                    SchemeMetadataCandidate.department_name.ilike(pattern, escape="\\"),
+                    SchemeMetadataCandidate.official_scheme_identifier.ilike(
+                        pattern, escape="\\"
+                    ),
+                )
+            )
+
+    order_col = _resolve_order(
+        sort_by,
+        sort_order,
+        _METADATA_CANDIDATE_SORT_FIELDS,
+        default_key="created_at",
+        default_order="desc",
+    )
+    total = (
+        await db.execute(
+            select(func.count()).select_from(SchemeMetadataCandidate).where(*clauses)
+        )
+    ).scalar_one()
+    items = list(
+        (
+            await db.execute(
+                select(SchemeMetadataCandidate)
+                .where(*clauses)
+                .order_by(order_col, SchemeMetadataCandidate.candidate_id)
+                .offset((page - 1) * size)
+                .limit(size)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    serialized = [await _serialize_metadata_summary(c, db) for c in items]
+    await release_read_only_session(db)
+    return Paged(
+        items=serialized,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get(
+    "/metadata-candidates/{candidate_id}",
+    response_model=MetadataCandidateDetailOut,
+)
+async def admin_get_metadata_candidate(
+    candidate_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Inspect a metadata candidate with full evidence, conflicts, and document candidates."""
+    service = SchemeMetadataExtractionService(db)
+    try:
+        cand = await service.get_metadata_candidate(candidate_id)
+    except SchemeMetadataExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    out = await _serialize_metadata_detail(cand, db)
+    await release_read_only_session(db)
+    return out
+
+
+@router.patch(
+    "/metadata-candidates/{candidate_id}",
+    response_model=MetadataCandidateDetailOut,
+)
+async def admin_update_metadata_candidate(
+    candidate_id: uuid.UUID,
+    body: MetadataCandidateUpdate,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Update extracted metadata candidate fields prior to review approval."""
+    service = SchemeMetadataExtractionService(db)
+    try:
+        updated = await service.update_metadata_candidate(
+            candidate_id, body.model_dump(exclude_unset=True), admin
+        )
+    except SchemeMetadataExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return await _serialize_metadata_detail(updated, db)
+
+
+@router.post(
+    "/metadata-candidates/{candidate_id}/review",
+    response_model=MetadataCandidateDetailOut,
+)
+async def admin_review_metadata_candidate(
+    candidate_id: uuid.UUID,
+    body: CandidateReviewDecisionRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Submit a review decision on a metadata candidate (never auto-publishes live scheme)."""
+    service = SchemeMetadataExtractionService(db)
+    try:
+        reviewed = await service.review_metadata_candidate(
+            candidate_id,
+            decision=body.decision,
+            admin_user=admin,
+            review_notes=body.review_notes,
+        )
+    except SchemeMetadataExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return await _serialize_metadata_detail(reviewed, db)
+
+
+@router.patch(
+    "/document-candidates/{doc_candidate_id}",
+    response_model=DocumentCandidateOut,
+)
+async def admin_update_document_candidate(
+    doc_candidate_id: uuid.UUID,
+    body: DocumentCandidateUpdate,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Edit an extracted required-document candidate prior to approval."""
+    service = SchemeMetadataExtractionService(db)
+    try:
+        updated = await service.update_document_candidate(
+            doc_candidate_id, body.model_dump(exclude_unset=True), admin
+        )
+    except SchemeMetadataExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return DocumentCandidateOut.model_validate(updated)
+
+
+@router.post(
+    "/document-candidates/{doc_candidate_id}/review",
+    response_model=DocumentCandidateOut,
+)
+async def admin_review_document_candidate(
+    doc_candidate_id: uuid.UUID,
+    body: CandidateReviewDecisionRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Submit a review decision on an extracted required-document candidate."""
+    service = SchemeMetadataExtractionService(db)
+    try:
+        reviewed = await service.review_document_candidate(
+            doc_candidate_id,
+            decision=body.decision,
+            admin_user=admin,
+            review_notes=body.review_notes,
+        )
+    except SchemeMetadataExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return DocumentCandidateOut.model_validate(reviewed)

@@ -48,7 +48,8 @@ from datetime import date, datetime, timezone
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import String, cast, exists, func, inspect as sa_inspect, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -68,6 +69,7 @@ from app.cache import (
     invalidate_form,
     invalidate_schemes,
 )
+from app.config import get_settings
 from app.database import get_db, release_read_only_session, session_has_uncommitted_writes
 from app.models.admin_audit import AdminAuditLog
 from app.models.auth import UserAccount, UserRole
@@ -119,7 +121,18 @@ from app.services.document_admin_service import (
     DocumentAdminError,
     DocumentAdminService,
 )
-from app.services.ingestion_service import IngestionError, run_manual_fetch
+from app.services.document_service import (
+    delete_physical_file,
+    resolve_safe_storage_path,
+    sanitize_filename,
+)
+from app.services.ingestion_service import (
+    MAX_CONTENT_BYTES,
+    IngestionError,
+    ingest_manual_official_text,
+    ingest_manual_pdf_upload,
+    run_manual_fetch,
+)
 from app.services.resource_service import (
     ResourceError,
     ResourceService,
@@ -2686,6 +2699,7 @@ class ResourceOut(BaseModel):
     source_id: uuid.UUID
     resource_name: str
     resource_url: str
+    raw_resource_url: str | None = None
     resource_type: str
     language: str | None = None
     status: str | None = None
@@ -2709,6 +2723,7 @@ class ResourceOut(BaseModel):
             source_name=source_name,
             resource_name=r.resource_name,
             resource_url=r.resource_url,
+            raw_resource_url=r.raw_resource_url,
             resource_type=r.resource_type,
             language=r.language,
             status=r.status,
@@ -3143,6 +3158,215 @@ async def admin_fetch_resource(
         "records_failed": run.records_failed,
         "skipped_unchanged": skipped_unchanged,
         "completed_at": run.completed_at,
+    }
+
+
+async def _validate_optional_source_links(
+    db: AsyncSession,
+    source_id: uuid.UUID,
+    scheme_id: uuid.UUID | None,
+    resource_id: uuid.UUID | None,
+) -> None:
+    if scheme_id is not None and await db.get(SchemeMaster, scheme_id) is None:
+        raise HTTPException(status_code=404, detail="Scheme not found")
+    if resource_id is not None:
+        res = await db.get(SchemeSourceResource, resource_id)
+        if res is None:
+            raise HTTPException(status_code=404, detail="Resource not found")
+        if res.source_id != source_id:
+            raise HTTPException(
+                status_code=400, detail="Resource does not belong to this source"
+            )
+
+
+class ManualTextSubmissionRequest(BaseModel):
+    document_name: str
+    raw_text: str
+    language: str = "en"
+    scheme_id: uuid.UUID | None = None
+    resource_id: uuid.UUID | None = None
+    document_type: str | None = None
+    reference_url: str | None = None
+    published_at: date | None = None
+
+
+@router.post("/sources/{source_id}/upload-pdf", status_code=201)
+async def admin_upload_source_pdf(
+    source_id: uuid.UUID,
+    file: UploadFile = File(...),
+    scheme_id: uuid.UUID | None = Form(default=None),
+    resource_id: uuid.UUID | None = Form(default=None),
+    document_name: str | None = Form(default=None),
+    document_type: str | None = Form(default=None),
+    language: str = Form(default="en"),
+    document_url: str | None = Form(default=None),
+    published_at: date | None = Form(default=None),
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Upload an official government PDF directly under an ACTIVE source."""
+    source = await db.get(SchemeSource, source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="Source not found")
+    if source.status != "ACTIVE":
+        raise HTTPException(status_code=400, detail="Source is not ACTIVE")
+    await _validate_optional_source_links(db, source_id, scheme_id, resource_id)
+
+    chunks: list[bytes] = []
+    total_size = 0
+    while True:
+        chunk = await file.read(65536)
+        if not chunk:
+            break
+        total_size += len(chunk)
+        if total_size > MAX_CONTENT_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Uploaded PDF exceeds maximum size ({MAX_CONTENT_BYTES} bytes)",
+            )
+        chunks.append(chunk)
+    raw_bytes = b"".join(chunks)
+
+    try:
+        document = await ingest_manual_pdf_upload(
+            db,
+            source=source,
+            raw_bytes=raw_bytes,
+            filename=file.filename or "uploaded.pdf",
+            document_name=document_name,
+            document_type=document_type,
+            language=language,
+            scheme_id=scheme_id,
+            resource_id=resource_id,
+            document_url=document_url,
+            published_at=published_at,
+        )
+    except IngestionError as exc:
+        raise HTTPException(
+            status_code=exc.http_status or 400,
+            detail=exc.detail,
+        ) from exc
+
+    try:
+        extracted_len = (
+            await db.execute(
+                select(func.length(SchemeSourceContent.raw_content))
+                .where(
+                    SchemeSourceContent.source_document_id == document.source_document_id,
+                    SchemeSourceContent.content_type == "EXTRACTED_TEXT",
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+        await AdminAuditService(db).record(
+            actor=admin,
+            action="SOURCE_PDF_UPLOADED",
+            entity_type="SCHEME_SOURCE_DOCUMENT",
+            entity_id=document.source_document_id,
+            after={
+                **(source_document_state(document) or {}),
+                "storage_path": document.storage_path,
+                "source_filename": document.source_filename,
+                "ingestion_mode": document.ingestion_mode,
+            },
+        )
+    except Exception:
+        if getattr(document, "_created_physical_file", False) and document.storage_path:
+            from app.utils.async_offload import run_io_bound
+
+            await run_io_bound(
+                delete_physical_file,
+                get_settings().document_storage_path,
+                document.storage_path,
+            )
+        raise
+
+    return {
+        "source_document_id": document.source_document_id,
+        "source_id": document.source_id,
+        "scheme_id": document.scheme_id,
+        "resource_id": document.resource_id,
+        "document_name": document.document_name,
+        "document_url": document.document_url,
+        "document_type": document.document_type,
+        "language": document.language,
+        "version": document.version,
+        "source_filename": document.source_filename,
+        "storage_path": document.storage_path,
+        "content_hash": document.content_hash,
+        "content_type": document.content_type,
+        "content_length": document.content_length,
+        "ingestion_mode": document.ingestion_mode,
+        "processing_status": document.processing_status,
+        "has_extracted_text": extracted_len is not None and extracted_len > 0,
+        "extracted_char_length": extracted_len or 0,
+        "retrieved_at": document.retrieved_at,
+    }
+
+
+@router.post("/sources/{source_id}/manual-text", status_code=201)
+async def admin_submit_manual_official_text(
+    source_id: uuid.UUID,
+    body: ManualTextSubmissionRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Create a curated RAW snapshot from official policy/GR text submitted by an admin."""
+    source = await db.get(SchemeSource, source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="Source not found")
+    if source.status != "ACTIVE":
+        raise HTTPException(status_code=400, detail="Source is not ACTIVE")
+    await _validate_optional_source_links(db, source_id, body.scheme_id, body.resource_id)
+
+    try:
+        document = await ingest_manual_official_text(
+            db,
+            source=source,
+            document_name=body.document_name,
+            raw_text=body.raw_text,
+            language=body.language,
+            scheme_id=body.scheme_id,
+            resource_id=body.resource_id,
+            document_type=body.document_type,
+            reference_url=body.reference_url,
+            published_at=body.published_at,
+        )
+    except IngestionError as exc:
+        raise HTTPException(
+            status_code=exc.http_status or 400,
+            detail=exc.detail,
+        ) from exc
+
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="SOURCE_MANUAL_TEXT_SUBMITTED",
+        entity_type="SCHEME_SOURCE_DOCUMENT",
+        entity_id=document.source_document_id,
+        after={
+            **(source_document_state(document) or {}),
+            "ingestion_mode": document.ingestion_mode,
+        },
+    )
+
+    return {
+        "source_document_id": document.source_document_id,
+        "source_id": document.source_id,
+        "scheme_id": document.scheme_id,
+        "resource_id": document.resource_id,
+        "document_name": document.document_name,
+        "document_url": document.document_url,
+        "document_type": document.document_type,
+        "language": document.language,
+        "version": document.version,
+        "content_hash": document.content_hash,
+        "content_type": document.content_type,
+        "content_length": document.content_length,
+        "ingestion_mode": document.ingestion_mode,
+        "processing_status": document.processing_status,
+        "char_length": len(body.raw_text.strip()),
+        "retrieved_at": document.retrieved_at,
     }
 
 
@@ -3716,6 +3940,10 @@ async def _snapshot_page(
                 "retrieved_at": doc.retrieved_at,
                 "processing_status": doc.processing_status,
                 "content_hash": doc.content_hash,
+                "storage_path": doc.storage_path,
+                "source_filename": doc.source_filename,
+                "ingestion_mode": doc.ingestion_mode,
+                "has_file": bool(doc.storage_path),
                 "error_detail": doc.error_detail,
             }
         )
@@ -3840,6 +4068,10 @@ async def admin_snapshot_detail(
         "final_url": document.final_url,
         "content_type": document.content_type,
         "content_length": document.content_length,
+        "storage_path": document.storage_path,
+        "source_filename": document.source_filename,
+        "ingestion_mode": document.ingestion_mode,
+        "has_file": bool(document.storage_path),
         "error_detail": document.error_detail,
         "contents": [
             {
@@ -3900,6 +4132,39 @@ async def admin_snapshot_content(
             for content in rows
         ],
     }
+
+
+@router.get("/snapshots/{source_document_id}/file")
+async def admin_snapshot_file_download(
+    source_document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Download the persisted binary PDF stored for a snapshot, if present."""
+    document = await db.get(SchemeSourceDocument, source_document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    if not document.storage_path:
+        raise HTTPException(
+            status_code=404, detail="Snapshot has no stored binary file"
+        )
+    try:
+        resolved = resolve_safe_storage_path(
+            get_settings().document_storage_path, document.storage_path
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not resolved.is_file():
+        raise HTTPException(
+            status_code=404, detail="Stored file not found on disk"
+        )
+    download_name = sanitize_filename(
+        document.source_filename or f"{document.document_name}.pdf"
+    )
+    return FileResponse(
+        path=str(resolved),
+        media_type=document.content_type or "application/pdf",
+        filename=download_name,
+    )
 
 
 # ------------------------------------------------------------------

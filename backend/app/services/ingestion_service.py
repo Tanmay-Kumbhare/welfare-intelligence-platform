@@ -27,10 +27,12 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import re
 import socket
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from pathlib import Path
 from typing import Iterable
 from urllib.parse import urljoin, urlparse
 
@@ -42,7 +44,9 @@ import httpx
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from app.models.scheme_source import (
+    SCHEME_DOCUMENT_TYPES,
     SchemeIngestionItem,
     SchemeIngestionRun,
     SchemeSource,
@@ -50,6 +54,15 @@ from app.models.scheme_source import (
     SchemeSourceDocument,
     SchemeSourceResource,
 )
+from app.services.document_service import (
+    delete_physical_file,
+    resolve_safe_storage_path,
+    sanitize_filename,
+    write_physical_file,
+)
+from app.services.rag_service import _extract_pdf_digital_text
+from app.services.rule_provenance_service import extract_sentences
+from app.utils.async_offload import run_io_bound
 
 # Generous but bounded: government portals can be slow, but an admin
 # triggered request must never hang a worker indefinitely.
@@ -347,6 +360,99 @@ def _is_binary_pdf(content_type: str | None, raw_bytes: bytes) -> bool:
     return raw_bytes.lstrip()[:5] == b"%PDF-"
 
 
+def validate_pdf_bytes(
+    raw_bytes: bytes,
+    *,
+    filename: str | None = None,
+    max_bytes: int = MAX_CONTENT_BYTES,
+) -> tuple[str, int]:
+    """Validate uploaded/fetched PDF bytes and return ``(sha256_hex, size_bytes)``."""
+    if not raw_bytes:
+        raise IngestionError("PDF file must not be empty")
+    size = len(raw_bytes)
+    if size > max_bytes:
+        raise IngestionError(
+            f"PDF payload too large ({size} bytes > {max_bytes})",
+            http_status=413,
+            content_length=size,
+        )
+    if filename:
+        ext = Path(filename).suffix.lower()
+        if ext and ext != ".pdf":
+            raise IngestionError(
+                f"Unsupported file extension '{ext}'; only .pdf is allowed"
+            )
+    if raw_bytes.lstrip()[:5] != b"%PDF-":
+        raise IngestionError(
+            "Invalid PDF signature; payload does not begin with %PDF-"
+        )
+    return hashlib.sha256(raw_bytes).hexdigest(), size
+
+
+def _write_pdf_if_absent(base_dir: Path, relative_path: str, raw_bytes: bytes) -> bool:
+    """Write bytes only when target does not already exist; return True if newly created."""
+    target_path = resolve_safe_storage_path(base_dir, relative_path)
+    if target_path.exists():
+        return False
+    write_physical_file(base_dir, relative_path, raw_bytes)
+    return True
+
+
+async def _store_source_pdf_file_tracked(
+    source_id: uuid.UUID,
+    source_document_id: uuid.UUID,
+    raw_bytes: bytes,
+    *,
+    filename: str | None = None,
+) -> tuple[str, str, int, bool]:
+    """Shared persistence helper returning ``(relative_path, sha256, size, created_new)``."""
+    content_hash, content_length = validate_pdf_bytes(raw_bytes, filename=filename)
+    relative_path = f"scheme_sources/{source_id}/{source_document_id}_{content_hash[:12]}.pdf"
+    base_dir = get_settings().document_storage_path
+    created_new = await run_io_bound(
+        _write_pdf_if_absent, base_dir, relative_path, raw_bytes
+    )
+    return relative_path, content_hash, content_length, created_new
+
+
+async def store_source_pdf_file(
+    source_id: uuid.UUID,
+    source_document_id: uuid.UUID,
+    raw_bytes: bytes,
+    *,
+    filename: str | None = None,
+) -> tuple[str, str, int]:
+    """Shared persistence helper for URL-fetched and manually uploaded PDFs.
+
+    Returns ``(relative_storage_path, content_hash, content_length)``. Uses
+    ``resolve_safe_storage_path`` / ``write_physical_file`` under
+    ``settings.document_storage_path``.
+    """
+    relative_path, content_hash, content_length, _ = (
+        await _store_source_pdf_file_tracked(
+            source_id,
+            source_document_id,
+            raw_bytes,
+            filename=filename,
+        )
+    )
+    return relative_path, content_hash, content_length
+
+
+async def extract_source_pdf_text(raw_bytes: bytes, *, max_pages: int = 100) -> str:
+    """Extract native text from a PDF using PyMuPDF without blocking the event loop.
+
+    Returns an empty string when no selectable text exists (e.g. scanned PDFs)
+    so the snapshot safely persists as PENDING with its stored binary file.
+    """
+    try:
+        return (
+            await run_io_bound(_extract_pdf_digital_text, raw_bytes, max_pages)
+        ).strip()
+    except Exception:
+        return ""
+
+
 async def fetch_url(
     url: str,
     *,
@@ -633,6 +739,232 @@ async def _resolve_document_name_for_target(
     return base_name
 
 
+async def _persist_pdf_document_and_content(
+    db: AsyncSession,
+    *,
+    source: SchemeSource,
+    raw_bytes: bytes,
+    document_name: str,
+    document_url: str,
+    final_url: str | None,
+    source_filename: str,
+    ingestion_mode: str,
+    resource_id: uuid.UUID | None = None,
+    scheme_id: uuid.UUID | None = None,
+    document_type: str | None = None,
+    language: str = "en",
+    published_at: date | None = None,
+    http_status: int | None = None,
+    content_type: str | None = "application/pdf",
+) -> SchemeSourceDocument:
+    """Persist a binary PDF to disk and create its DB snapshot + extracted text."""
+    doc_id = uuid.uuid4()
+    now = _utcnow()
+    relative_path, content_hash, content_length, created_new = (
+        await _store_source_pdf_file_tracked(
+            source.source_id,
+            doc_id,
+            raw_bytes,
+            filename=source_filename,
+        )
+    )
+    safe_name = sanitize_filename(source_filename)[:255]
+    if not safe_name.lower().endswith(".pdf"):
+        safe_name = f"{safe_name[:251]}.pdf"
+
+    try:
+        extracted_text = await extract_source_pdf_text(raw_bytes)
+        sentences = extract_sentences(extracted_text) if extracted_text else []
+        extracted_body = "\n".join(sentences) if sentences else extracted_text
+        has_text = bool(extracted_body and extracted_body.strip())
+
+        version = await _next_document_version(db, source.source_id, document_name)
+        document = SchemeSourceDocument(
+            source_document_id=doc_id,
+            source_id=source.source_id,
+            scheme_id=scheme_id,
+            document_name=document_name,
+            document_url=document_url[:500],
+            document_type=document_type,
+            language=language or "en",
+            version=version,
+            retrieved_at=now,
+            published_at=published_at,
+            content_hash=content_hash,
+            processing_status="PROCESSED" if has_text else "PENDING",
+            resource_id=resource_id,
+            http_status=http_status,
+            final_url=(final_url or document_url)[:1000],
+            content_type=(content_type or "application/pdf")[:200],
+            content_length=content_length,
+            storage_path=relative_path,
+            source_filename=safe_name,
+            ingestion_mode=ingestion_mode,
+        )
+        document._created_physical_file = created_new  # type: ignore[attr-defined]
+        db.add(document)
+        await db.flush()
+        if has_text:
+            db.add(
+                SchemeSourceContent(
+                    source_document_id=doc_id,
+                    content_type="EXTRACTED_TEXT",
+                    raw_content=extracted_body,
+                    language=document.language,
+                    processing_status="PROCESSED",
+                    extraction_version="pymupdf-v1",
+                    retrieved_at=now,
+                )
+            )
+            await db.flush()
+    except Exception:
+        if created_new:
+            await run_io_bound(
+                delete_physical_file,
+                get_settings().document_storage_path,
+                relative_path,
+            )
+        raise
+    return document
+
+
+async def ingest_manual_pdf_upload(
+    db: AsyncSession,
+    *,
+    source: SchemeSource,
+    raw_bytes: bytes,
+    filename: str,
+    document_name: str | None = None,
+    document_type: str | None = None,
+    language: str = "en",
+    scheme_id: uuid.UUID | None = None,
+    resource_id: uuid.UUID | None = None,
+    document_url: str | None = None,
+    published_at: date | None = None,
+) -> SchemeSourceDocument:
+    """Persist an admin-uploaded official PDF using the shared PDF storage pipeline."""
+    if document_type is not None and document_type not in SCHEME_DOCUMENT_TYPES:
+        raise IngestionError(
+            f"document_type must be one of: {', '.join(SCHEME_DOCUMENT_TYPES)}"
+        )
+    safe_filename = sanitize_filename(filename or "uploaded-document.pdf")
+    if not safe_filename.lower().endswith(".pdf"):
+        raise IngestionError("Uploaded file must have a .pdf filename")
+
+    base_name = (
+        (document_name or "").strip()
+        or Path(safe_filename).stem
+        or "uploaded-document"
+    )[:255]
+    ref_url = (document_url or f"upload://{safe_filename}").strip()
+    resolved_name = await _resolve_document_name_for_target(
+        db,
+        source.source_id,
+        resource_id,
+        ref_url,
+        base_name,
+    )
+    return await _persist_pdf_document_and_content(
+        db,
+        source=source,
+        raw_bytes=raw_bytes,
+        document_name=resolved_name,
+        document_url=ref_url,
+        final_url=ref_url,
+        source_filename=safe_filename,
+        ingestion_mode="MANUAL_PDF_UPLOAD",
+        resource_id=resource_id,
+        scheme_id=scheme_id,
+        document_type=document_type,
+        language=language,
+        published_at=published_at,
+        http_status=None,
+        content_type="application/pdf",
+    )
+
+
+async def ingest_manual_official_text(
+    db: AsyncSession,
+    *,
+    source: SchemeSource,
+    document_name: str,
+    raw_text: str,
+    language: str = "en",
+    scheme_id: uuid.UUID | None = None,
+    resource_id: uuid.UUID | None = None,
+    document_type: str | None = None,
+    reference_url: str | None = None,
+    published_at: date | None = None,
+) -> SchemeSourceDocument:
+    """Persist official policy/GR text submitted directly by an admin."""
+    cleaned_name = (document_name or "").strip()[:255]
+    if not cleaned_name:
+        raise IngestionError("document_name is required")
+    cleaned_text = (raw_text or "").strip()
+    if not cleaned_text:
+        raise IngestionError("raw_text must not be empty")
+    raw_bytes = cleaned_text.encode("utf-8")
+    if len(raw_bytes) > MAX_CONTENT_BYTES:
+        raise IngestionError(
+            f"Text payload too large ({len(raw_bytes)} bytes > {MAX_CONTENT_BYTES})"
+        )
+    if document_type is not None and document_type not in SCHEME_DOCUMENT_TYPES:
+        raise IngestionError(
+            f"document_type must be one of: {', '.join(SCHEME_DOCUMENT_TYPES)}"
+        )
+
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", cleaned_name).strip("-") or "manual-text"
+    doc_url = (reference_url or f"manual://official-text/{slug[:120]}").strip()
+    resolved_name = await _resolve_document_name_for_target(
+        db,
+        source.source_id,
+        resource_id,
+        doc_url,
+        cleaned_name,
+    )
+    version = await _next_document_version(db, source.source_id, resolved_name)
+    now = _utcnow()
+    content_hash = hashlib.sha256(raw_bytes).hexdigest()
+
+    document = SchemeSourceDocument(
+        source_id=source.source_id,
+        scheme_id=scheme_id,
+        document_name=resolved_name,
+        document_url=doc_url[:500],
+        document_type=document_type,
+        language=language or "en",
+        version=version,
+        retrieved_at=now,
+        published_at=published_at,
+        content_hash=content_hash,
+        processing_status="PROCESSED",
+        resource_id=resource_id,
+        http_status=None,
+        final_url=doc_url[:1000],
+        content_type="text/plain; charset=utf-8",
+        content_length=len(raw_bytes),
+        storage_path=None,
+        source_filename=None,
+        ingestion_mode="MANUAL_TEXT_SUBMISSION",
+    )
+    db.add(document)
+    await db.flush()
+
+    db.add(
+        SchemeSourceContent(
+            source_document_id=document.source_document_id,
+            content_type="RAW",
+            raw_content=cleaned_text,
+            language=document.language,
+            processing_status="PENDING",
+            extraction_version="manual-v1",
+            retrieved_at=now,
+        )
+    )
+    await db.flush()
+    return document
+
+
 async def run_manual_fetch(
     db: AsyncSession,
     source: SchemeSource,
@@ -644,12 +976,10 @@ async def run_manual_fetch(
     """
     Execute one manual ingestion run against `source` (or explicit `resources`).
 
-    Creates the run row first (RUNNING), then one item per target. Each item
-    records status, HTTP evidence, timing and (on success or skip) the
-    snapshot it produced or matched. Snapshots are hashed from raw HTTP bytes,
-    checked for target-scoped idempotency unless ``force=True``, and versioned
-    without overwriting historical snapshots. Scheme/rule tables are never
-    modified.
+    Creates the run row first (RUNNING), then one item per target. Uses
+    ``raw_resource_url`` when present on a resource (falling back cleanly to
+    ``resource_url``) so query tokens like ``str=`` remain intact on the wire.
+    URL-fetched PDFs use the shared persistent storage & extraction pipeline.
     """
     targets = (
         list(resources)
@@ -668,7 +998,11 @@ async def run_manual_fetch(
     failures: list[str] = []
 
     for target in targets:
-        url = target.resource_url if target is not None else source.base_url
+        url = (
+            (target.raw_resource_url or target.resource_url)
+            if target is not None
+            else source.base_url
+        )
         target_resource_id = target.resource_id if target is not None else None
         item = SchemeIngestionItem(
             ingestion_run_id=run.ingestion_run_id,
@@ -740,32 +1074,58 @@ async def run_manual_fetch(
             submitted_url,
             base_name,
         )
-        version = await _next_document_version(db, source.source_id, document_name)
 
-        # Binary PDFs stay PENDING with metadata + SHA-256 only; raw text
-        # extraction/storage is handled in Batch 1B without corrupting bytes.
-        doc_status = "PENDING" if fetched.is_binary_pdf else "PROCESSED"
+        if fetched.is_binary_pdf:
+            raw_pdf_bytes = fetched.raw_bytes or b""
+            pdf_filename = f"{base_name or 'document'}.pdf"
+            try:
+                document = await _persist_pdf_document_and_content(
+                    db,
+                    source=source,
+                    raw_bytes=raw_pdf_bytes,
+                    document_name=document_name,
+                    document_url=submitted_url,
+                    final_url=fetched.final_url,
+                    source_filename=pdf_filename,
+                    ingestion_mode="URL_FETCH",
+                    resource_id=target_resource_id,
+                    scheme_id=scheme_id,
+                    document_type=None,
+                    language=(target.language if target is not None else None) or "en",
+                    http_status=fetched.http_status,
+                    content_type=fetched.content_type or "application/pdf",
+                )
+            except IngestionError as exc:
+                item.status = "FAILED"
+                item.error_detail = exc.detail
+                item.http_status = exc.http_status or fetched.http_status
+                item.completed_at = _utcnow()
+                failed += 1
+                failures.append(f"{url}: {exc.detail}")
+                await db.flush()
+                continue
+        else:
+            version = await _next_document_version(db, source.source_id, document_name)
+            document = SchemeSourceDocument(
+                source_id=source.source_id,
+                scheme_id=scheme_id,
+                document_name=document_name,
+                document_url=submitted_url[:500],
+                language=(target.language if target is not None else None) or "en",
+                version=version,
+                retrieved_at=now,
+                content_hash=content_hash,
+                processing_status="PROCESSED",
+                resource_id=target_resource_id,
+                http_status=fetched.http_status,
+                final_url=fetched.final_url[:1000],
+                content_type=(fetched.content_type or "")[:200] or None,
+                content_length=fetched.content_length,
+                ingestion_mode="URL_FETCH",
+            )
+            db.add(document)
+            await db.flush()  # assign source_document_id
 
-        document = SchemeSourceDocument(
-            source_id=source.source_id,
-            scheme_id=scheme_id,
-            document_name=document_name,
-            document_url=submitted_url,
-            language=(target.language if target is not None else None) or "en",
-            version=version,
-            retrieved_at=now,
-            content_hash=content_hash,
-            processing_status=doc_status,
-            resource_id=target_resource_id,
-            http_status=fetched.http_status,
-            final_url=fetched.final_url[:1000],
-            content_type=(fetched.content_type or "")[:200] or None,
-            content_length=fetched.content_length,
-        )
-        db.add(document)
-        await db.flush()  # assign source_document_id
-
-        if not fetched.is_binary_pdf:
             db.add(
                 SchemeSourceContent(
                     source_document_id=document.source_document_id,

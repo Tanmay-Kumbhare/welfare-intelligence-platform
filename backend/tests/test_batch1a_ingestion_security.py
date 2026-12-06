@@ -114,9 +114,24 @@ def _cleanup_admin(state: dict) -> None:
 
 
 def _drop_sources(source_ids: list[uuid.UUID], entity_ids: list[uuid.UUID] | None = None) -> None:
+    from app.services.document_service import delete_physical_file
+
     async def cleanup():
         async with _TestSession() as s:
-            all_ids = list(source_ids) + list(entity_ids or [])
+            doc_ids: list[uuid.UUID] = []
+            storage_paths: list[str] = []
+            if source_ids:
+                rows = (
+                    await s.execute(
+                        select(
+                            SchemeSourceDocument.source_document_id,
+                            SchemeSourceDocument.storage_path,
+                        ).where(SchemeSourceDocument.source_id.in_(source_ids))
+                    )
+                ).all()
+                doc_ids = [r[0] for r in rows]
+                storage_paths = [r[1] for r in rows if r[1]]
+            all_ids = list(source_ids) + list(entity_ids or []) + doc_ids
             if all_ids:
                 await s.execute(
                     delete(AdminAuditLog).where(AdminAuditLog.entity_id.in_(all_ids))
@@ -126,6 +141,9 @@ def _drop_sources(source_ids: list[uuid.UUID], entity_ids: list[uuid.UUID] | Non
                     delete(SchemeSource).where(SchemeSource.source_id.in_(source_ids))
                 )
             await s.commit()
+            base_dir = get_settings().document_storage_path
+            for rel_path in storage_paths:
+                delete_physical_file(base_dir, rel_path)
 
     _run(cleanup())
 
@@ -587,12 +605,13 @@ async def test_fetch_url_sends_exact_unmodified_url_over_the_wire():
 def test_resource_registration_with_str_vs_source_base_url_fetch(
     client, admin_state, monkeypatch
 ):
-    """Verify honestly what URL actually reaches fetch_url for a registered resource vs source base_url.
+    """Verify Batch 1B raw_resource_url preservation vs normalized deduplication.
 
-    Because tbl_scheme_source_resource has no raw_resource_url column in Batch 1A,
     ResourceService stores normalized resource_url (stripping str= per frozen
-    Task 1E rules) and fetches resource.resource_url. In contrast, source.base_url
-    keeps str= intact and sends it verbatim when fetched directly.
+    Task 1E deduplication rules) alongside raw_resource_url (preserving exact
+    operator-submitted URL including str=). run_manual_fetch fetches
+    raw_resource_url verbatim when present, falling back to resource_url for
+    pre-0019 records.
     """
     marker = uuid.uuid4().hex[:8]
     submitted_res_url = (
@@ -653,13 +672,14 @@ def test_resource_registration_with_str_vs_source_base_url_fetch(
         res_id = uuid.UUID(res_data["resource_id"])
         created_entities.append(res_id)
         assert res_data["resource_url"] == expected_normalized_res_url
+        assert res_data["raw_resource_url"] == submitted_res_url
 
         res_fetch = client.post(
             f"/api/v1/admin/resources/{res_id}/fetch",
             headers=_headers(admin_state),
         )
         assert res_fetch.status_code == 200, res_fetch.text
-        assert fetched_urls[-1] == expected_normalized_res_url
+        assert fetched_urls[-1] == submitted_res_url
 
         # Source without resources fetches exact base_url including str=.
         src_base_only = client.post(

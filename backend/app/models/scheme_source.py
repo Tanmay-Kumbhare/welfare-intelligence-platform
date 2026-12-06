@@ -69,6 +69,22 @@ RESOURCE_TYPES = (
 # Canonical resource statuses (frozen Task 1E).
 RESOURCE_STATUSES = ("ACTIVE", "INACTIVE", "RETIRED")
 
+# Canonical snapshot document types.
+SCHEME_DOCUMENT_TYPES = (
+    "GUIDELINE",
+    "NOTIFICATION",
+    "RESOLUTION",
+    "APPLICATION_FORM",
+    "OTHER",
+)
+
+# Canonical snapshot ingestion modes (migration 0019).
+DOCUMENT_INGESTION_MODES = (
+    "URL_FETCH",
+    "MANUAL_PDF_UPLOAD",
+    "MANUAL_TEXT_SUBMISSION",
+)
+
 # Canonical ingestion-item statuses (frozen Task 1E).
 INGESTION_ITEM_STATUSES = ("PENDING", "RUNNING", "SUCCEEDED", "FAILED", "SKIPPED")
 
@@ -198,6 +214,10 @@ class SchemeSourceDocument(Base):
     content_type: Mapped[str | None] = mapped_column(String(200))
     content_length: Mapped[int | None] = mapped_column(BigInteger)
     error_detail: Mapped[str | None] = mapped_column(Text)
+    # --- Batch 1B (migration 0019): persistent PDF storage & provenance mode.
+    storage_path: Mapped[str | None] = mapped_column(String(500))
+    source_filename: Mapped[str | None] = mapped_column(String(255))
+    ingestion_mode: Mapped[str | None] = mapped_column(String(30))
 
     source: Mapped[SchemeSource] = relationship(back_populates="documents")
     resource: Mapped["SchemeSourceResource"] = relationship(
@@ -394,6 +414,8 @@ class SchemeSourceResource(Base):
     resource_name: Mapped[str] = mapped_column(String(500), nullable=False)
     # Normalized by the application layer before persistence (Task 1E rules).
     resource_url: Mapped[str] = mapped_column(String(1000), nullable=False)
+    # Exact operator-submitted URL (nullable for pre-0019 rows); used when fetching.
+    raw_resource_url: Mapped[str | None] = mapped_column(String(1000))
     # CATALOGUE_PAGE | SCHEME_PAGE | PDF | APPLICATION_PORTAL | API_ENDPOINT
     # | DOCUMENT_ARCHIVE | OTHER
     resource_type: Mapped[str] = mapped_column(String(50), nullable=False)

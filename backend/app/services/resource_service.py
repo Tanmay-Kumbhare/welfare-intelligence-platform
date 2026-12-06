@@ -276,6 +276,7 @@ class ResourceService:
             source_id=source_id,
             resource_name=resource_name,
             resource_url=normalized,
+            raw_resource_url=resource_url.strip()[:1000],
             resource_type=resource_type,
             language=language,
             status=status,
@@ -329,6 +330,7 @@ class ResourceService:
             if normalized != resource.resource_url:
                 await self._require_available_url(resource.source_id, normalized)
             resource.resource_url = normalized
+            resource.raw_resource_url = resource_url.strip()[:1000]
             # A re-registered URL is being re-checked right now.
             resource.last_checked_at = _utcnow()
 

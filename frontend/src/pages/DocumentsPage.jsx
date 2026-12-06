@@ -173,12 +173,15 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
     <Card className="mb-4">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h3 className="text-lg font-medium text-ink flex items-center gap-2">
-            {reqName}
+          <h3 className="text-lg font-medium text-ink flex flex-wrap items-center gap-2">
+            <span>{reqName}</span>
             {requirement.required ? (
-              <Badge variant="excl">{t("common.required").toUpperCase()}</Badge>
+              <Badge variant="excl">{t("common.required")}</Badge>
             ) : (
-              <Badge variant="neutral">{t("common.optional").toUpperCase()}</Badge>
+              <Badge variant="neutral">{t("common.optional")}</Badge>
+            )}
+            {requirement.domainLabel && (
+              <Badge variant="neutral">{requirement.domainLabel}</Badge>
             )}
           </h3>
 
@@ -240,15 +243,32 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
           </div>
         </div>
 
-        <div className="flex flex-col gap-2 min-w-[200px]">
+        <div className="flex flex-col gap-2 min-w-[220px]">
           <input
             type="file"
             id={`file-${requirement.type}`}
             aria-label={`Upload ${reqName}`}
-            className="text-sm text-ink-soft file:me-4 file:py-2 file:px-4 file:rounded file:border-0 file:text-sm file:font-medium file:bg-surface file:text-ink hover:file:bg-line cursor-pointer disabled:opacity-50"
+            className="sr-only"
             onChange={handleFileChange}
             disabled={uploading || deleting}
           />
+          <label
+            htmlFor={`file-${requirement.type}`}
+            className={`inline-flex items-center justify-center gap-2 rounded-lg border border-line bg-surface-soft px-4 py-2 text-sm font-medium text-ink transition-colors ${
+              uploading || deleting
+                ? "opacity-50 cursor-not-allowed"
+                : "cursor-pointer hover:border-[#B4691E] hover:bg-accent-tint/50"
+            }`}
+          >
+            <UploadCloud className="h-4 w-4 text-accent-ink shrink-0" aria-hidden="true" />
+            <span className="truncate max-w-[175px]">
+              {file
+                ? file.name
+                : doc
+                  ? t("docs.choose_replacement", "Choose PDF / JPG")
+                  : t("docs.upload_pdf_jpg", "Upload PDF / JPG")}
+            </span>
+          </label>
           {file && (
             <Button onClick={handleUpload} disabled={uploading || deleting}>
               {uploading ? t("docs.uploading") : doc ? t("docs.replace") : t("docs.upload")}
@@ -456,6 +476,28 @@ export default function DocumentsPage() {
     });
   }
 
+  // Group requirements cleanly into Required Documents and Optional Documents
+  const unifiedMap = new Map();
+  if (identity) {
+    Object.entries(requirements || {}).forEach(([domain, reqs]) => {
+      reqs.forEach((req) => {
+        const existing = unifiedMap.get(req.type);
+        if (!existing) {
+          unifiedMap.set(req.type, { ...req, domainLabel: domain });
+        } else {
+          unifiedMap.set(req.type, {
+            ...existing,
+            required: existing.required || req.required,
+            document: existing.document || req.document,
+          });
+        }
+      });
+    });
+  }
+  const unifiedRequirements = Array.from(unifiedMap.values());
+  const requiredDocsList = unifiedRequirements.filter((r) => r.required);
+  const optionalDocsList = unifiedRequirements.filter((r) => !r.required);
+
   return (
     <div className="max-w-[1040px]">
       <header className="border-b border-line pb-7 mb-8">
@@ -465,16 +507,18 @@ export default function DocumentsPage() {
         </p>
       </header>
 
-      <div className="mb-8">
-        <DocumentTableUploader
-          onDraftUpdated={() => setOcrDraft(getOcrAutofillDraft())}
-          onVaultUpdated={() => {
-            if (identity?.citizenId) {
-              fetchRequirements(identity.citizenId);
-            }
-          }}
-        />
-      </div>
+      {!identity && (
+        <div className="mb-8">
+          <DocumentTableUploader
+            onDraftUpdated={() => setOcrDraft(getOcrAutofillDraft())}
+            onVaultUpdated={() => {
+              if (identity?.citizenId) {
+                fetchRequirements(identity.citizenId);
+              }
+            }}
+          />
+        </div>
+      )}
 
       {ocrDraft && Object.keys(ocrDraft.fields || {}).length > 0 && (
         <Card className="mb-8 border-amber-300 bg-amber-50/40">
@@ -557,27 +601,45 @@ export default function DocumentsPage() {
         </Card>
       )}
 
-      {Object.entries(requirements || {}).map(([domain, reqs]) => (
-        <section key={domain} className="mb-10">
-          <h2 className="text-2xl mb-4 font-semibold text-ink border-b border-line pb-2">
-            {t("docs.section_suffix", { domain })}
+      <section className="mb-10">
+        <h2 className="text-xl sm:text-2xl mb-4 font-semibold text-ink border-b border-line pb-2 flex items-center justify-between">
+          <span>{t("docs.required_group", "Required Documents")}</span>
+          <span className="text-sm font-mono font-normal text-ink-soft tabular-nums">({requiredDocsList.length})</span>
+        </h2>
+        {requiredDocsList.length === 0 ? (
+          <p className="text-ink-soft text-sm">{t("docs.none_required")}</p>
+        ) : (
+          <div className="space-y-4">
+            {requiredDocsList.map((req) => (
+              <DocumentUploadCard
+                key={req.type}
+                requirement={req}
+                citizenId={identity.citizenId}
+                onUploadComplete={() => fetchRequirements(identity.citizenId)}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {optionalDocsList.length > 0 && (
+        <section className="mb-10">
+          <h2 className="text-xl sm:text-2xl mb-4 font-semibold text-ink border-b border-line pb-2 flex items-center justify-between">
+            <span>{t("docs.optional_group", "Optional Documents")}</span>
+            <span className="text-sm font-mono font-normal text-ink-soft tabular-nums">({optionalDocsList.length})</span>
           </h2>
-          {reqs.length === 0 ? (
-            <p className="text-ink-soft text-sm">{t("docs.none_required")}</p>
-          ) : (
-            <div className="space-y-4">
-              {reqs.map((req) => (
-                <DocumentUploadCard
-                  key={req.type}
-                  requirement={req}
-                  citizenId={identity.citizenId}
-                  onUploadComplete={() => fetchRequirements(identity.citizenId)}
-                />
-              ))}
-            </div>
-          )}
+          <div className="space-y-4">
+            {optionalDocsList.map((req) => (
+              <DocumentUploadCard
+                key={req.type}
+                requirement={req}
+                citizenId={identity.citizenId}
+                onUploadComplete={() => fetchRequirements(identity.citizenId)}
+              />
+            ))}
+          </div>
         </section>
-      ))}
+      )}
         </>
       )}
     </div>

@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from "react";
+import { Sparkles } from "lucide-react";
 import { useLanguage } from "../../i18n/LanguageContext";
 import { chatService } from "../../services/api";
 import { getStoredCitizenId } from "../../utils/citizenStorage";
@@ -595,8 +596,9 @@ export default function ChatWidget() {
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="bg-amber-800 hover:bg-amber-900 text-white font-medium text-xs sm:text-sm px-3.5 py-2.5 rounded-full shadow-md flex items-center gap-2 transition-colors"
+          className="bg-[#B4691E] hover:bg-[#9A5512] text-white font-semibold text-xs sm:text-sm px-4 py-2.5 rounded-full shadow-lg shadow-[#0F1E36]/20 hover:scale-[1.02] flex items-center gap-2 transition-all"
         >
+          <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span>{t("chat.ask_ai")}</span>
         </button>
       )}

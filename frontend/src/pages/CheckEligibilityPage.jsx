@@ -852,6 +852,50 @@ export default function CheckEligibilityPage() {
         </Card>
       )}
 
+      {/* How Rule-Based Evaluation Works (pre-evaluation strip) */}
+      {!resultsData && !evaluating && (
+        <section aria-label={t("home.how_it_works", "How it works")} className="pt-2">
+          <h2 className="text-base font-semibold text-ink mb-3">
+            {t("home.how_it_works", "How it works")}
+          </h2>
+          <div className="grid sm:grid-cols-3 gap-4">
+            <Card className="p-4">
+              <span className="inline-flex items-center justify-center h-6 w-6 rounded-full bg-accent-tint text-accent-ink text-xs font-mono font-semibold mb-2">
+                1
+              </span>
+              <h3 className="text-sm font-semibold text-ink mb-1">
+                {t("home.step1_title", "Tell us about yourself")}
+              </h3>
+              <p className="text-xs text-ink-soft mb-0">
+                {t("home.step1_body")}
+              </p>
+            </Card>
+            <Card className="p-4">
+              <span className="inline-flex items-center justify-center h-6 w-6 rounded-full bg-accent-tint text-accent-ink text-xs font-mono font-semibold mb-2">
+                2
+              </span>
+              <h3 className="text-sm font-semibold text-ink mb-1">
+                {t("home.step2_title", "Match against scheme rules")}
+              </h3>
+              <p className="text-xs text-ink-soft mb-0">
+                {t("home.step2_body")}
+              </p>
+            </Card>
+            <Card className="p-4">
+              <span className="inline-flex items-center justify-center h-6 w-6 rounded-full bg-accent-tint text-accent-ink text-xs font-mono font-semibold mb-2">
+                3
+              </span>
+              <h3 className="text-sm font-semibold text-ink mb-1">
+                {t("home.step3_title", "See clear, rule-by-rule results")}
+              </h3>
+              <p className="text-xs text-ink-soft mb-0">
+                {t("home.step3_body")}
+              </p>
+            </Card>
+          </div>
+        </section>
+      )}
+
       {/* Evaluating Status State */}
       {evaluating && (
         <Card className="p-8 text-center bg-brand-soft/10 border border-brand/20">

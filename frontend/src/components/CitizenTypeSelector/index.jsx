@@ -9,6 +9,7 @@ import {
   Trees,
   Home as HomeIcon,
   User,
+  ArrowRight,
 } from "lucide-react";
 import { useLanguage } from "../../i18n/LanguageContext";
 import { countSchemesByCitizenType, countSchemesByLens } from "../../utils/schemeInsights";
@@ -51,13 +52,19 @@ export default function CitizenTypeSelector({ schemesWithRules }) {
           <button
             key={type.value}
             onClick={() => handleSelect(type)}
-            className="text-left bg-paper-raised border border-line p-4 hover:border-accent transition-colors focus-visible:outline-none group"
+            className="text-start bg-paper-raised border border-line rounded-xl p-4 shadow-[0_1px_3px_rgba(15,30,54,0.04)] hover:border-[#B4691E] hover:-translate-y-0.5 hover:shadow-sm transition-all focus-visible:outline-none group flex flex-col"
           >
-            <Icon className="h-5 w-5 text-accent-ink mb-2" />
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <Icon className="h-5 w-5 text-accent-ink" />
+              <ArrowRight
+                className="h-4 w-4 text-ink-soft opacity-60 group-hover:opacity-100 group-hover:text-[#B4691E] group-hover:translate-x-0.5 rtl:rotate-180 transition-all"
+                aria-hidden="true"
+              />
+            </div>
             <h3 className="text-sm mb-1">{t(type.labelKey, type.label)}</h3>
-            <p className="text-xs text-ink-soft mb-0 leading-snug">{t(type.blurbKey, type.blurb)}</p>
+            <p className="text-xs text-ink-soft mb-0 leading-snug flex-1">{t(type.blurbKey, type.blurb)}</p>
             {schemesWithRules && (
-              <p className="text-xs mt-2 mb-0 font-mono text-ink-soft">
+              <p className="text-xs mt-2 mb-0 font-mono tabular-nums text-ink-soft">
                 {count > 0
                   ? t(
                       count === 1 ? "home.rule_matched_singular" : "home.rule_matched_plural",

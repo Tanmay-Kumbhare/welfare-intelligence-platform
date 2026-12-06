@@ -6,33 +6,33 @@
   --font-sans: "IBM Plex Sans", "Noto Sans Devanagari", "Noto Sans Bengali", "Noto Sans Gujarati", "Noto Sans Kannada", "Noto Sans Malayalam", "Noto Sans Oriya", "Noto Sans Gurmukhi", "Noto Sans Tamil", "Noto Sans Telugu", "Noto Naskh Arabic", Arial, ui-sans-serif, sans-serif;
   --font-mono: "IBM Plex Mono", Consolas, ui-monospace, monospace;
 
-  /* Palette -- lifted directly from vidyasetu_ui_mockup.html :root tokens */
-  --color-paper: #f6f2e7;
+  /* Palette -- warm civic/government portal tokens on an 8pt spacing system */
+  --color-paper: #f8f6f0;
   --color-paper-raised: #ffffff;
   --color-surface: #ffffff;
-  --color-surface-soft: #fbf9f4;
+  --color-surface-soft: #faf8f3;
   --color-background: #ffffff;
-  --color-ink: #16233d;
-  --color-ink-soft: #4a5468;
-  --color-line: #d8d2c2;
+  --color-ink: #0f1e36;
+  --color-ink-soft: #475569;
+  --color-line: #e5e0d5;
 
-  --color-accent: #b5772a;
-  --color-accent-ink: #5c3b15;
-  --color-accent-tint: #f0e1cb;
+  --color-accent: #b4691e;
+  --color-accent-ink: #9a5512;
+  --color-accent-tint: #f3efe6;
 
-  --color-ok: #2f6b4f;
-  --color-ok-tint: #e4efe9;
-  --color-ok-ink: #1e4633;
+  --color-ok: #16a34a;
+  --color-ok-tint: #dcfce7;
+  --color-ok-ink: #166534;
 
-  --color-excl: #8b3a3a;
-  --color-excl-tint: #f3e4e2;
-  --color-excl-ink: #5b2424;
+  --color-excl: #dc2626;
+  --color-excl-tint: #fee2e2;
+  --color-excl-ink: #991b1b;
 }
 
 @layer base {
   body {
     @apply bg-paper text-ink font-sans antialiased;
-    line-height: 1.6;
+    line-height: 1.5;
   }
   h1, h2 {
     @apply font-display font-semibold text-ink;
@@ -74,4 +74,27 @@
   .no-scrollbar::-webkit-scrollbar {
     display: none;
   }
+}
+
+html[data-contrast="high"] {
+  --color-paper: #ffffff;
+  --color-paper-raised: #ffffff;
+  --color-surface: #ffffff;
+  --color-surface-soft: #f3f4f6;
+  --color-background: #ffffff;
+  --color-ink: #000000;
+  --color-ink-soft: #111827;
+  --color-line: #000000;
+  --color-accent: #7c4700;
+  --color-accent-ink: #000000;
+  --color-accent-tint: #fde68a;
+  --color-ok: #065f46;
+  --color-ok-ink: #022c22;
+  --color-excl: #7f1d1d;
+  --color-excl-ink: #450a0a;
+}
+
+html[data-contrast="high"] a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }

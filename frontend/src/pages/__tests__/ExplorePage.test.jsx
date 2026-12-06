@@ -277,11 +277,31 @@ describe("ExplorePage", () => {
     // Check eligibility action link
     const checkBtns = screen.getAllByRole("button", { name: /check eligibility/i });
     expect(checkBtns[0].closest("a")).toHaveAttribute("href", "/check-eligibility?scheme_id=sch-1111-1111");
+  });
 
-    // Check official portal external link
-    const portalLinks = screen.getAllByRole("link", { name: /official portal/i });
-    expect(portalLinks[0]).toHaveAttribute("href", "https://pmkisan.gov.in");
-    expect(portalLinks[0]).toHaveAttribute("target", "_blank");
+  it("paginates results to 12 schemes per page with Previous/Next controls", async () => {
+    const manySchemes = Array.from({ length: 15 }, (_, idx) => ({
+      scheme_id: `sch-p-${idx + 1}`,
+      scheme_name: `Scheme Item ${idx + 1}`,
+      department_name: "Ministry of Welfare",
+      scheme_category: "EDUCATION",
+      target_persona: "STUDENT",
+      benefit_description: `Benefit ${idx + 1}`,
+      status: "ACTIVE",
+    }));
+    schemeService.explore.mockResolvedValueOnce({ data: manySchemes, status: 200 });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText(/showing 1–12 of 15 schemes/i)).toBeInTheDocument();
+      expect(screen.getByText("Scheme Item 1")).toBeInTheDocument();
+      expect(screen.queryByText("Scheme Item 13")).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /next/i }));
+    expect(screen.getByText(/showing 13–15 of 15 schemes/i)).toBeInTheDocument();
+    expect(screen.getByText("Scheme Item 13")).toBeInTheDocument();
   });
 
   it("supports quick category chips, sorting, and relevant factor lens filtering", async () => {

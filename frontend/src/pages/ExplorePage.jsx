@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { ArrowUpRight, CheckCircle2, Filter, Search, SlidersHorizontal, X } from "lucide-react";
+import { CheckCircle2, ChevronLeft, ChevronRight, Filter, Search, SlidersHorizontal, X } from "lucide-react";
 import Badge from "../components/ui/Badge";
 import Button from "../components/ui/Button";
 import Card from "../components/ui/Card";
@@ -72,6 +72,7 @@ const CATEGORY_OPTIONS = [
   { value: "EMPLOYMENT", label: "Employment & Skilling" },
 ];
 
+const PAGE_SIZE = 12;
 const LENS_OPTIONS = DISCOVERY_FILTERS.filter((f) => f.kind === "lens");
 const LENS_LABEL_KEYS = {
   employment_status: "ctype.worker",
@@ -105,8 +106,9 @@ export default function ExplorePage() {
   const [category, setCategory] = useState(searchParams.get("category") || "");
   const [sort, setSort] = useState(searchParams.get("sort") || "");
 
-  // Validation & mobile filter visibility
+  // Validation, pagination & mobile filter visibility
   const [errors, setErrors] = useState({});
+  const [currentPage, setCurrentPage] = useState(1);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
   // API & data state
@@ -129,6 +131,7 @@ export default function ExplorePage() {
     setAge(searchParams.get("age") || "");
     setCategory(searchParams.get("category") || "");
     setSort(searchParams.get("sort") || "");
+    setCurrentPage(1);
   }, [searchParams]);
 
   // Validate numeric inputs
@@ -450,7 +453,10 @@ export default function ExplorePage() {
                 id="explore-search"
                 label={t("explore.search_label")}
                 value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
+                onChange={(e) => {
+                  setSearchInput(e.target.value);
+                  setCurrentPage(1);
+                }}
                 placeholder={t("explore.search_placeholder")}
                 type="search"
                 className="ps-9"
@@ -686,104 +692,151 @@ export default function ExplorePage() {
       )}
 
       {/* Scheme Cards Grid */}
-      {status === "ready" && displaySchemes.length > 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {displaySchemes.map((scheme) => {
-            const personaLabel = scheme.target_persona
-              ? valueLabel(scheme.target_persona, t)
-              : t("val_label.GENERAL", "General");
-            const categoryDisplay = categoryLabel(scheme.scheme_category, t);
+      {status === "ready" && displaySchemes.length > 0 && (() => {
+        const totalCount = displaySchemes.length;
+        const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
+        const safePage = Math.min(currentPage, totalPages);
+        const startIdx = (safePage - 1) * PAGE_SIZE + 1;
+        const endIdx = Math.min(safePage * PAGE_SIZE, totalCount);
+        const pagedSchemes = displaySchemes.slice(startIdx - 1, endIdx);
 
-            return (
-              <Card
-                key={scheme.scheme_id}
-                className="flex flex-col h-full hover:border-accent-ink/40 transition-colors duration-150"
-              >
-                {/* Badges Bar */}
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant="neutral">{categoryDisplay}</Badge>
-                    <Badge variant="neutral" className="text-xs">
-                      {personaLabel}
-                    </Badge>
-                    {scheme.application_url && (
-                      <Badge variant="neutral" className="text-xs">
-                        {t("schemes.application_available", "Application available")}
-                      </Badge>
-                    )}
-                  </div>
-                  <Badge variant={scheme.status === "ACTIVE" ? "ok" : "excl"}>
-                    {t(`status.${scheme.status}`, scheme.status)}
-                  </Badge>
-                </div>
+        return (
+          <>
+            <div className="flex items-center justify-between gap-2 text-xs text-ink-soft mb-4 tabular-nums">
+              <span>
+                {t("explore.showing_range", "Showing {start}–{end} of {total} schemes", {
+                  start: startIdx,
+                  end: endIdx,
+                  total: totalCount,
+                })}
+              </span>
+            </div>
 
-                {/* Scheme Title */}
-                <h2 className="text-lg font-bold text-ink mb-1 leading-snug line-clamp-2">
-                  <Link
-                    to={`/schemes/${scheme.scheme_id}`}
-                    className="hover:text-accent-ink focus:outline-none focus:underline"
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {pagedSchemes.map((scheme) => {
+                const levelOrPersona = scheme.scheme_level
+                  ? valueLabel(scheme.scheme_level, t)
+                  : scheme.target_persona
+                    ? valueLabel(scheme.target_persona, t)
+                    : t("val_label.GENERAL", "General");
+                const categoryDisplay = categoryLabel(scheme.scheme_category, t);
+                const summary = scheme.benefit_description || scheme.description;
+
+                return (
+                  <Card
+                    key={scheme.scheme_id}
+                    className="flex flex-col h-full hover:border-[#B4691E]/60 transition-colors duration-150"
                   >
-                    {scheme.scheme_name}
-                  </Link>
-                </h2>
+                    {/* 1. Category & Level Badges */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant="neutral">{categoryDisplay}</Badge>
+                        <Badge variant="neutral">{levelOrPersona}</Badge>
+                      </div>
+                      <Badge variant={scheme.status === "ACTIVE" ? "ok" : "excl"}>
+                        {t(`status.${scheme.status}`, scheme.status)}
+                      </Badge>
+                    </div>
 
-                {/* Department / Ministry */}
-                {scheme.department_name && (
-                  <p className="text-xs font-medium text-ink-soft mb-3 truncate" title={scheme.department_name}>
-                    {scheme.department_name}
-                  </p>
-                )}
-
-                {/* Benefit Summary */}
-                {scheme.benefit_description && (
-                  <div className="bg-surface-soft p-2.5 rounded-sm border border-line/70 mb-3 text-sm text-ink leading-relaxed">
-                    <span className="font-semibold text-[11px] block text-ink-soft uppercase tracking-wider mb-0.5">
-                      {t("explore.direct_benefit")}
-                    </span>
-                    <span className="line-clamp-2">{scheme.benefit_description}</span>
-                  </div>
-                )}
-
-                {/* Description */}
-                {scheme.description && (
-                  <p className="text-sm text-ink-soft mb-4 line-clamp-2 leading-relaxed">
-                    {scheme.description}
-                  </p>
-                )}
-
-                {/* Card Action Footer */}
-                <div className="mt-auto pt-4 border-t border-line flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <Link
-                      to={`/schemes/${scheme.scheme_id}`}
-                      className="text-sm font-semibold text-accent-ink hover:underline"
-                    >
-                      {t("home.view_details")}
-                    </Link>
-                    {scheme.official_source_url && (
-                      <a
-                        href={scheme.official_source_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-xs text-ink-soft hover:text-ink inline-flex items-center gap-1"
+                    {/* 2. Scheme Title (2 lines) + Implementing Ministry/Department (1 line) */}
+                    <h2 className="text-lg font-semibold text-ink mb-1 leading-snug line-clamp-2">
+                      <Link
+                        to={`/schemes/${scheme.scheme_id}`}
+                        className="hover:text-accent-ink focus:outline-none focus:underline"
                       >
-                        {t("explore.official_portal")} <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-                      </a>
-                    )}
-                  </div>
+                        {scheme.scheme_name}
+                      </Link>
+                    </h2>
 
-                  <Link to={`/check-eligibility?scheme_id=${scheme.scheme_id}`}>
-                    <Button variant="secondary" size="sm" className="gap-1 text-xs">
-                      <CheckCircle2 className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
-                      {t("explore.check_eligibility")}
-                    </Button>
-                  </Link>
+                    {scheme.department_name && (
+                      <p className="text-xs font-medium text-ink-soft mb-3 truncate" title={scheme.department_name}>
+                        {scheme.department_name}
+                      </p>
+                    )}
+
+                    {/* 3. Clean 2-line Benefit Summary */}
+                    {summary && (
+                      <p className="text-sm text-ink-soft mb-4 line-clamp-2 leading-relaxed">
+                        {summary}
+                      </p>
+                    )}
+
+                    {/* 4. Footer Row */}
+                    <div className="mt-auto pt-4 border-t border-line flex items-center justify-between gap-3">
+                      <Link
+                        to={`/schemes/${scheme.scheme_id}`}
+                        className="text-sm font-semibold text-accent-ink hover:underline"
+                      >
+                        {t("home.view_details")}
+                      </Link>
+
+                      <Link to={`/check-eligibility?scheme_id=${scheme.scheme_id}`}>
+                        <Button variant="secondary" size="sm" className="gap-1.5 text-xs">
+                          <CheckCircle2 className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
+                          {t("explore.check_eligibility")}
+                        </Button>
+                      </Link>
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+
+            {/* Pagination Controls */}
+            {totalPages > 1 && (
+              <nav
+                aria-label={t("explore.pagination_label", "Schemes pagination")}
+                className="mt-8 pt-4 border-t border-line flex flex-wrap items-center justify-between gap-3"
+              >
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={safePage <= 1}
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  className="gap-1"
+                >
+                  <ChevronLeft className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
+                  {t("wizard.previous", "Previous")}
+                </Button>
+
+                <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
+                  {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((pageNum) => {
+                    const isCurrent = pageNum === safePage;
+                    return (
+                      <button
+                        key={pageNum}
+                        type="button"
+                        onClick={() => setCurrentPage(pageNum)}
+                        aria-current={isCurrent ? "page" : undefined}
+                        className={`min-w-[34px] h-[34px] px-2.5 rounded-lg text-xs font-medium border transition-colors ${
+                          isCurrent
+                            ? "bg-[#B4691E] text-white border-[#B4691E] font-semibold"
+                            : "bg-paper-raised text-ink border-line hover:border-ink-soft"
+                        }`}
+                      >
+                        {pageNum}
+                      </button>
+                    );
+                  })}
                 </div>
-              </Card>
-            );
-          })}
-        </div>
-      )}
+
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  className="gap-1"
+                >
+                  {t("wizard.next", "Next")}
+                  <ChevronRight className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
+                </Button>
+              </nav>
+            )}
+          </>
+        );
+      })()}
     </div>
   );
 }

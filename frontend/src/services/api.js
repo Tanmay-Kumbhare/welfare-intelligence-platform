@@ -365,7 +365,8 @@ export const formSubmissionService = {
 
 export const translationService = {
   getLanguages: () => cachedGet(api, "/translate/languages"),
-  resolve: (payload) => api.post("/translate/resolve", payload),
+  resolve: (payload, config = {}) =>
+    api.post("/translate/resolve", payload, { timeout: 20_000, ...config }),
 };
 
 export const chatService = {

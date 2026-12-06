@@ -44,7 +44,7 @@ export default function SchemeDetailPage() {
     return <LoadingState label={t("scheme_detail.loading")} />;
   }
   if (status === "not-found") {
-    return <EmptyState title={t("scheme_detail.not_found_title")} message={t("scheme_detail.not_found_msg")} action={<Button to="/schemes" variant="secondary" size="sm">{t("scheme_detail.back")}</Button>} />;
+    return <EmptyState title={t("scheme_detail.not_found_title")} message={t("scheme_detail.not_found_msg")} action={<Button to="/explore" variant="secondary" size="sm">{t("scheme_detail.back")}</Button>} />;
   }
   if (status === "error") {
     return (
@@ -62,7 +62,7 @@ export default function SchemeDetailPage() {
 
   return (
     <div>
-      <Link to="/schemes" className="inline-flex items-center gap-2 text-sm mb-7">
+      <Link to="/explore" className="inline-flex items-center gap-2 text-sm mb-7">
         <ArrowLeft className="h-4 w-4" aria-hidden="true" /> {t("scheme_detail.back")}
       </Link>
 

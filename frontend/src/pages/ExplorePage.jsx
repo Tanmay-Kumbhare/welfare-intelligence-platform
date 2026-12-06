@@ -12,6 +12,7 @@ import { useLanguage } from "../i18n/LanguageContext";
 import { useTranslatedSchemes } from "../i18n/useTranslatedData";
 import { schemeService } from "../services/api";
 import { categoryLabel, valueLabel } from "../utils/ruleFormat";
+import { DISCOVERY_FILTERS, matchesDiscoveryFilter } from "../utils/schemeInsights";
 
 const INDIAN_STATES = [
   "Andhra Pradesh",
@@ -71,17 +72,38 @@ const CATEGORY_OPTIONS = [
   { value: "EMPLOYMENT", label: "Employment & Skilling" },
 ];
 
+const LENS_OPTIONS = DISCOVERY_FILTERS.filter((f) => f.kind === "lens");
+const LENS_LABEL_KEYS = {
+  employment_status: "ctype.worker",
+  gender: "ctype.women",
+  disability_status: "ctype.pwd",
+  social_category: "ctype.tribal",
+  area_type: "ctype.rural",
+};
+const PERSONA_CODES = new Set(PERSONA_OPTIONS.map((o) => o.value));
+const LENS_CODES = new Set(LENS_OPTIONS.map((f) => f.value));
+
+function readInitialDiscovery(params) {
+  const discovery = params.get("discovery") || "";
+  const persona = params.get("persona") || (PERSONA_CODES.has(discovery) ? discovery : "");
+  const lens = params.get("lens") || (LENS_CODES.has(discovery) ? discovery : "");
+  return { persona, lens };
+}
+
 export default function ExplorePage() {
   const { t, language } = useLanguage();
   const [searchParams, setSearchParams] = useSearchParams();
+  const initialDisc = readInitialDiscovery(searchParams);
 
   // Form input state (staged until apply or direct change)
-  const [searchInput, setSearchInput] = useState(searchParams.get("q") || "");
-  const [persona, setPersona] = useState(searchParams.get("persona") || "");
+  const [searchInput, setSearchInput] = useState(searchParams.get("q") || searchParams.get("search") || "");
+  const [persona, setPersona] = useState(initialDisc.persona);
+  const [lens, setLens] = useState(initialDisc.lens);
   const [income, setIncome] = useState(searchParams.get("income") || "");
   const [state, setState] = useState(searchParams.get("state") || "");
   const [age, setAge] = useState(searchParams.get("age") || "");
   const [category, setCategory] = useState(searchParams.get("category") || "");
+  const [sort, setSort] = useState(searchParams.get("sort") || "");
 
   // Validation & mobile filter visibility
   const [errors, setErrors] = useState({});
@@ -90,6 +112,7 @@ export default function ExplorePage() {
   // API & data state
   const [schemes, setSchemes] = useState([]);
   const [datasetSchemes, setDatasetSchemes] = useState(null);
+  const [detailsMap, setDetailsMap] = useState({});
   const [status, setStatus] = useState("loading"); // loading | ready | error
   const requestSeqRef = useRef(0);
   const nonQCacheRef = useRef(new Map());
@@ -97,12 +120,15 @@ export default function ExplorePage() {
 
   // Sync state with URL search parameters
   useEffect(() => {
-    setSearchInput(searchParams.get("q") || "");
-    setPersona(searchParams.get("persona") || "");
+    const disc = readInitialDiscovery(searchParams);
+    setSearchInput(searchParams.get("q") || searchParams.get("search") || "");
+    setPersona(disc.persona);
+    setLens(disc.lens);
     setIncome(searchParams.get("income") || "");
     setState(searchParams.get("state") || "");
     setAge(searchParams.get("age") || "");
     setCategory(searchParams.get("category") || "");
+    setSort(searchParams.get("sort") || "");
   }, [searchParams]);
 
   // Validate numeric inputs
@@ -130,8 +156,9 @@ export default function ExplorePage() {
     setStatus("loading");
 
     const params = {};
-    const qParam = searchParams.get("q");
-    const personaParam = searchParams.get("persona");
+    const disc = readInitialDiscovery(searchParams);
+    const qParam = searchParams.get("q") || searchParams.get("search");
+    const personaParam = disc.persona;
     const incomeParam = searchParams.get("income");
     const stateParam = searchParams.get("state");
     const ageParam = searchParams.get("age");
@@ -192,6 +219,40 @@ export default function ExplorePage() {
     fetchSchemes();
   }, [fetchSchemes]);
 
+  const activeLens = readInitialDiscovery(searchParams).lens;
+
+  // Lazy-fetch scheme rule details only when a Relevant Factor lens filter is active
+  useEffect(() => {
+    if (!activeLens || typeof schemeService.get !== "function") return;
+    const list = datasetSchemes || schemes;
+    const missingIds = list
+      .map((s) => s.scheme_id)
+      .filter((id) => id && !detailsMap[id]);
+    if (missingIds.length === 0) return;
+
+    let cancelled = false;
+    Promise.all(
+      missingIds.map((id) =>
+        schemeService
+          .get(id)
+          .then((res) => [id, res?.data || null])
+          .catch(() => [id, null])
+      )
+    ).then((entries) => {
+      if (cancelled) return;
+      setDetailsMap((prev) => {
+        const next = { ...prev };
+        for (const [id, detail] of entries) {
+          if (detail) next[id] = detail;
+        }
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeLens, datasetSchemes, detailsMap, schemes]);
+
   // Apply button handler
   const handleApplyFilters = (e) => {
     if (e) e.preventDefault();
@@ -200,10 +261,12 @@ export default function ExplorePage() {
     const newParams = new URLSearchParams();
     if (searchInput.trim()) newParams.set("q", searchInput.trim());
     if (persona) newParams.set("persona", persona);
+    if (lens) newParams.set("lens", lens);
     if (income !== "") newParams.set("income", income);
     if (state) newParams.set("state", state);
     if (age !== "") newParams.set("age", age);
     if (category) newParams.set("category", category);
+    if (sort) newParams.set("sort", sort);
 
     setSearchParams(newParams);
   };
@@ -212,26 +275,55 @@ export default function ExplorePage() {
   const handleClearFilters = () => {
     setSearchInput("");
     setPersona("");
+    setLens("");
     setIncome("");
     setState("");
     setAge("");
     setCategory("");
+    setSort("");
     setErrors({});
     setSearchParams(new URLSearchParams());
+  };
+
+  // Immediate quick-category chip toggle (synced with Category dropdown)
+  const handleQuickCategory = (catValue) => {
+    setCategory(catValue);
+    const newParams = new URLSearchParams(searchParams);
+    if (catValue) newParams.set("category", catValue);
+    else newParams.delete("category");
+    setSearchParams(newParams);
+  };
+
+  // Immediate sort change
+  const handleSortChange = (nextSort) => {
+    setSort(nextSort);
+    const newParams = new URLSearchParams(searchParams);
+    if (nextSort) newParams.set("sort", nextSort);
+    else newParams.delete("sort");
+    setSearchParams(newParams);
   };
 
   // Remove individual active filter
   const removeFilter = (key) => {
     const newParams = new URLSearchParams(searchParams);
     newParams.delete(key);
+    if (key === "q") newParams.delete("search");
+    if (key === "persona" && PERSONA_CODES.has(newParams.get("discovery") || "")) {
+      newParams.delete("discovery");
+    }
+    if (key === "lens" && LENS_CODES.has(newParams.get("discovery") || "")) {
+      newParams.delete("discovery");
+    }
     setSearchParams(newParams);
   };
 
   // Computed active filters list for display
   const activeFilters = useMemo(() => {
     const list = [];
-    const qVal = searchParams.get("q");
-    const pVal = searchParams.get("persona");
+    const disc = readInitialDiscovery(searchParams);
+    const qVal = searchParams.get("q") || searchParams.get("search");
+    const pVal = disc.persona;
+    const lVal = disc.lens;
     const iVal = searchParams.get("income");
     const sVal = searchParams.get("state");
     const aVal = searchParams.get("age");
@@ -242,10 +334,15 @@ export default function ExplorePage() {
       const match = PERSONA_OPTIONS.find((o) => o.value === pVal);
       list.push({ key: "persona", label: `${t("explore.filter_persona", "Persona")}: ${match ? t(`explore.persona.${match.value}`, match.label) : pVal}` });
     }
+    if (lVal) {
+      const match = LENS_OPTIONS.find((o) => o.value === lVal);
+      const labelKey = LENS_LABEL_KEYS[lVal];
+      list.push({ key: "lens", label: `${t("explore.filter_factor", "Factor")}: ${match ? (labelKey ? t(labelKey, match.label) : match.label) : lVal}` });
+    }
     if (iVal !== null && iVal !== "") {
       list.push({ key: "income", label: `${t("explore.filter_income", "Income")}: \u2264 \u20b9${Number(iVal).toLocaleString("en-IN")}` });
     }
-    if (sVal) list.push({ key: "state", label: `${t("explore.filter_state", "State")}: ${sVal}` });
+    if (sVal) list.push({ key: "state", label: `${t("explore.filter_state", "State")}: ${t(`state.${sVal}`, sVal)}` });
     if (aVal !== null && aVal !== "") list.push({ key: "age", label: `${t("explore.filter_age", "Age")}: ${aVal} ${t("explore.years_short", "yrs")}` });
     if (cVal) {
       const match = CATEGORY_OPTIONS.find((o) => o.value === cVal);
@@ -254,26 +351,51 @@ export default function ExplorePage() {
     return list;
   }, [searchParams, t]);
 
-  // Instant live filtering across the full relevant dataset (both English and translated fields)
+  // Instant live filtering + lens filtering + sorting across the full relevant dataset
   const liveQuery = searchInput.trim().toLocaleLowerCase();
-  const committedQuery = (searchParams.get("q") || "").trim().toLocaleLowerCase();
+  const committedQuery = (searchParams.get("q") || searchParams.get("search") || "").trim().toLocaleLowerCase();
   const searchTerm = liveQuery || committedQuery;
+  const activeSort = searchParams.get("sort") || sort;
 
   const displaySchemes = useMemo(() => {
     const source = translatedSchemes || datasetSchemes || schemes;
-    if (!searchTerm) return source;
-    return source.filter((scheme) =>
-      [
-        scheme.scheme_name,
-        scheme.canonical_scheme_name,
-        scheme.department_name,
-        scheme.benefit_description,
-        scheme.description,
-      ]
-        .filter(Boolean)
-        .some((field) => field.toLocaleLowerCase().includes(searchTerm))
-    );
-  }, [datasetSchemes, schemes, searchTerm, translatedSchemes]);
+    let filtered = source;
+    if (searchTerm) {
+      filtered = filtered.filter((scheme) =>
+        [
+          scheme.scheme_name,
+          scheme.canonical_scheme_name,
+          scheme.department_name,
+          scheme.benefit_description,
+          scheme.description,
+        ]
+          .filter(Boolean)
+          .some((field) => field.toLocaleLowerCase().includes(searchTerm))
+      );
+    }
+    if (activeLens) {
+      filtered = filtered.filter((scheme) =>
+        matchesDiscoveryFilter(scheme, detailsMap[scheme.scheme_id] || scheme, activeLens)
+      );
+    }
+    if (!activeSort) return filtered;
+    const sorted = [...filtered];
+    if (activeSort === "name") {
+      sorted.sort((a, b) => (a.scheme_name || "").localeCompare(b.scheme_name || ""));
+    } else if (activeSort === "category") {
+      sorted.sort(
+        (a, b) =>
+          (a.scheme_category || "").localeCompare(b.scheme_category || "") ||
+          (a.scheme_name || "").localeCompare(b.scheme_name || "")
+      );
+    } else if (activeSort === "verified") {
+      sorted.sort(
+        (a, b) =>
+          new Date(b.last_verified_at || 0).getTime() - new Date(a.last_verified_at || 0).getTime()
+      );
+    }
+    return sorted;
+  }, [activeLens, activeSort, datasetSchemes, detailsMap, schemes, searchTerm, translatedSchemes]);
 
   return (
     <div className="max-w-6xl mx-auto">
@@ -340,8 +462,44 @@ export default function ExplorePage() {
             </div>
           </div>
 
-          {/* 5-Column Filter Grid (collapsible on small mobile screens) */}
-          <div className={`${mobileFiltersOpen ? "grid" : "hidden sm:grid"} grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4 items-start`}>
+          {/* Quick Category Shortcut Chips */}
+          <div className="mb-4" role="group" aria-label={t("explore.quick_categories", "Quick Categories")}>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleQuickCategory("")}
+                aria-pressed={!category}
+                className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                  !category
+                    ? "bg-accent-ink text-white border-accent-ink"
+                    : "bg-paper-raised text-ink-soft border-line hover:border-accent-ink/50 hover:text-ink"
+                }`}
+              >
+                {t("explore.all_categories")}
+              </button>
+              {CATEGORY_OPTIONS.map((opt) => {
+                const isActive = category === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => handleQuickCategory(isActive ? "" : opt.value)}
+                    aria-pressed={isActive}
+                    className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                      isActive
+                        ? "bg-accent-ink text-white border-accent-ink"
+                        : "bg-paper-raised text-ink-soft border-line hover:border-accent-ink/50 hover:text-ink"
+                    }`}
+                  >
+                    {t(`explore.cat.${opt.value}`, opt.label)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3x2 Filter Grid (collapsible on small mobile screens) */}
+          <div className={`${mobileFiltersOpen ? "grid" : "hidden sm:grid"} grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4 items-start`}>
             {/* 1. Persona */}
             <Select
               id="explore-persona"
@@ -357,7 +515,37 @@ export default function ExplorePage() {
               ))}
             </Select>
 
-            {/* 2. Annual Income */}
+            {/* 2. Relevant Factor (Rule Lens) */}
+            <Select
+              id="explore-lens"
+              label={t("schemes.relevant_factor", "Relevant factor")}
+              value={lens}
+              onChange={(e) => setLens(e.target.value)}
+            >
+              <option value="">{t("explore.all_factors", "All Factors")}</option>
+              {LENS_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {LENS_LABEL_KEYS[opt.value] ? t(LENS_LABEL_KEYS[opt.value], opt.label) : opt.label}
+                </option>
+              ))}
+            </Select>
+
+            {/* 3. Category */}
+            <Select
+              id="explore-category"
+              label={t("explore.category_label")}
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+            >
+              <option value="">{t("explore.all_categories")}</option>
+              {CATEGORY_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {t(`explore.cat.${opt.value}`, opt.label)}
+                </option>
+              ))}
+            </Select>
+
+            {/* 4. Annual Income */}
             <Input
               id="explore-income"
               label={t("explore.income_label")}
@@ -372,7 +560,7 @@ export default function ExplorePage() {
               error={errors.income}
             />
 
-            {/* 3. State */}
+            {/* 5. State */}
             <Select
               id="explore-state"
               label={t("explore.state_label")}
@@ -383,12 +571,12 @@ export default function ExplorePage() {
               <option value="">{t("explore.all_states")}</option>
               {INDIAN_STATES.map((st) => (
                 <option key={st} value={st}>
-                  {st}
+                  {t(`state.${st}`, st)}
                 </option>
               ))}
             </Select>
 
-            {/* 4. Age */}
+            {/* 6. Age */}
             <Input
               id="explore-age"
               label={t("explore.age_label")}
@@ -402,21 +590,6 @@ export default function ExplorePage() {
               placeholder={t("explore.age_placeholder")}
               error={errors.age}
             />
-
-            {/* 5. Category */}
-            <Select
-              id="explore-category"
-              label={t("explore.category_label")}
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-            >
-              <option value="">{t("explore.all_categories")}</option>
-              {CATEGORY_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {t(`explore.cat.${opt.value}`, opt.label)}
-                </option>
-              ))}
-            </Select>
           </div>
 
           {/* Action Row */}
@@ -461,10 +634,29 @@ export default function ExplorePage() {
       </section>
 
       {/* Results Header */}
-      <div aria-live="polite">
+      <div aria-live="polite" className="mb-1">
         <SectionHeader
           title={t("explore.discovered_schemes")}
           count={status === "ready" ? displaySchemes.length : undefined}
+          action={
+            <div className="flex items-center gap-2">
+              <label htmlFor="explore-sort" className="text-xs font-medium text-ink-soft whitespace-nowrap">
+                {t("schemes.sort_by", "Sort by")}
+              </label>
+              <select
+                id="explore-sort"
+                aria-label={t("schemes.sort_by", "Sort by")}
+                value={activeSort}
+                onChange={(e) => handleSortChange(e.target.value)}
+                className="rounded-sm border border-line bg-paper-raised px-2.5 py-1.5 text-xs text-ink focus:border-accent-ink focus:outline-none"
+              >
+                <option value="">{t("explore.sort_default", "Default Order")}</option>
+                <option value="name">{t("schemes.sort_name", "Name A-Z")}</option>
+                <option value="category">{t("schemes.sort_category", "Category")}</option>
+                <option value="verified">{t("schemes.sort_verified", "Last verified")}</option>
+              </select>
+            </div>
+          }
         />
       </div>
 
@@ -514,6 +706,11 @@ export default function ExplorePage() {
                     <Badge variant="neutral" className="text-xs">
                       {personaLabel}
                     </Badge>
+                    {scheme.application_url && (
+                      <Badge variant="neutral" className="text-xs">
+                        {t("schemes.application_available", "Application available")}
+                      </Badge>
+                    )}
                   </div>
                   <Badge variant={scheme.status === "ACTIVE" ? "ok" : "excl"}>
                     {t(`status.${scheme.status}`, scheme.status)}

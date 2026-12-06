@@ -98,7 +98,7 @@ export default function HomePage() {
           <Button to="/check-eligibility" variant="primary" size="lg">
             {t("home.cta_check")}
           </Button>
-          <Button to="/schemes" variant="secondary" size="lg">
+          <Button to="/explore" variant="secondary" size="lg">
             {t("home.cta_explore")}
           </Button>
         </div>
@@ -122,7 +122,7 @@ export default function HomePage() {
           title={t("home.available_schemes")}
           count={schemes ? schemes.length : undefined}
           action={
-            <Button to="/schemes" variant="ghost" size="sm">
+            <Button to="/explore" variant="ghost" size="sm">
               {t("home.view_all_schemes")}
             </Button>
           }

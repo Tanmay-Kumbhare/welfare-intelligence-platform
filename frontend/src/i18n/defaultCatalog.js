@@ -7,6 +7,7 @@ export const DEFAULT_UI_CATALOG = {
   "nav.dashboard": "Dashboard",
   "nav.schemes": "Schemes",
   "nav.explore": "Explore",
+  "nav.explore_schemes": "Explore Schemes",
   "nav.check_eligibility": "Check Eligibility",
   "nav.documents": "Documents",
   "nav.profile": "My Profile",
@@ -139,7 +140,7 @@ export const DEFAULT_UI_CATALOG = {
   "schemes.error_msg": "Unable to load schemes. Please try again.",
   "schemes.official_source": "Official source",
   "schemes.application_available": "Application available",
-  "explore.title": "Explore Welfare Schemes",
+  "explore.title": "Explore Schemes",
   "explore.subtitle": "Discover central and state government schemes tailored to your profile. Filter by persona, income threshold, state, age, and category to explore welfare opportunities before running a formal eligibility evaluation.",
   "explore.filters_title": "Search & Filter Criteria",
   "explore.reset_all": "Reset all",
@@ -176,6 +177,10 @@ export const DEFAULT_UI_CATALOG = {
   "explore.filter_age": "Age",
   "explore.years_short": "yrs",
   "explore.filter_category": "Category",
+  "explore.all_factors": "All Factors",
+  "explore.sort_default": "Default Order",
+  "explore.quick_categories": "Quick Categories",
+  "explore.filter_factor": "Factor",
   "explore.remove_filter": "Remove filter {filter}",
   "explore.err_income": "Income must be a valid positive amount",
   "explore.persona.FARMER": "Farmer / Agriculture",
@@ -1088,6 +1093,58 @@ export const DEFAULT_UI_CATALOG = {
   "chat.placeholder_file": "Ask about this file...",
   "chat.placeholder_listening": "Listening... speak now",
   "chat.send": "Send",
+  "state.Andhra Pradesh": "Andhra Pradesh",
+  "state.Arunachal Pradesh": "Arunachal Pradesh",
+  "state.Assam": "Assam",
+  "state.Bihar": "Bihar",
+  "state.Chhattisgarh": "Chhattisgarh",
+  "state.Goa": "Goa",
+  "state.Gujarat": "Gujarat",
+  "state.Haryana": "Haryana",
+  "state.Himachal Pradesh": "Himachal Pradesh",
+  "state.Jharkhand": "Jharkhand",
+  "state.Karnataka": "Karnataka",
+  "state.Kerala": "Kerala",
+  "state.Madhya Pradesh": "Madhya Pradesh",
+  "state.Maharashtra": "Maharashtra",
+  "state.Manipur": "Manipur",
+  "state.Meghalaya": "Meghalaya",
+  "state.Mizoram": "Mizoram",
+  "state.Nagaland": "Nagaland",
+  "state.Odisha": "Odisha",
+  "state.Punjab": "Punjab",
+  "state.Rajasthan": "Rajasthan",
+  "state.Sikkim": "Sikkim",
+  "state.Tamil Nadu": "Tamil Nadu",
+  "state.Telangana": "Telangana",
+  "state.Tripura": "Tripura",
+  "state.Uttar Pradesh": "Uttar Pradesh",
+  "state.Uttarakhand": "Uttarakhand",
+  "state.West Bengal": "West Bengal",
+  "state.Andaman and Nicobar Islands": "Andaman and Nicobar Islands",
+  "state.Chandigarh": "Chandigarh",
+  "state.Dadra and Nagar Haveli and Daman and Diu": "Dadra and Nagar Haveli and Daman and Diu",
+  "state.Delhi": "Delhi",
+  "state.Jammu and Kashmir": "Jammu and Kashmir",
+  "state.Ladakh": "Ladakh",
+  "state.Lakshadweep": "Lakshadweep",
+  "state.Puducherry": "Puducherry",
 };
 
 export const UI_CATALOG_KEYS = Object.keys(DEFAULT_UI_CATALOG);
+
+// Deterministic content hash over all keys and English values so any UI copy
+// change automatically invalidates stale client localStorage caches.
+function computeCatalogVersion(catalog) {
+  let hash = 2166136261;
+  for (const key of Object.keys(catalog)) {
+    const entry = `${key}=${catalog[key]}\n`;
+    for (let i = 0; i < entry.length; i += 1) {
+      hash ^= entry.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+  }
+  return `v2-${(hash >>> 0).toString(16)}`;
+}
+
+export const UI_CATALOG_VERSION = computeCatalogVersion(DEFAULT_UI_CATALOG);

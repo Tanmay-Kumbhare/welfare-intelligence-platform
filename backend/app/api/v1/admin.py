@@ -182,11 +182,20 @@ from app.services.scheme_metadata_extraction_service import (
     SchemeMetadataExtractionService,
 )
 from app.schemas.rule_candidate import (
+    AstCandidateOut,
+    AstCandidateUpdateRequest,
+    AstExtractionRequest,
+    AstExtractionResponse,
+    CandidateGroup,
     RuleCandidateOut,
     RuleCandidateReviewDecision,
     RuleCandidateUpdate,
     RuleExtractionRequest,
     RuleExtractionSummary,
+)
+from app.services.eligibility_ast_extraction_service import (
+    EligibilityAstExtractionError,
+    EligibilityAstExtractionService,
 )
 from app.services.rule_extraction_service import (
     ExtractionError,
@@ -6047,3 +6056,261 @@ async def admin_review_document_candidate(
     except SchemeMetadataExtractionError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     return DocumentCandidateOut.model_validate(reviewed)
+
+
+# ------------------------------------------------------------------
+# Batch 3B: Eligibility Condition & AST Extraction & Review
+# ------------------------------------------------------------------
+
+
+async def _serialize_ast_candidate(
+    cand: SchemeRuleCandidate, db: AsyncSession
+) -> AstCandidateOut:
+    doc = await db.get(SchemeSourceDocument, cand.source_document_id)
+    scheme = await db.get(SchemeMaster, cand.scheme_id) if cand.scheme_id else None
+    rule_tree = (
+        cand.raw_extraction_payload
+        if isinstance(cand.raw_extraction_payload, dict) and cand.raw_extraction_payload.get("type") == "group"
+        else RuleExtractionService(db).build_candidate_tree(cand).model_dump()
+    )
+    explanation = RuleExtractionService(db).generate_tree_explanation(rule_tree)
+    return AstCandidateOut(
+        candidate_id=cand.candidate_id,
+        source_document_id=cand.source_document_id,
+        normalized_content_id=cand.normalized_content_id,
+        extracted_content_id=cand.extracted_content_id,
+        metadata_candidate_id=cand.metadata_candidate_id,
+        scheme_id=cand.scheme_id,
+        resource_id=cand.resource_id,
+        group_name=cand.group_name,
+        group_operator=cand.group_operator,
+        parameter_name=cand.parameter_name,
+        operator=cand.operator,
+        required_value=cand.required_value,
+        rule_description=cand.rule_description,
+        extraction_method=cand.extraction_method,
+        extraction_version=cand.extraction_version,
+        ast_schema_version=cand.ast_schema_version,
+        model_provider=cand.model_provider,
+        model_version=cand.model_version,
+        confidence=float(cand.confidence) if cand.confidence is not None else None,
+        status=cand.status,
+        validation_status=cand.validation_status,
+        validation_warnings=list(cand.validation_warnings or []),
+        condition_provenance_json=dict(cand.condition_provenance_json or {}),
+        rule_tree=rule_tree,
+        human_explanation=explanation,
+        candidate_version=int(cand.candidate_version or 1),
+        ast_history_json=list(cand.ast_history_json or []),
+        source_text=cand.source_text,
+        original_source_text=cand.original_source_text,
+        source_page=cand.source_page,
+        source_section=cand.source_section,
+        reviewed_by_user_id=cand.reviewed_by_user_id,
+        reviewed_at=cand.reviewed_at,
+        review_notes=cand.review_notes,
+        extracted_at=cand.extracted_at,
+        created_at=cand.created_at,
+        updated_at=cand.updated_at,
+        document_name=doc.document_name if doc else None,
+        scheme_name=scheme.scheme_name if scheme else None,
+    )
+
+
+@router.post(
+    "/snapshots/{source_document_id}/extract-eligibility-ast",
+    response_model=AstExtractionResponse,
+)
+async def admin_extract_eligibility_ast_from_snapshot(
+    source_document_id: uuid.UUID,
+    body: AstExtractionRequest = AstExtractionRequest(),
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Extract an evidence-grounded nested eligibility AST bundle from NORMALIZED
+    English snapshot content into a draft SchemeRuleCandidate (never publishes).
+    """
+    service = EligibilityAstExtractionService(db)
+    try:
+        cand, reused = await service.extract_ast_from_snapshot(
+            source_document_id,
+            scheme_id=body.scheme_id,
+            metadata_candidate_id=body.metadata_candidate_id,
+            force_strategy=body.force_strategy,
+            preferred_provider=body.preferred_provider,
+            force=body.force,
+            auto_normalize=body.auto_normalize,
+            admin_user=admin,
+        )
+    except EligibilityAstExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return AstExtractionResponse(
+        candidate=await _serialize_ast_candidate(cand, db),
+        reused=reused,
+    )
+
+
+@router.get(
+    "/snapshots/{source_document_id}/eligibility-candidates",
+    response_model=Paged,
+)
+async def admin_list_snapshot_eligibility_ast_candidates(
+    source_document_id: uuid.UUID,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    status: str | None = None,
+    validation_status: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """List extracted eligibility AST candidates for a snapshot."""
+    page, size = _resolve_paging(page, page_size)
+    clauses = [
+        SchemeRuleCandidate.source_document_id == source_document_id,
+        SchemeRuleCandidate.ast_schema_version.is_not(None),
+    ]
+    if status is not None and status.upper() != "ALL":
+        if status.upper() not in CANDIDATE_STATUSES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"status must be one of: {', '.join(CANDIDATE_STATUSES)}",
+            )
+        clauses.append(SchemeRuleCandidate.status == status.upper())
+    if validation_status is not None:
+        clauses.append(SchemeRuleCandidate.validation_status == validation_status.upper())
+
+    total = (
+        await db.execute(select(func.count()).select_from(SchemeRuleCandidate).where(*clauses))
+    ).scalar_one()
+    items = list(
+        (
+            await db.execute(
+                select(SchemeRuleCandidate)
+                .where(*clauses)
+                .order_by(SchemeRuleCandidate.created_at.desc(), SchemeRuleCandidate.candidate_id)
+                .offset((page - 1) * size)
+                .limit(size)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    serialized = [await _serialize_ast_candidate(c, db) for c in items]
+    await release_read_only_session(db)
+    return Paged(
+        items=serialized,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get("/eligibility-candidates", response_model=Paged)
+async def admin_list_eligibility_ast_candidates(
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    status: str | None = None,
+    scheme_id: uuid.UUID | None = None,
+    validation_status: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Global paged list of extracted Batch 3B eligibility AST candidates."""
+    page, size = _resolve_paging(page, page_size)
+    clauses = [SchemeRuleCandidate.ast_schema_version.is_not(None)]
+    if status is not None and status.upper() != "ALL":
+        if status.upper() not in CANDIDATE_STATUSES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"status must be one of: {', '.join(CANDIDATE_STATUSES)}",
+            )
+        clauses.append(SchemeRuleCandidate.status == status.upper())
+    if scheme_id is not None:
+        clauses.append(SchemeRuleCandidate.scheme_id == scheme_id)
+    if validation_status is not None:
+        clauses.append(SchemeRuleCandidate.validation_status == validation_status.upper())
+
+    total = (
+        await db.execute(select(func.count()).select_from(SchemeRuleCandidate).where(*clauses))
+    ).scalar_one()
+    items = list(
+        (
+            await db.execute(
+                select(SchemeRuleCandidate)
+                .where(*clauses)
+                .order_by(SchemeRuleCandidate.created_at.desc(), SchemeRuleCandidate.candidate_id)
+                .offset((page - 1) * size)
+                .limit(size)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    serialized = [await _serialize_ast_candidate(c, db) for c in items]
+    await release_read_only_session(db)
+    return Paged(
+        items=serialized,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get("/eligibility-candidates/{candidate_id}", response_model=AstCandidateOut)
+async def admin_get_eligibility_ast_candidate(
+    candidate_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Retrieve complete AST, condition-level evidence, warnings, and history."""
+    service = EligibilityAstExtractionService(db)
+    try:
+        cand = await service.get_ast_candidate(candidate_id)
+    except EligibilityAstExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    out = await _serialize_ast_candidate(cand, db)
+    await release_read_only_session(db)
+    return out
+
+
+@router.patch("/eligibility-candidates/{candidate_id}/ast", response_model=AstCandidateOut)
+async def admin_update_eligibility_ast_candidate(
+    candidate_id: uuid.UUID,
+    body: AstCandidateUpdateRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Edit & re-validate a draft eligibility AST candidate, preserving version history."""
+    service = EligibilityAstExtractionService(db)
+    try:
+        updated = await service.update_ast_candidate(
+            candidate_id,
+            rule_tree=body.rule_tree,
+            admin_user=admin,
+            scheme_id=body.scheme_id,
+            review_notes=body.review_notes,
+        )
+    except EligibilityAstExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return await _serialize_ast_candidate(updated, db)
+
+
+@router.post("/eligibility-candidates/{candidate_id}/review", response_model=AstCandidateOut)
+async def admin_review_eligibility_ast_candidate(
+    candidate_id: uuid.UUID,
+    body: RuleCandidateReviewDecision,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Review/approve/reject a draft eligibility AST candidate (does not publish live rules)."""
+    service = EligibilityAstExtractionService(db)
+    try:
+        reviewed = await service.review_ast_candidate(
+            candidate_id,
+            decision=body.decision,
+            admin_user=admin,
+            review_notes=body.review_notes,
+        )
+    except EligibilityAstExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return await _serialize_ast_candidate(reviewed, db)

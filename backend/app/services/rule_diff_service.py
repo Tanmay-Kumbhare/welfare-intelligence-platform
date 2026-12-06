@@ -64,6 +64,7 @@ def _collect_subgroups(node: Any, path: str = "root") -> list[dict[str, Any]]:
         groups.append({
             "path": path,
             "operator": node_dict.get("operator", "AND"),
+            "requirement_type": node_dict.get("requirement_type", "ELIGIBILITY"),
             "group_name": node_dict.get("group_name", "Default Group"),
             "child_count": len(node_dict.get("children", [])),
         })
@@ -305,6 +306,10 @@ class RuleDiffService:
         cand_root_op = cand_dict.get("operator", "AND")
         if curr_root_op != cand_root_op:
             logic_changes.append(f"Root group logic combining changed from {curr_root_op} to {cand_root_op}.")
+        curr_root_req = curr_dict.get("requirement_type", "ELIGIBILITY")
+        cand_root_req = cand_dict.get("requirement_type", "ELIGIBILITY")
+        if curr_root_req != cand_root_req:
+            logic_changes.append(f"Root group requirement type changed from {curr_root_req} to {cand_root_req}.")
 
         curr_subgroups = _collect_subgroups(curr_dict)
         cand_subgroups = _collect_subgroups(cand_dict)
@@ -320,6 +325,11 @@ class RuleDiffService:
                 if old_grp["operator"] != cand_grp["operator"]:
                     logic_changes.append(
                         f"Sub-group '{cand_grp['group_name']}' logic operator changed from {old_grp['operator']} to {cand_grp['operator']}."
+                    )
+                if old_grp.get("requirement_type", "ELIGIBILITY") != cand_grp.get("requirement_type", "ELIGIBILITY"):
+                    logic_changes.append(
+                        f"Sub-group '{cand_grp['group_name']}' requirement type changed from "
+                        f"{old_grp.get('requirement_type', 'ELIGIBILITY')} to {cand_grp.get('requirement_type', 'ELIGIBILITY')}."
                     )
             else:
                 logic_changes.append(

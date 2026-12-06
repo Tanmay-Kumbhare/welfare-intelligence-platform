@@ -64,6 +64,8 @@ logger = logging.getLogger(__name__)
 
 # Canonical synonym mappings for parameters
 PARAMETER_SYNONYMS: dict[str, str] = {
+    "date_of_birth": "date_of_birth",
+    "dob": "date_of_birth",
     "age": "age",
     "citizen_age": "age",
     "min_age": "age",
@@ -137,6 +139,20 @@ OPERATOR_SYNONYMS: dict[str, str] = {
     "lt": "<",
     "in": "IN",
     "IN": "IN",
+    "not_in": "NOT_IN",
+    "NOT_IN": "NOT_IN",
+    "exists": "EXISTS",
+    "EXISTS": "EXISTS",
+    "not_exists": "NOT_EXISTS",
+    "NOT_EXISTS": "NOT_EXISTS",
+    "date_before": "DATE_BEFORE",
+    "DATE_BEFORE": "DATE_BEFORE",
+    "date_on_or_before": "DATE_ON_OR_BEFORE",
+    "DATE_ON_OR_BEFORE": "DATE_ON_OR_BEFORE",
+    "date_after": "DATE_AFTER",
+    "DATE_AFTER": "DATE_AFTER",
+    "date_on_or_after": "DATE_ON_OR_AFTER",
+    "DATE_ON_OR_AFTER": "DATE_ON_OR_AFTER",
 }
 
 
@@ -866,20 +882,39 @@ class RuleExtractionService:
         if isinstance(tree, dict):
             tree = CandidateGroup.model_validate(tree)
 
-        if tree.operator not in GROUP_OPERATORS:
-            raise ExtractionError(f"Invalid root group operator '{tree.operator}'. Must be AND or OR", 400)
+        if tree.operator not in ("AND", "OR", "NOT"):
+            raise ExtractionError(
+                f"Invalid root group operator '{tree.operator}'. Must be AND, OR, or NOT",
+                400,
+            )
 
         if not tree.children:
             raise ExtractionError("Rule tree root group cannot be empty; it must contain conditions or child groups", 400)
+        if tree.operator == "NOT" and len(tree.children) != 1:
+            raise ExtractionError("Unary NOT root group must contain exactly 1 child", 400)
 
         def _validate_node(node: Any, parent_op: str) -> Any:
             if isinstance(node, CandidateGroup) or (isinstance(node, dict) and node.get("type") == "group"):
                 grp = node if isinstance(node, CandidateGroup) else CandidateGroup.model_validate(node)
-                if grp.operator not in GROUP_OPERATORS:
-                    raise ExtractionError(f"Invalid group operator '{grp.operator}'. Must be AND or OR", 400)
+                if grp.operator not in ("AND", "OR", "NOT"):
+                    raise ExtractionError(
+                        f"Invalid group operator '{grp.operator}'. Must be AND, OR, or NOT",
+                        400,
+                    )
+                if grp.requirement_type not in ("ELIGIBILITY", "EXCLUSION"):
+                    raise ExtractionError(
+                        f"Invalid requirement_type '{grp.requirement_type}'. Must be ELIGIBILITY or EXCLUSION",
+                        400,
+                    )
                 if not grp.children:
                     raise ExtractionError(f"Group '{grp.group_name or 'Child Group'}' must not be empty", 400)
+                if grp.operator == "NOT" and len(grp.children) != 1:
+                    raise ExtractionError(
+                        f"Unary NOT group '{grp.group_name or 'NOT'}' must contain exactly 1 child",
+                        400,
+                    )
                 grp.node_id = grp.node_id or str(uuid.uuid4())
+                grp.logical_operator = grp.operator
                 validated_children = []
                 for ch in grp.children:
                     validated_children.append(_validate_node(ch, grp.operator))
@@ -887,12 +922,32 @@ class RuleExtractionService:
                 return grp
             else:
                 cond = node if isinstance(node, CandidateCondition) else CandidateCondition.model_validate(node)
-                # 1. Parameter check
-                param_name = canonicalize_parameter(cond.parameter_name)
+                # 1. Parameter check (canonical engine parameters + date_of_birth)
+                cleaned_p = cond.parameter_name.strip().lower().replace(" ", "_").replace("-", "_")
+                if cleaned_p in ("date_of_birth", "dob"):
+                    param_name = "date_of_birth"
+                else:
+                    param_name = canonicalize_parameter(cond.parameter_name)
                 cond.parameter_name = param_name
 
-                # 2. Operator check
-                op = canonicalize_operator(cond.operator)
+                # 2. Operator check (supports full AstEvaluator grammar + legacy operators)
+                op_raw = cond.operator.strip()
+                op_upper = op_raw.upper()
+                extended_ast_ops = (
+                    "NOT_IN",
+                    "EXISTS",
+                    "NOT_EXISTS",
+                    "DATE_BEFORE",
+                    "DATE_ON_OR_BEFORE",
+                    "DATE_AFTER",
+                    "DATE_ON_OR_AFTER",
+                )
+                if op_upper in extended_ast_ops:
+                    op = op_upper
+                elif OPERATOR_SYNONYMS.get(op_raw.lower()) in extended_ast_ops:
+                    op = OPERATOR_SYNONYMS[op_raw.lower()]
+                else:
+                    op = canonicalize_operator(cond.operator)
                 cond.operator = op
 
                 # 3. Boolean operator compatibility
@@ -902,29 +957,49 @@ class RuleExtractionService:
                     )
 
                 # 4. Value validation
-                val_str = str(cond.required_value).strip()
-                if not val_str:
-                    raise ExtractionError(f"Condition for parameter '{param_name}' must have a non-empty required_value", 400)
-
-                if param_name == "annual_income":
-                    val_str = normalize_income_string(val_str)
-                elif param_name == "age":
+                if op in ("EXISTS", "NOT_EXISTS"):
+                    validated_val = ""
+                elif op in ("DATE_BEFORE", "DATE_ON_OR_BEFORE", "DATE_AFTER", "DATE_ON_OR_AFTER"):
+                    val_str = str(cond.required_value).strip()
+                    if not val_str:
+                        raise ExtractionError(f"Date condition for '{param_name}' requires a date value", 400)
                     try:
-                        val_str = str(int(float(val_str)))
-                    except ValueError:
-                        pass
+                        from datetime import date as _date
 
-                try:
-                    validated_val = self.rule_admin_service._validate_required_value({
-                        "parameter_name": param_name,
-                        "operator": op,
-                        "required_value": val_str,
-                    })
-                except RuleAdminError as exc:
-                    raise ExtractionError(
-                        f"Validation failed for parameter '{param_name}' with value '{cond.required_value}': {exc.detail}",
-                        400,
-                    ) from exc
+                        validated_val = _date.fromisoformat(val_str).isoformat()
+                    except ValueError as exc:
+                        raise ExtractionError(
+                            f"Validation failed for date parameter '{param_name}' with value '{val_str}'",
+                            400,
+                        ) from exc
+                else:
+                    val_str = str(cond.required_value).strip()
+                    if not val_str:
+                        raise ExtractionError(f"Condition for parameter '{param_name}' must have a non-empty required_value", 400)
+
+                    if param_name == "annual_income":
+                        val_str = normalize_income_string(val_str)
+                    elif param_name == "age":
+                        try:
+                            val_str = str(int(float(val_str)))
+                        except ValueError:
+                            pass
+
+                    if param_name == "date_of_birth":
+                        validated_val = val_str
+                    else:
+                        check_op = "IN" if op == "NOT_IN" else op
+                        try:
+                            validated_val = self.rule_admin_service._validate_required_value({
+                                "parameter_name": param_name,
+                                "operator": check_op,
+                                "required_value": val_str,
+                            })
+                        except RuleAdminError as exc:
+                            raise ExtractionError(
+                                f"Validation failed for parameter '{param_name}' with value '{cond.required_value}': {exc.detail}",
+                                400,
+                            ) from exc
 
                 cond.required_value = validated_val
 
@@ -1030,11 +1105,19 @@ class RuleExtractionService:
                         parts.append(self._format_condition_explanation(CandidateCondition.model_validate(child)))
             if not parts:
                 return ""
-            if len(parts) == 1:
-                return parts[0]
-            joiner = f" {grp.operator} "
-            res = joiner.join(parts)
-            if not is_root:
+            if grp.operator == "NOT":
+                res = f"NOT ({parts[0]})"
+            elif len(parts) == 1:
+                res = parts[0]
+                if not is_root and grp.requirement_type == "EXCLUSION":
+                    return f"EXCLUDE IF ({res})"
+                return f"EXCLUDE IF ({res})" if grp.requirement_type == "EXCLUSION" else res
+            else:
+                joiner = f" {grp.operator} "
+                res = joiner.join(parts)
+            if grp.requirement_type == "EXCLUSION":
+                return f"EXCLUDE IF ({res})"
+            if not is_root and grp.operator != "NOT":
                 return f"({res})"
             return res
 

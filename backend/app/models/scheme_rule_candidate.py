@@ -33,7 +33,12 @@ from app.database import Base
 if TYPE_CHECKING:  # pragma: no cover
     from app.models.auth import UserAccount
     from app.models.scheme import SchemeMaster
-    from app.models.scheme_source import SchemeSourceDocument, SchemeSourceResource
+    from app.models.scheme_metadata_candidate import SchemeMetadataCandidate
+    from app.models.scheme_source import (
+        SchemeSourceContent,
+        SchemeSourceDocument,
+        SchemeSourceResource,
+    )
 
 # Canonical candidate review statuses
 CANDIDATE_STATUSES = (
@@ -49,6 +54,12 @@ EXTRACTION_METHODS = (
     "LLM",
     "NLP_RULE_BASED",
     "MANUAL",
+)
+
+VALIDATION_STATUSES = (
+    "VALID",
+    "NEEDS_REVIEW",
+    "INVALID",
 )
 
 
@@ -74,16 +85,22 @@ class SchemeRuleCandidate(Base):
             name="ck_rule_candidate_status",
         ),
         CheckConstraint(
-            "operator IN ('<','<=','>','>=','==','!=','IN')",
+            "operator IN ('<','<=','>','>=','==','!=','IN','NOT_IN','EXISTS','NOT_EXISTS',"
+            "'DATE_BEFORE','DATE_ON_OR_BEFORE','DATE_AFTER','DATE_ON_OR_AFTER','AST_BUNDLE')",
             name="ck_rule_candidate_operator",
         ),
         CheckConstraint(
-            "group_operator IN ('AND','OR')",
+            "group_operator IN ('AND','OR','NOT')",
             name="ck_rule_candidate_group_op",
+        ),
+        CheckConstraint(
+            "validation_status IS NULL OR validation_status IN ('VALID','NEEDS_REVIEW','INVALID')",
+            name="ck_rule_candidate_validation_status",
         ),
         Index("ix_rule_candidate_document", "source_document_id"),
         Index("ix_rule_candidate_scheme", "scheme_id"),
         Index("ix_rule_candidate_status", "status"),
+        Index("ix_rule_candidate_metadata_cand", "metadata_candidate_id"),
     )
 
     candidate_id: Mapped[uuid.UUID] = mapped_column(
@@ -178,6 +195,48 @@ class SchemeRuleCandidate(Base):
     # Raw extracted structure payload (retains full structured AST if nested)
     raw_extraction_payload: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
+    # Batch 3B: Unified AST bundle linkage, provenance, validation & history
+    normalized_content_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "tbl_scheme_source_content.content_id",
+            ondelete="SET NULL",
+            name="fk_rule_candidate_norm_content",
+        ),
+        nullable=True,
+    )
+    extracted_content_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "tbl_scheme_source_content.content_id",
+            ondelete="SET NULL",
+            name="fk_rule_candidate_ext_content",
+        ),
+        nullable=True,
+    )
+    metadata_candidate_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "tbl_scheme_metadata_candidate.candidate_id",
+            ondelete="SET NULL",
+            name="fk_rule_candidate_metadata_cand",
+        ),
+        nullable=True,
+    )
+    source_content_hash: Mapped[str | None] = mapped_column(String(64))
+    extraction_version: Mapped[str | None] = mapped_column(String(50))
+    ast_schema_version: Mapped[str | None] = mapped_column(String(30))
+    original_source_text: Mapped[str | None] = mapped_column(Text)
+    validation_status: Mapped[str | None] = mapped_column(
+        String(30), nullable=True, default="VALID"
+    )
+    validation_warnings: Mapped[list[Any] | None] = mapped_column(JSONB)
+    condition_provenance_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    candidate_version: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, default=1, server_default="1"
+    )
+    ast_history_json: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
+
     extracted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -193,6 +252,13 @@ class SchemeRuleCandidate(Base):
 
     # Relationships
     source_document: Mapped[SchemeSourceDocument] = relationship()
+    normalized_content: Mapped[SchemeSourceContent | None] = relationship(
+        foreign_keys=[normalized_content_id]
+    )
+    extracted_content: Mapped[SchemeSourceContent | None] = relationship(
+        foreign_keys=[extracted_content_id]
+    )
+    metadata_candidate: Mapped[SchemeMetadataCandidate | None] = relationship()
     scheme: Mapped[SchemeMaster | None] = relationship()
     resource: Mapped[SchemeSourceResource | None] = relationship()
     reviewer: Mapped[UserAccount | None] = relationship()

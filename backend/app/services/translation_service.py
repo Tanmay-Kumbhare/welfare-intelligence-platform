@@ -53,6 +53,12 @@ logger = logging.getLogger(__name__)
 
 _MEMORY_CACHE_MAX_ENTRIES = 4096
 _memory_translation_cache: OrderedDict[str, str] = OrderedDict()
+
+# Targeted natural-phrasing overrides for critical citizen-facing strings
+# where machine translation output can be improved without altering source English.
+_UI_TRANSLATION_OVERRIDES: Dict[tuple[str, str], str] = {
+    ("hi", "home.hero_title"): "जानें कौन-सी सरकारी योजनाएँ आपके लिए हैं।",
+}
 _memory_rate_buckets: dict[str, deque[float]] = {}
 _memory_usage_counters: dict[str, int] = {}
 
@@ -1108,7 +1114,12 @@ class TranslationService:
             fallback_reason = fallback_reason or "noop_provider"
 
         translations_out = {
-            key: lookup.get(src, src) for key, src in ui_sources.items()
+            key: (
+                _UI_TRANSLATION_OVERRIDES[(target_lang, key)]
+                if not fallback_used and (target_lang, key) in _UI_TRANSLATION_OVERRIDES
+                else lookup.get(src, src)
+            )
+            for key, src in ui_sources.items()
         }
         schemes_out = {
             sid: apply_translations_to_scheme_extract(s_ext, lookup)

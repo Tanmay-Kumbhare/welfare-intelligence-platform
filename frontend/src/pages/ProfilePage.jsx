@@ -69,7 +69,7 @@ const STEP_TITLE_KEYS = {
 function Row({ label, value, notranslate = false }) {
   const { t } = useLanguage();
   return (
-    <div className="flex flex-col sm:flex-row sm:justify-between gap-1 py-3 first:pt-0 last:pb-0">
+    <div className="flex flex-col sm:flex-row sm:justify-between gap-2 sm:gap-4 py-3.5 px-2 -mx-2 rounded-lg hover:bg-[#FAF8F3] transition-colors first:pt-1 last:pb-1">
       <dt className="text-xs font-medium text-ink-soft">{label}</dt>
       <dd className={`text-sm text-ink sm:text-end font-medium ${notranslate ? "notranslate" : ""}`} translate={notranslate ? "no" : undefined}>
         {value === null || value === undefined || value === "" ? (

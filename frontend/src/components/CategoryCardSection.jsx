@@ -127,7 +127,8 @@ export default function CategoryCardSection({ schemes, schemesWithRules }) {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+      <div className="w-screen relative left-1/2 -translate-x-1/2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-0">
         {CATEGORIES.map((cat) => {
           const Icon = cat.icon;
           const count = getSchemeCount(cat);
@@ -146,19 +147,19 @@ export default function CategoryCardSection({ schemes, schemesWithRules }) {
                   navigate(cat.targetUrl);
                 }
               }}
-              className="group relative overflow-hidden rounded-md border border-line bg-ink text-white cursor-pointer shadow-sm hover:shadow-md hover:border-accent transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent aspect-[16/11] flex flex-col justify-end p-5"
+              className="group relative overflow-hidden rounded-none border-0 bg-ink text-white cursor-pointer transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent aspect-[16/10] flex flex-col justify-end p-5 sm:p-6"
             >
               {/* Background Image with lazy loading */}
               <img
                 src={cat.image}
                 alt={catTitle}
                 loading="lazy"
-                className="absolute inset-0 h-full w-full object-cover object-center group-hover:scale-105 transition-transform duration-300 ease-out brightness-[0.85]"
+                className="absolute inset-0 h-full w-full object-cover object-[center_25%] group-hover:scale-105 transition-transform duration-300 ease-out brightness-[0.85]"
               />
 
               {/* Gradient overlay for readability */}
               <div
-                className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/55 to-black/15"
+                className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent"
                 aria-hidden="true"
               />
 
@@ -187,6 +188,7 @@ export default function CategoryCardSection({ schemes, schemesWithRules }) {
             </div>
           );
         })}
+        </div>
       </div>
     </section>
   );

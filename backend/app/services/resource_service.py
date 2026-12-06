@@ -26,8 +26,26 @@ from app.models.scheme_source import (
 # Documented session/tracking query parameters that MUST NOT participate in
 # resource identity (Task 1E normalization rule 6). MahaDBT deep URLs carry
 # an opaque `str=` token that rotates; a tokenized URL and its token-less
-# form are the same logical resource.
+# form are the same logical resource. Known analytics/tracking parameters
+# are stripped case-insensitively while preserving all meaningful and
+# repeated query parameters.
 SESSION_QUERY_PARAMS = ("str",)
+TRACKING_QUERY_PARAMS = (
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+    "fbclid",
+    "gclid",
+)
+RESOURCE_FETCH_METHODS = (
+    "HTTP_GET",
+    "API_GET",
+    "BROWSER_RENDER",
+    "MANUAL_UPLOAD",
+    "PDF_GET",
+)
 
 
 class ResourceError(Exception):
@@ -43,14 +61,15 @@ def normalize_resource_url(url: str) -> str:
     """
     Normalize a resource URL per the frozen Task 1E rules:
 
-      1. lowercase scheme and host
+      1. lowercase scheme and host (preserving path case)
       2. drop the default port (:80 for http, :443 for https)
       3. drop the fragment (#...)
       4. collapse the empty path (https://host == https://host/)
       5. strip a trailing slash on the last non-empty path segment
          (/schemes/ == /schemes)
-      6. drop documented session/tracking query params (str=); preserve all
-         other query components in their original order
+      6. drop documented session/tracking query params (str=, utm_*,
+         fbclid, gclid); preserve all meaningful and repeated query params
+         in their original order
 
     Deterministic: the same logical resource always produces the same string.
     """
@@ -60,6 +79,10 @@ def normalize_resource_url(url: str) -> str:
         raise ResourceError("resource_url must be an absolute http(s) URL")
 
     parsed = urlparse(url)
+    if parsed.username is not None or parsed.password is not None:
+        raise ResourceError("resource_url must not contain embedded credentials")
+    if not parsed.hostname:
+        raise ResourceError("resource_url must contain a valid hostname")
 
     scheme = parsed.scheme.lower()
     netloc = parsed.netloc.lower()
@@ -75,22 +98,83 @@ def normalize_resource_url(url: str) -> str:
 
     # Rules 4-5: collapse the path's trailing slash. The root path stays "/"
     # so "https://host" and "https://host/" are both represented as "/".
+    # Path case is preserved verbatim because government portals can be
+    # case-sensitive (e.g. ASP.NET/JSP routes).
     path = parsed.path or "/"
     if len(path) > 1 and path.endswith("/"):
         path = path.rstrip("/")
 
-    # Rule 6: drop documented session params, preserve everything else.
+    # Rule 6: drop documented session/tracking params, preserve everything else
+    # including repeated parameters (e.g. ?tag=a&tag=b).
     if parsed.query:
         kept = [
             (k, v)
             for k, v in parse_qsl(parsed.query, keep_blank_values=True)
-            if k not in SESSION_QUERY_PARAMS
+            if k not in SESSION_QUERY_PARAMS and k.lower() not in TRACKING_QUERY_PARAMS
         ]
         query = urlencode(kept)
     else:
         query = ""
 
     return urlunparse((scheme, netloc, path, "", query, ""))
+
+
+def canonicalize_source_url(url: str) -> str:
+    """Normalize a source base_url for canonical storage and comparison."""
+    return normalize_resource_url(url)[:500]
+
+
+def canonicalize_domain(url: str | None) -> str | None:
+    """Extract lowercase canonical hostname (no port) for duplicate-domain advisories."""
+    if not url:
+        return None
+    try:
+        parsed = urlparse(url.strip())
+    except ValueError:
+        return None
+    if not parsed.hostname:
+        return None
+    return parsed.hostname.lower().rstrip(".")
+
+
+async def find_domain_warnings(
+    db: AsyncSession,
+    base_url: str | None,
+    *,
+    exclude_source_id: uuid.UUID | None = None,
+) -> list[dict[str, str]]:
+    """Return non-blocking advisory matches sharing the same canonical domain.
+
+    A single government domain may legitimately host multiple departments or
+    schemes, so matching domains warn admins without enforcing uniqueness.
+    """
+    domain = canonicalize_domain(base_url)
+    if not domain:
+        return []
+    stmt = select(
+        SchemeSource.source_id,
+        SchemeSource.source_name,
+        SchemeSource.base_url,
+        SchemeSource.canonical_base_url,
+        SchemeSource.status,
+    )
+    if exclude_source_id is not None:
+        stmt = stmt.where(SchemeSource.source_id != exclude_source_id)
+    rows = (await db.execute(stmt)).all()
+    warnings: list[dict[str, str]] = []
+    for src_id, src_name, src_base, src_canonical, src_status in rows:
+        other_domain = canonicalize_domain(src_canonical or src_base)
+        if other_domain == domain:
+            warnings.append(
+                {
+                    "source_id": str(src_id),
+                    "source_name": src_name,
+                    "base_url": src_base or "",
+                    "status": src_status or "",
+                    "domain": domain,
+                }
+            )
+    return warnings
 
 
 def _utcnow() -> datetime:
@@ -122,6 +206,14 @@ class ResourceService:
                 f"status must be one of: {', '.join(RESOURCE_STATUSES)}"
             )
         return status
+
+    @staticmethod
+    def _validate_fetch_method(fetch_method: str) -> str:
+        if fetch_method not in RESOURCE_FETCH_METHODS:
+            raise ResourceError(
+                f"fetch_method must be one of: {', '.join(RESOURCE_FETCH_METHODS)}"
+            )
+        return fetch_method
 
     async def _require_source(self, source_id: uuid.UUID) -> SchemeSource:
         source = await self.db.get(SchemeSource, source_id)
@@ -174,6 +266,8 @@ class ResourceService:
         await self._require_source(source_id)
         self._validate_type(resource_type)
         self._validate_status(status)
+        if fetch_method is not None:
+            self._validate_fetch_method(fetch_method)
 
         normalized = normalize_resource_url(resource_url)
         await self._require_available_url(source_id, normalized)
@@ -227,6 +321,8 @@ class ResourceService:
             resource.resource_type = self._validate_type(resource_type)
         if status is not None:
             resource.status = self._validate_status(status)
+        if fetch_method is not None:
+            resource.fetch_method = self._validate_fetch_method(fetch_method)
 
         if resource_url is not None:
             normalized = normalize_resource_url(resource_url)

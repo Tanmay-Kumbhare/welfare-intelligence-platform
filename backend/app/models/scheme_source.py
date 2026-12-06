@@ -72,6 +72,18 @@ RESOURCE_STATUSES = ("ACTIVE", "INACTIVE", "RETIRED")
 # Canonical ingestion-item statuses (frozen Task 1E).
 INGESTION_ITEM_STATUSES = ("PENDING", "RUNNING", "SUCCEEDED", "FAILED", "SKIPPED")
 
+# Canonical scheme source org types (migration 0011).
+SCHEME_SOURCE_ORG_TYPES = (
+    "DEPARTMENT",
+    "COMMISSIONERATE",
+    "DIRECTORATE",
+    "BOARD",
+    "CORPORATION",
+    "MISSION",
+    "COMMISSION",
+    "PLATFORM",
+)
+
 
 class SchemeSource(Base):
     __tablename__ = "tbl_scheme_source"
@@ -80,6 +92,11 @@ class SchemeSource(Base):
             "source_type IN ('GOVERNMENT_API','GOVERNMENT_WEBSITE','GOVERNMENT_PORTAL',"
             "'GOVERNMENT_PDF','OTHER_AUTHORIZED_SOURCE')",
             name="ck_scheme_source_type",
+        ),
+        CheckConstraint(
+            "org_type IS NULL OR org_type IN ('DEPARTMENT','COMMISSIONERATE',"
+            "'DIRECTORATE','BOARD','CORPORATION','MISSION','COMMISSION','PLATFORM')",
+            name="ck_scheme_source_org_type",
         ),
         UniqueConstraint("source_name", name="uq_scheme_source_name"),
     )
@@ -90,7 +107,11 @@ class SchemeSource(Base):
     source_name: Mapped[str] = mapped_column(String(255), nullable=False)
     source_type: Mapped[str] = mapped_column(String(50), nullable=False)
     base_url: Mapped[str | None] = mapped_column(String(500))
+    canonical_base_url: Mapped[str | None] = mapped_column(String(500))
     authority_name: Mapped[str | None] = mapped_column(String(255))
+    precedence_rank: Mapped[int | None] = mapped_column(Integer)
+    fetch_policy: Mapped[str | None] = mapped_column(String(50))
+    org_type: Mapped[str | None] = mapped_column(String(50))
     # ACTIVE | INACTIVE | RETIRED
     status: Mapped[str] = mapped_column(String(20), default="ACTIVE")
     created_at: Mapped[datetime] = mapped_column(

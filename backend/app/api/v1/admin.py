@@ -46,6 +46,7 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime, timezone
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, EmailStr
@@ -84,6 +85,7 @@ from app.models.scheme_source import (
     RESOURCE_STATUSES,
     RESOURCE_TYPES,
     INGESTION_ITEM_STATUSES,
+    SCHEME_SOURCE_ORG_TYPES,
     SCHEME_SOURCE_TYPES,
     SchemeIngestionItem,
     SchemeIngestionRun,
@@ -118,7 +120,12 @@ from app.services.document_admin_service import (
     DocumentAdminService,
 )
 from app.services.ingestion_service import IngestionError, run_manual_fetch
-from app.services.resource_service import ResourceError, ResourceService
+from app.services.resource_service import (
+    ResourceError,
+    ResourceService,
+    canonicalize_source_url,
+    find_domain_warnings,
+)
 from app.services.rule_admin_service import RuleAdminError, RuleAdminService
 from app.services.rule_provenance_service import ProvenanceError, RuleProvenanceService
 from app.services.scheme_admin_service import SchemeAdminError, SchemeAdminService
@@ -2056,6 +2063,9 @@ class SourceCreate(BaseModel):
     base_url: str
     authority_name: str | None = None
     status: str = "ACTIVE"
+    org_type: str | None = None
+    precedence_rank: int | None = None
+    fetch_policy: str | None = None
 
 
 class SourceUpdate(BaseModel):
@@ -2064,6 +2074,9 @@ class SourceUpdate(BaseModel):
     base_url: str | None = None
     authority_name: str | None = None
     status: str | None = None
+    org_type: str | None = None
+    precedence_rank: int | None = None
+    fetch_policy: str | None = None
 
 
 class SourceOut(BaseModel):
@@ -2071,7 +2084,11 @@ class SourceOut(BaseModel):
     source_name: str
     source_type: str
     base_url: str | None = None
+    canonical_base_url: str | None = None
     authority_name: str | None = None
+    org_type: str | None = None
+    precedence_rank: int | None = None
+    fetch_policy: str | None = None
     status: str
     created_at: Any
     updated_at: Any | None = None
@@ -2083,6 +2100,7 @@ class SourceOut(BaseModel):
     last_run_at: Any | None = None
     last_success_at: Any | None = None
     last_failed_at: Any | None = None
+    domain_warnings: list[dict[str, str]] = []
 
 
 class SourceDetailOut(SourceOut):
@@ -2095,6 +2113,17 @@ def _require_source_type(value: str) -> str:
         raise HTTPException(
             status_code=400,
             detail=f"source_type must be one of: {', '.join(SCHEME_SOURCE_TYPES)}",
+        )
+    return value
+
+
+def _require_org_type(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if value not in SCHEME_SOURCE_ORG_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"org_type must be one of: {', '.join(SCHEME_SOURCE_ORG_TYPES)}",
         )
     return value
 
@@ -2122,6 +2151,16 @@ def _require_http_url(field: str, value: str | None) -> str:
     if not value.lower().startswith(("http://", "https://")):
         raise HTTPException(
             status_code=400, detail=f"{field} must be an absolute http(s) URL"
+        )
+    parsed = urlparse(value)
+    if parsed.username is not None or parsed.password is not None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{field} must not contain embedded credentials",
+        )
+    if not parsed.hostname:
+        raise HTTPException(
+            status_code=400, detail=f"{field} must contain a valid hostname"
         )
     if len(value) > 500:
         raise HTTPException(
@@ -2219,12 +2258,20 @@ async def admin_source_detail(
         ).all()
     }
 
+    domain_warnings = await find_domain_warnings(
+        db, source.canonical_base_url or source.base_url, exclude_source_id=source_id
+    )
+
     return SourceDetailOut(
         source_id=source.source_id,
         source_name=source.source_name,
         source_type=source.source_type,
         base_url=source.base_url,
+        canonical_base_url=source.canonical_base_url,
         authority_name=source.authority_name,
+        org_type=source.org_type,
+        precedence_rank=source.precedence_rank,
+        fetch_policy=source.fetch_policy,
         status=source.status,
         created_at=source.created_at,
         updated_at=source.updated_at,
@@ -2236,6 +2283,7 @@ async def admin_source_detail(
         last_run_at=last_run[2] if last_run else None,
         last_success_at=outcomes.get("COMPLETED"),
         last_failed_at=outcomes.get("FAILED"),
+        domain_warnings=domain_warnings,
     )
 
 
@@ -2392,7 +2440,11 @@ async def admin_list_sources(
             source_name=source.source_name,
             source_type=source.source_type,
             base_url=source.base_url,
+            canonical_base_url=source.canonical_base_url,
             authority_name=source.authority_name,
+            org_type=source.org_type,
+            precedence_rank=source.precedence_rank,
+            fetch_policy=source.fetch_policy,
             status=source.status,
             created_at=source.created_at,
             updated_at=source.updated_at,
@@ -2428,7 +2480,12 @@ async def admin_create_source(
     """
     name = _require_source_name(body.source_name)
     base_url = _require_http_url("base_url", body.base_url)
+    try:
+        canonical_base_url = canonicalize_source_url(base_url)
+    except ResourceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     _require_source_type(body.source_type)
+    org_type = _require_org_type(body.org_type)
     if body.status not in ("ACTIVE", "INACTIVE", "RETIRED"):
         raise HTTPException(status_code=400, detail="status must be ACTIVE, INACTIVE, or RETIRED")
     if await _source_name_conflict(db, name):
@@ -2441,7 +2498,11 @@ async def admin_create_source(
         source_name=name,
         source_type=body.source_type,
         base_url=base_url,
+        canonical_base_url=canonical_base_url,
         authority_name=body.authority_name,
+        org_type=org_type,
+        precedence_rank=body.precedence_rank,
+        fetch_policy=body.fetch_policy,
         status=body.status,
     )
     db.add(source)
@@ -2455,6 +2516,10 @@ async def admin_create_source(
             detail="A source with this name already exists",
         ) from None
 
+    domain_warnings = await find_domain_warnings(
+        db, canonical_base_url, exclude_source_id=source.source_id
+    )
+
     await AdminAuditService(db).record(
         actor=admin,
         action="SOURCE_CREATED",
@@ -2467,12 +2532,17 @@ async def admin_create_source(
         source_name=source.source_name,
         source_type=source.source_type,
         base_url=source.base_url,
+        canonical_base_url=source.canonical_base_url,
         authority_name=source.authority_name,
+        org_type=source.org_type,
+        precedence_rank=source.precedence_rank,
+        fetch_policy=source.fetch_policy,
         status=source.status,
         created_at=source.created_at,
         updated_at=source.updated_at,
         document_count=0,
         resource_count=0,
+        domain_warnings=domain_warnings,
     )
 
 
@@ -2512,8 +2582,18 @@ async def admin_update_source(
         source.source_name = name
     if body.base_url is not None:
         source.base_url = _require_http_url("base_url", body.base_url)
+        try:
+            source.canonical_base_url = canonicalize_source_url(source.base_url)
+        except ResourceError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     if body.authority_name is not None:
         source.authority_name = body.authority_name
+    if body.org_type is not None:
+        source.org_type = _require_org_type(body.org_type)
+    if body.precedence_rank is not None:
+        source.precedence_rank = body.precedence_rank
+    if body.fetch_policy is not None:
+        source.fetch_policy = body.fetch_policy
     if body.status is not None:
         source.status = body.status
 
@@ -2528,6 +2608,10 @@ async def admin_update_source(
     # updated_at is server-generated (onupdate); reload it inside the async
     # session so response serialization never triggers a lazy load.
     await db.refresh(source)
+
+    domain_warnings = await find_domain_warnings(
+        db, source.canonical_base_url or source.base_url, exclude_source_id=source_id
+    )
 
     # Status transitions get their own audit action; every other edit stays
     # SOURCE_UPDATED with a full before/after snapshot either way.
@@ -2550,10 +2634,15 @@ async def admin_update_source(
         source_name=source.source_name,
         source_type=source.source_type,
         base_url=source.base_url,
+        canonical_base_url=source.canonical_base_url,
         authority_name=source.authority_name,
+        org_type=source.org_type,
+        precedence_rank=source.precedence_rank,
+        fetch_policy=source.fetch_policy,
         status=source.status,
         created_at=source.created_at,
         updated_at=source.updated_at,
+        domain_warnings=domain_warnings,
     )
 
 
@@ -2569,6 +2658,7 @@ class ResourceCreate(BaseModel):
     resource_type: str
     language: str | None = None
     status: str = "ACTIVE"
+    fetch_method: str | None = None
     is_application_portal: bool = False
     notes: str | None = None
 
@@ -2586,6 +2676,7 @@ class ResourceUpdate(BaseModel):
     resource_type: str | None = None
     language: str | None = None
     status: str | None = None
+    fetch_method: str | None = None
     is_application_portal: bool | None = None
     notes: str | None = None
 
@@ -2657,6 +2748,7 @@ async def _create_resource(
             resource_type=body.resource_type,
             language=body.language,
             status=body.status,
+            fetch_method=body.fetch_method,
             is_application_portal=body.is_application_portal,
             notes=body.notes,
         )
@@ -2846,6 +2938,7 @@ async def admin_update_resource(
             resource_type=body.resource_type,
             language=body.language,
             status=body.status,
+            fetch_method=body.fetch_method,
             is_application_portal=body.is_application_portal,
             notes=body.notes,
         )
@@ -2917,6 +3010,7 @@ async def admin_retire_resource(
 @router.post("/sources/{source_id}/fetch")
 async def admin_fetch_source(
     source_id: uuid.UUID,
+    force: bool = Query(default=False),
     admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -2925,6 +3019,7 @@ async def admin_fetch_source(
     One ingestion ITEM per ACTIVE resource (or the source base_url when the
     registry has no active resources yet). Each item stores status, HTTP
     evidence and the snapshot it produced; run counters aggregate them.
+    Unchanged snapshots (matching SHA-256) are skipped unless ``force=true``.
     Never modifies scheme or rule data — the run stops at the raw snapshot
     layer by design. The attempt (including a failed fetch) is audited with
     its outcome and run summary.
@@ -2953,10 +3048,11 @@ async def admin_fetch_source(
 
     before = source_state(source)
     try:
-        run = await run_manual_fetch(db, source)
+        run = await run_manual_fetch(db, source, force=force)
     except IngestionError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+    skipped_unchanged = getattr(run, "_skipped_unchanged", 0)
     await AdminAuditService(db).record(
         actor=admin,
         action="SOURCE_FETCHED",
@@ -2967,6 +3063,8 @@ async def admin_fetch_source(
             "ingestion_run_id": str(run.ingestion_run_id),
             "status": run.status,
             "records_created": run.records_created,
+            "skipped_unchanged": skipped_unchanged,
+            "force": force,
             "error_summary": run.error_summary,
         },
         outcome=OUTCOME_SUCCESS if run.status == "COMPLETED" else OUTCOME_FAILED,
@@ -2980,6 +3078,70 @@ async def admin_fetch_source(
         "records_discovered": run.records_discovered,
         "records_created": run.records_created,
         "records_failed": run.records_failed,
+        "skipped_unchanged": skipped_unchanged,
+        "completed_at": run.completed_at,
+    }
+
+
+@router.post("/resources/{resource_id}/fetch")
+async def admin_fetch_resource(
+    resource_id: uuid.UUID,
+    force: bool = Query(default=False),
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Trigger one manual ingestion run scoped to a single ACTIVE resource.
+
+    Reuses ``run_manual_fetch`` so SSRF/DNS-rebinding checks, size limits,
+    SHA-256 idempotency, and audit evidence behave identically to source-wide
+    fetches without duplicating ingestion logic.
+    """
+    resource = await db.get(SchemeSourceResource, resource_id)
+    if resource is None:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    source = await db.get(SchemeSource, resource.source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="Source not found")
+    if resource.status != "ACTIVE":
+        raise HTTPException(status_code=400, detail="Resource is not ACTIVE")
+    if source.status != "ACTIVE":
+        raise HTTPException(status_code=400, detail="Source is not ACTIVE")
+
+    before = resource_state(resource)
+    try:
+        run = await run_manual_fetch(db, source, resources=[resource], force=force)
+    except IngestionError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    skipped_unchanged = getattr(run, "_skipped_unchanged", 0)
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="RESOURCE_FETCHED",
+        entity_type="SOURCE_RESOURCE",
+        entity_id=resource_id,
+        before=before,
+        after={
+            "ingestion_run_id": str(run.ingestion_run_id),
+            "source_id": str(source.source_id),
+            "status": run.status,
+            "records_created": run.records_created,
+            "skipped_unchanged": skipped_unchanged,
+            "force": force,
+            "error_summary": run.error_summary,
+        },
+        outcome=OUTCOME_SUCCESS if run.status == "COMPLETED" else OUTCOME_FAILED,
+    )
+
+    return {
+        "ingestion_run_id": run.ingestion_run_id,
+        "source_id": source.source_id,
+        "resource_id": resource.resource_id,
+        "status": run.status,
+        "error_summary": run.error_summary,
+        "records_discovered": run.records_discovered,
+        "records_created": run.records_created,
+        "records_failed": run.records_failed,
+        "skipped_unchanged": skipped_unchanged,
         "completed_at": run.completed_at,
     }
 

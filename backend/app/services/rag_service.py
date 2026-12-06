@@ -7,6 +7,7 @@ import hashlib
 import logging
 import threading
 import uuid
+import weakref
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -35,6 +36,9 @@ _embedder_init_lock = threading.Lock()
 _embedder_infer_lock = threading.Lock()
 _embedder_instance: Any = None
 _embedder_model_name: Optional[str] = None
+_pg_iterative_scan_supported: weakref.WeakKeyDictionary[Any, bool] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def _get_embedder():
@@ -365,75 +369,192 @@ async def _rewrite_query(query: str, history: Sequence[Dict[str, str]]) -> str:
         return query
 
 
+def _get_postgres_bind(db: AsyncSession) -> Any:
+    """Return the bound SQLAlchemy engine/connection if dialect is PostgreSQL, else None."""
+    try:
+        bind = db.get_bind()
+    except Exception:
+        bind = getattr(db, "bind", None)
+    dialect = getattr(bind, "dialect", None)
+    name = getattr(dialect, "name", None)
+    if isinstance(name, str) and name.startswith("postgresql"):
+        return bind
+    return None
+
+
+def _is_unsupported_guc_error(exc: Exception) -> bool:
+    """Return True only when PostgreSQL rejects an unknown/unsupported GUC (e.g. pgvector < 0.8)."""
+    orig = getattr(exc, "orig", exc)
+    sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    if sqlstate in {"42704", "22023"}:
+        return True
+    msg = str(orig).lower()
+    return "unrecognized configuration parameter" in msg and "hnsw.iterative_scan" in msg
+
+
+async def _enable_hnsw_iterative_scan(db: AsyncSession) -> None:
+    """Set pgvector iterative scan transaction-locally on PostgreSQL to avoid post-filter starvation."""
+    bind = _get_postgres_bind(db)
+    if bind is None:
+        return
+
+    try:
+        cached = _pg_iterative_scan_supported.get(bind)
+    except TypeError:
+        cached = None
+
+    if cached is False:
+        return
+
+    if cached is True:
+        await db.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+        return
+
+    # First encounter for this bind: probe inside a SAVEPOINT so an older pgvector
+    # (which raises SQLSTATE 42704 on hnsw.iterative_scan) never aborts the outer tx.
+    try:
+        async with db.begin_nested():
+            await db.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+        try:
+            _pg_iterative_scan_supported[bind] = True
+        except TypeError:
+            pass
+    except Exception as exc:
+        if _is_unsupported_guc_error(exc):
+            logger.warning(
+                "PostgreSQL server does not support pgvector hnsw.iterative_scan; "
+                "falling back to default HNSW scan behavior (%s).",
+                type(exc).__name__,
+            )
+            try:
+                _pg_iterative_scan_supported[bind] = False
+            except TypeError:
+                pass
+            return
+        raise
+
+
+def _build_hybrid_retrieval_sql(*, filter_by_scheme: bool) -> Any:
+    """Build single-round-trip hybrid vector + keyword + RRF SQL statement."""
+    scheme_clause = "AND scheme_id = CAST(:scheme_id AS uuid)" if filter_by_scheme else ""
+    return text(
+        f"""
+        WITH q AS (
+            SELECT CAST(:qvec AS vector) AS qvec,
+                   websearch_to_tsquery('english', :q) AS tsq
+        ),
+        vec AS (
+            SELECT v.chunk_id,
+                   ROW_NUMBER() OVER (ORDER BY v.dist ASC, v.chunk_id ASC) AS v_rank
+            FROM (
+                SELECT chunk_id,
+                       (embedding <=> (SELECT qvec FROM q)) AS dist
+                FROM tbl_rag_document_chunks
+                WHERE COALESCE((chunk_metadata->>'is_active')::boolean, true) = true
+                  {scheme_clause}
+                ORDER BY embedding <=> (SELECT qvec FROM q)
+                LIMIT 15
+            ) v
+        ),
+        kw AS (
+            SELECT k.chunk_id,
+                   ROW_NUMBER() OVER (ORDER BY k.kw_score DESC, k.chunk_id ASC) AS k_rank
+            FROM (
+                SELECT chunk_id,
+                       ts_rank_cd(tsv, (SELECT tsq FROM q)) AS kw_score
+                FROM tbl_rag_document_chunks
+                WHERE COALESCE((chunk_metadata->>'is_active')::boolean, true) = true
+                  {scheme_clause}
+                  AND tsv @@ (SELECT tsq FROM q)
+                ORDER BY kw_score DESC, chunk_id ASC
+                LIMIT 15
+            ) k
+        ),
+        fused AS (
+            SELECT COALESCE(vec.chunk_id, kw.chunk_id) AS chunk_id,
+                   vec.v_rank,
+                   kw.k_rank,
+                   (
+                       COALESCE(1.0 / (60 + vec.v_rank), 0.0)
+                       + COALESCE(1.0 / (60 + kw.k_rank), 0.0)
+                   ) AS rrf_score
+            FROM vec
+            FULL OUTER JOIN kw ON vec.chunk_id = kw.chunk_id
+        )
+        SELECT c.chunk_id,
+               c.scheme_id,
+               c.chunk_type,
+               c.parent_text,
+               c.chunk_metadata,
+               f.rrf_score
+        FROM fused f
+        JOIN tbl_rag_document_chunks c ON c.chunk_id = f.chunk_id
+        ORDER BY f.rrf_score DESC,
+                 COALESCE(f.v_rank, 999999) ASC,
+                 COALESCE(f.k_rank, 999999) ASC,
+                 f.chunk_id ASC
+        """
+    )
+
+
+_HYBRID_RETRIEVE_SQL_GLOBAL = _build_hybrid_retrieval_sql(filter_by_scheme=False)
+_HYBRID_RETRIEVE_SQL_BY_SCHEME = _build_hybrid_retrieval_sql(filter_by_scheme=True)
+
+
 async def retrieve_chunks(
-    db: AsyncSession, query: str, top_k: int = 5
+    db: AsyncSession,
+    query: str,
+    top_k: int = 5,
+    scheme_id: Optional[uuid.UUID] = None,
 ) -> List[Dict[str, Any]]:
-    """Hybrid search: pgvector cosine similarity + PostgreSQL tsvector fused via RRF."""
+    """Hybrid search: single-round-trip pgvector cosine + tsvector RRF fusion."""
+    if top_k <= 0:
+        return []
+
+    normalized_scheme_id: Optional[uuid.UUID] = None
+    if scheme_id is not None:
+        normalized_scheme_id = (
+            scheme_id if isinstance(scheme_id, uuid.UUID) else uuid.UUID(str(scheme_id))
+        )
+
     query_vec = (await _embed_texts_async([query]))[0]
     vec_literal = "[" + ",".join(f"{v:.6f}" for v in query_vec) + "]"
 
-    # 1. Vector search (top 15 active chunks)
-    vec_sql = text(
-        """
-        SELECT chunk_id, scheme_id, chunk_type, parent_text, chunk_metadata,
-               1 - (embedding <=> CAST(:qvec AS vector)) AS sim
-        FROM tbl_rag_document_chunks
-        WHERE COALESCE((chunk_metadata->>'is_active')::boolean, true) = true
-        ORDER BY embedding <=> CAST(:qvec AS vector)
-        LIMIT 15
-        """
-    )
-    vec_rows = (await db.execute(vec_sql, {"qvec": vec_literal})).mappings().all()
+    await _enable_hnsw_iterative_scan(db)
 
-    # 2. Keyword / BM25-style tsvector search (top 15)
-    kw_sql = text(
-        """
-        SELECT chunk_id, scheme_id, chunk_type, parent_text, chunk_metadata,
-               ts_rank_cd(tsv, websearch_to_tsquery('english', :q)) AS kw_score
-        FROM tbl_rag_document_chunks
-        WHERE COALESCE((chunk_metadata->>'is_active')::boolean, true) = true
-          AND tsv @@ websearch_to_tsquery('english', :q)
-        ORDER BY kw_score DESC
-        LIMIT 15
-        """
-    )
-    kw_rows = (await db.execute(kw_sql, {"q": query})).mappings().all()
+    params: Dict[str, Any] = {"qvec": vec_literal, "q": query}
+    if normalized_scheme_id is not None:
+        stmt = _HYBRID_RETRIEVE_SQL_BY_SCHEME
+        params["scheme_id"] = str(normalized_scheme_id)
+    else:
+        stmt = _HYBRID_RETRIEVE_SQL_GLOBAL
 
-    # 3. Reciprocal Rank Fusion (RRF)
-    rrf_scores: Dict[str, float] = {}
-    row_map: Dict[str, Dict[str, Any]] = {}
-
-    for rank, row in enumerate(vec_rows, start=1):
-        cid = str(row["chunk_id"])
-        rrf_scores[cid] = rrf_scores.get(cid, 0.0) + 1.0 / (60 + rank)
-        row_map[cid] = dict(row)
-
-    for rank, row in enumerate(kw_rows, start=1):
-        cid = str(row["chunk_id"])
-        rrf_scores[cid] = rrf_scores.get(cid, 0.0) + 1.0 / (60 + rank)
-        row_map.setdefault(cid, dict(row))
-
-    ranked_ids = sorted(rrf_scores.keys(), key=lambda cid: rrf_scores[cid], reverse=True)
+    rows = (await db.execute(stmt, params)).mappings().all()
 
     # Deduplicate by parent_text (Small-to-Big retrieval)
     results: List[Dict[str, Any]] = []
     seen_parents: set[str] = set()
-    for cid in ranked_ids:
-        item = row_map[cid]
+    for rank, item in enumerate(rows, start=1):
         parent = item["parent_text"]
         if parent in seen_parents:
             continue
         seen_parents.add(parent)
         meta = item.get("chunk_metadata") or {}
+        raw_rrf = item.get("rrf_score")
+        rrf_val = (
+            round(float(raw_rrf), 5)
+            if raw_rrf is not None
+            else round(1.0 / (60 + rank), 5)
+        )
         results.append(
             {
-                "chunk_id": cid,
+                "chunk_id": str(item["chunk_id"]),
                 "scheme_id": str(item["scheme_id"]) if item.get("scheme_id") else None,
                 "scheme_name": meta.get("scheme_name", "General"),
                 "official_url": meta.get("official_url", ""),
                 "chunk_type": item.get("chunk_type", "overview"),
                 "parent_text": parent,
-                "rrf_score": round(rrf_scores[cid], 5),
+                "rrf_score": rrf_val,
             }
         )
         if len(results) >= top_k:

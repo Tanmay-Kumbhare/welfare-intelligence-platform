@@ -71,12 +71,14 @@ from app.services.scheme_metadata_extraction_service import (
     _ground_evidence_in_text,
     _parse_date_candidate,
     _parse_page_slices,
+    _verify_evidence_detailed,
 )
 from app.utils.http_client import get_shared_async_client
 
 logger = logging.getLogger(__name__)
 
-AST_EXTRACTION_VERSION = "ast-extract-v1"
+AST_EXTRACTION_VERSION = "ast-extract-v2"
+VALIDATION_VERSION = "ast-validate-v1"
 AST_SCHEMA_VERSION = "ast-v2"
 _MAX_LLM_CHUNK_CHARS = 12000
 
@@ -508,6 +510,181 @@ def _normalize_condition_value_and_unit(
     return norm_s, unit_clean, val_status, warnings
 
 
+_PARAM_EVIDENCE_CUES: dict[str, tuple[str, ...]] = {
+    "age": ("age", "aged", "years", "yrs"),
+    "date_of_birth": ("birth", "dob", "born"),
+    "annual_income": ("income", "lakh", "crore", "rs", "inr", "rupees", "₹", "annum", "annual", "year"),
+    "monthly_income": ("income", "month", "monthly", "rs", "inr", "₹"),
+    "state": ("resident", "reside", "residing", "domicile", "state"),
+    "district": ("district",),
+    "area_type": ("rural", "urban", "semi-urban", "semi urban"),
+    "social_category": ("category", "caste", "community", "sc", "st", "obc", "ews", "sebc", "vjnt", "sbc", "open", "general", "gen", "minority"),
+    "education_level": ("education", "qualification", "graduate", "undergraduate", "postgraduate", "post-graduate", "secondary", "matric", "hsc", "ssc", "10th", "12th", "primary", "illiterate"),
+    "currently_studying": ("studying", "enrolled", "student", "pursuing", "regular"),
+    "is_bpl_card_holder": ("bpl", "poverty"),
+    "poverty_category": ("bpl", "apl", "aay", "poverty"),
+    "is_income_tax_payer": ("tax", "taxpayer", "tax payer"),
+    "scholarship_currently_received": ("scholarship", "fellowship", "stipend"),
+    "disability_status": ("disability", "disabled", "pwd", "divyang", "handicap"),
+    "disability_percentage": ("disability", "disabled", "pwd", "divyang", "%", "percent"),
+    "gender": ("woman", "women", "female", "girl", "girls", "male", "men", "gender"),
+    "marital_status": ("widow", "widowed", "married", "single", "divorced", "marital"),
+    "land_holding_size": ("land", "acre", "hectare", "ha"),
+    "employment_status": ("employed", "unemployed", "self-employed", "employment", "retired"),
+}
+
+
+def _check_evidence_supports_condition(
+    spec: CanonicalParamSpec,
+    operator: str,
+    norm_val: str,
+    evidence_text: str,
+) -> tuple[bool, str | None]:
+    """
+    Verify that cited ``evidence_text`` plausibly supports this specific condition
+    so evidence copied verbatim from an unrelated sentence cannot silently pass.
+    """
+    ev_low = (evidence_text or "").lower()
+    if not ev_low:
+        return False, "Missing evidence text."
+
+    cues = _PARAM_EVIDENCE_CUES.get(spec.name, (spec.name.replace("_", " "),))
+    has_cue = any(cue in ev_low for cue in cues)
+
+    if spec.dtype == "numeric" and operator not in _EXISTENCE_OPERATORS and operator not in _MEMBERSHIP_OPERATORS:
+        target = normalize_number(norm_val)
+        # Collect numeric tokens (including lakh/crore/thousand phrases) present in evidence
+        ev_nums: list[float] = []
+        for m in re.finditer(r"(\d+(?:,\d+)*(?:\.\d+)?)\s*(lakh|lac|crore|cr|thousand|k)?", ev_low):
+            phrase = m.group(0).strip()
+            parsed = normalize_number(phrase)
+            if parsed is not None:
+                ev_nums.append(parsed)
+        if target is not None and ev_nums:
+            matched_num = any(abs(n - target) <= max(1e-3, 1e-3 * abs(target)) for n in ev_nums)
+            if not matched_num and not has_cue:
+                return (
+                    False,
+                    f"Evidence '{evidence_text[:60]}' lacks both numeric value {norm_val} and cues for '{spec.name}'.",
+                )
+            if not matched_num:
+                return (
+                    False,
+                    f"Evidence '{evidence_text[:60]}' mentions cue for '{spec.name}' but does not contain threshold {norm_val}.",
+                )
+        elif not has_cue:
+            return (
+                False,
+                f"Evidence '{evidence_text[:60]}' appears unrelated to numeric parameter '{spec.name}'.",
+            )
+    elif spec.dtype == "string" and operator not in _EXISTENCE_OPERATORS:
+        tokens = [t.strip().lower() for t in norm_val.split(",") if t.strip()]
+        if spec.name == "social_category":
+            tokens_plus = set(tokens)
+            if "gen" in tokens_plus:
+                tokens_plus.update({"open", "general"})
+            if not any(tok in ev_low for tok in tokens_plus) and not has_cue:
+                return (
+                    False,
+                    f"Evidence '{evidence_text[:60]}' does not support '{spec.name}={norm_val}'.",
+                )
+        elif spec.name in ("education_level", "current_education_level", "highest_education_level"):
+            if not has_cue:
+                return (
+                    False,
+                    f"Evidence '{evidence_text[:60]}' does not mention education qualification '{norm_val}'.",
+                )
+        else:
+            if not any(tok in ev_low for tok in tokens) and not has_cue:
+                return (
+                    False,
+                    f"Evidence '{evidence_text[:60]}' does not mention '{norm_val}' or '{spec.name}'.",
+                )
+    elif spec.dtype == "boolean":
+        if not has_cue:
+            return (
+                False,
+                f"Evidence '{evidence_text[:60]}' appears unrelated to boolean condition '{spec.name}'.",
+            )
+
+    return True, None
+
+
+def _calibrate_condition_confidence(
+    *,
+    raw_confidence: float | None,
+    extraction_method: str,
+    match_quality: str,
+    page_mismatch: bool,
+    engine_supported: bool,
+    condition_warnings: list[str],
+    has_unrelated_evidence: bool,
+    is_modified: bool,
+) -> tuple[float | None, dict[str, Any]]:
+    """
+    Compute defensible, explainable per-condition confidence strictly decoupled
+    from validation_status — never blindly trusting high LLM self-scores.
+    """
+    if match_quality in ("MISSING", "UNVERIFIED"):
+        if is_modified:
+            return None, {"mode": "MANUAL_UNGROUNDED", "base": None}
+        return 0.0, {"mode": match_quality, "base": 0.0}
+
+    # Cap LLM self-reported confidence cleanly; deterministic fallback starts at 0.88
+    if raw_confidence is not None:
+        base = min(max(0.0, float(raw_confidence)), 0.92)
+    else:
+        base = 0.88 if extraction_method == "NLP_RULE_BASED" else 0.80
+
+    penalties: list[tuple[str, float]] = []
+    if match_quality == "FUZZY":
+        base = min(base, 0.72)
+        penalties.append(("fuzzy_evidence_match", -0.12))
+        base -= 0.12
+    if page_mismatch:
+        penalties.append(("page_reference_mismatch", -0.20))
+        base -= 0.20
+    if not engine_supported:
+        penalties.append(("non_engine_registry_parameter", -0.18))
+        base -= 0.18
+    if has_unrelated_evidence:
+        penalties.append(("unrelated_evidence_warning", -0.30))
+        base -= 0.30
+    elif condition_warnings:
+        # Cap extra deduction for unit/vocabulary warnings cleanly
+        penalties.append(("condition_warnings", -0.12))
+        base -= 0.12
+
+    final_score = round(max(0.0, min(0.95, base)), 3)
+    return final_score, {
+        "match_quality": match_quality,
+        "penalties": [{"reason": r, "delta": d} for r, d in penalties],
+        "final": final_score,
+    }
+
+
+def _values_overlap_for_contradiction(
+    op_elig: str,
+    val_elig: str,
+    op_excl: str,
+    val_excl: str,
+) -> bool:
+    """Detect unavoidable overlap between an ELIGIBILITY condition and an EXCLUSION condition."""
+    if op_elig == "==" and op_excl == "==":
+        return val_elig.strip().upper() == val_excl.strip().upper()
+    if op_elig == "==" and op_excl == "IN":
+        items = {x.strip().upper() for x in val_excl.split(",") if x.strip()}
+        return val_elig.strip().upper() in items
+    if op_elig == "IN" and op_excl == "==":
+        items = {x.strip().upper() for x in val_elig.split(",") if x.strip()}
+        return val_excl.strip().upper() in items
+    if op_elig == "IN" and op_excl == "IN":
+        a = {x.strip().upper() for x in val_elig.split(",") if x.strip()}
+        b = {x.strip().upper() for x in val_excl.split(",") if x.strip()}
+        return bool(a and a.issubset(b))
+    return False
+
+
 def validate_and_ground_ast(
     tree: dict[str, Any] | LLMAstGroupInput | CandidateGroup,
     *,
@@ -517,17 +694,21 @@ def validate_and_ground_ast(
     ext_row: SchemeSourceContent | None,
     extraction_method: str,
     require_grounded_evidence: bool = True,
+    fail_on_ungrounded: bool = True,
     base_warnings: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], str, float | None]:
     """
-    Validate complete nested AST against:
-      - ``MAX_AST_DEPTH`` (30)
-      - ``AND | OR | NOT`` + unary ``NOT`` constraint + ``ELIGIBILITY | EXCLUSION``
-      - Canonical parameter vocabulary, operators, types & units
-      - Source evidence grounding against ``NORMALIZED`` + ``EXTRACTED_TEXT`` alignment
-      - Sibling/conjunctive conflict detection
+    Harden & validate complete nested AST against:
+      - ``MAX_AST_DEPTH`` (30) and ``AND | OR | NOT`` / ``ELIGIBILITY | EXCLUSION`` grammar
+      - Canonical parameter vocabulary, operators, typed values & units
+      - Exact single-page evidence grounding, page-number verification, content ID
+        linkage, condition-to-evidence semantic check, and ``EXTRACTED_TEXT`` alignment
+      - Contradiction & ambiguity detection (age, income, dates, AND/OR,
+        ELIGIBILITY vs EXCLUSION, negation, missing income period, land units)
+      - Calibrated, explainable confidence separate from ``validation_status``
 
-    Returns ``(canonical_tree_dict, condition_provenance_json, all_warnings, validation_status, avg_confidence)``.
+    When ``fail_on_ungrounded=False`` (diagnostic/revalidation mode), ungrounded or
+    contradictory conditions are flagged ``INVALID`` instead of raising 400.
     """
     norm_pages = _parse_page_slices(normalized_text, norm_row.page_map_json)
     ext_pages = (
@@ -546,10 +727,50 @@ def validate_and_ground_ast(
 
     condition_provenance: dict[str, Any] = {}
     all_warnings: list[dict[str, Any]] = list(base_warnings or [])
-    confidences: list[float] = []
-    conjunctive_bounds: dict[str, list[tuple[str, str, str]]] = {}
 
-    def _walk(node: Any, depth: int, in_or_branch: bool) -> dict[str, Any]:
+    # Validate content ownership linkage
+    if norm_row.source_document_id != doc.source_document_id:
+        all_warnings.append(
+            {
+                "code": "CONTENT_LINKAGE_MISMATCH",
+                "severity": "CRITICAL",
+                "detail": "NORMALIZED content belongs to a different source_document_id.",
+            }
+        )
+    if ext_row is not None and ext_row.source_document_id != doc.source_document_id:
+        all_warnings.append(
+            {
+                "code": "CONTENT_LINKAGE_MISMATCH",
+                "severity": "CRITICAL",
+                "detail": "EXTRACTED_TEXT content belongs to a different source_document_id.",
+            }
+        )
+    if (
+        ext_row is not None
+        and norm_row.source_content_id is not None
+        and norm_row.source_content_id != ext_row.content_id
+    ):
+        all_warnings.append(
+            {
+                "code": "CONTENT_LINKAGE_MISMATCH",
+                "severity": "HIGH",
+                "detail": "NORMALIZED source_content_id does not match EXTRACTED_TEXT content_id.",
+            }
+        )
+
+    # Track conjunctive ELIGIBILITY conditions, unary NOT conditions, and EXCLUSION conditions
+    elig_conjunctive: dict[str, list[dict[str, Any]]] = {}
+    elig_negated: list[dict[str, Any]] = []
+    excl_conditions: list[dict[str, Any]] = []
+    per_branch_contradictions: list[dict[str, Any]] = []
+
+    def _walk(
+        node: Any,
+        depth: int,
+        in_or_branch: bool,
+        negated: bool,
+        in_exclusion: bool,
+    ) -> dict[str, Any]:
         if depth > MAX_AST_DEPTH:
             raise EligibilityAstExtractionError(
                 f"Maximum AST depth exceeded ({MAX_AST_DEPTH}).",
@@ -600,10 +821,54 @@ def validate_and_ground_ast(
                     status_code=400,
                 )
 
-            next_in_or = in_or_branch or (log_op == "OR") or (log_op == "NOT") or (req_type == "EXCLUSION")
+            next_in_or = in_or_branch or (log_op == "OR")
+            next_negated = (not negated) if log_op == "NOT" else negated
+            next_excl = in_exclusion or (req_type == "EXCLUSION")
             built_children = [
-                _walk(child, depth + 1, next_in_or) for child in raw_children
+                _walk(child, depth + 1, next_in_or, next_negated, next_excl)
+                for child in raw_children
             ]
+
+            # Check immediate OR contradiction/redundancy such as (P == X) OR NOT(P == X)
+            if log_op == "OR" and len(built_children) >= 2:
+                pos_sigs: set[tuple[str, str, str]] = set()
+                neg_sigs: set[tuple[str, str, str]] = set()
+                for bch in built_children:
+                    if bch.get("type") == "condition":
+                        pos_sigs.add((bch["parameter_name"], bch["operator"], str(bch["required_value"])))
+                    elif bch.get("type") == "group" and bch.get("operator") == "NOT" and len(bch.get("children", [])) == 1:
+                        inner = bch["children"][0]
+                        if inner.get("type") == "condition":
+                            neg_sigs.add((inner["parameter_name"], inner["operator"], str(inner["required_value"])))
+                if pos_sigs & neg_sigs:
+                    per_branch_contradictions.append(
+                        {
+                            "code": "AMBIGUOUS_OR_TAUTOLOGY",
+                            "severity": "MEDIUM",
+                            "detail": f"OR group mixes complementary conditions and their negation: {sorted(pos_sigs & neg_sigs)}",
+                        }
+                    )
+
+            # Check immediate sub-conjunction contradiction inside an OR branch
+            if log_op == "AND" and in_or_branch:
+                local_bounds: dict[str, list[tuple[str, str]]] = {}
+                for bch in built_children:
+                    if bch.get("type") == "condition":
+                        local_bounds.setdefault(bch["parameter_name"], []).append(
+                            (bch["operator"], str(bch["required_value"]))
+                        )
+                for l_param, l_entries in local_bounds.items():
+                    eq_set = {v for o, v in l_entries if o == "=="}
+                    if len(eq_set) > 1:
+                        per_branch_contradictions.append(
+                            {
+                                "code": "CONFLICTING_BRANCH_CONDITIONS",
+                                "severity": "CRITICAL",
+                                "parameter_name": l_param,
+                                "detail": f"Contradictory equality values on '{l_param}' inside AND branch: {sorted(eq_set)}",
+                            }
+                        )
+
             gid = str(node.get("node_id") or uuid.uuid4())
             return {
                 "type": "group",
@@ -630,43 +895,156 @@ def validate_and_ground_ast(
             spec, op, raw_val, raw_unit
         )
 
-        # Evidence grounding
+        # Rigorous Evidence Verification
         ev_raw = (
             node.get("evidence_text")
             or node.get("source_span")
             or node.get("source_text")
             or ""
         ).strip()
-        claimed_page = node.get("source_page")
-        resolved_page = claimed_page if isinstance(claimed_page, int) else None
+        raw_claimed_page = node.get("source_page")
+        claimed_page = raw_claimed_page if isinstance(raw_claimed_page, int) else None
+        resolved_page = claimed_page
         orig_snippet: str | None = node.get("original_source_text")
         is_modified = bool(node.get("is_modified", False))
+        match_quality = "UNVERIFIED_MANUAL" if not require_grounded_evidence else "MISSING"
+        page_mismatch = False
+        unrelated_evidence = False
+        found_pages: list[int] = []
 
         if require_grounded_evidence:
             if not ev_raw:
-                raise EligibilityAstExtractionError(
-                    f"Missing source evidence for condition '{spec.name} {op} {norm_val}'.",
-                    status_code=400,
+                if fail_on_ungrounded:
+                    raise EligibilityAstExtractionError(
+                        f"Missing source evidence for condition '{spec.name} {op} {norm_val}'.",
+                        status_code=400,
+                    )
+                c_val_status = "INVALID"
+                match_quality = "MISSING"
+                c_warnings.append("Missing required source evidence text.")
+                all_warnings.append(
+                    {
+                        "code": "MISSING_EVIDENCE",
+                        "severity": "CRITICAL",
+                        "parameter_name": spec.name,
+                        "detail": f"Condition '{spec.name} {op} {norm_val}' has no source evidence.",
+                    }
                 )
-            grounded, page_no, clean_ev, orig_snip = _ground_evidence_in_text(
-                ev_raw,
-                normalized_text,
-                norm_pages,
-                ext_pages,
-                claimed_page=resolved_page,
-            )
-            if not grounded or not clean_ev:
-                raise EligibilityAstExtractionError(
-                    f"Untraceable source evidence for '{spec.name}': '{ev_raw[:80]}' not found in NORMALIZED content.",
-                    status_code=400,
+            else:
+                ev_info = _verify_evidence_detailed(
+                    ev_raw,
+                    normalized_text,
+                    norm_pages,
+                    ext_pages,
+                    claimed_page=claimed_page,
                 )
-            ev_raw = clean_ev
-            resolved_page = page_no
-            orig_snippet = orig_snip
-        elif not ev_raw:
-            is_modified = True
+                if not ev_info["grounded"] or not ev_info["clean_evidence"]:
+                    if fail_on_ungrounded:
+                        raise EligibilityAstExtractionError(
+                            f"Untraceable source evidence for '{spec.name}': '{ev_raw[:80]}' not found in NORMALIZED content.",
+                            status_code=400,
+                        )
+                    c_val_status = "INVALID"
+                    match_quality = "UNVERIFIED"
+                    c_warnings.append("Cited source evidence does not exist in NORMALIZED content.")
+                    all_warnings.append(
+                        {
+                            "code": "UNTRACEABLE_EVIDENCE",
+                            "severity": "CRITICAL",
+                            "parameter_name": spec.name,
+                            "detail": f"Evidence '{ev_raw[:80]}' not found in NORMALIZED content.",
+                        }
+                    )
+                else:
+                    ev_raw = ev_info["clean_evidence"]
+                    resolved_page = ev_info["resolved_page"]
+                    found_pages = list(ev_info["found_pages"])
+                    orig_snippet = ev_info["original_snippet"]
+                    match_quality = ev_info["match_quality"]
+                    page_mismatch = bool(ev_info["page_mismatch"])
 
-        # Preserve pre-existing condition warnings if edited/carried over
+                    if page_mismatch:
+                        msg = (
+                            f"Claimed source_page={claimed_page} does not match actual "
+                            f"evidence page(s) {found_pages or ['unknown']}."
+                        )
+                        c_warnings.append(msg)
+                        if c_val_status == "VALID":
+                            c_val_status = "NEEDS_REVIEW"
+                        all_warnings.append(
+                            {
+                                "code": "PAGE_REFERENCE_MISMATCH",
+                                "severity": "MEDIUM",
+                                "parameter_name": spec.name,
+                                "claimed_page": claimed_page,
+                                "resolved_page": resolved_page,
+                                "found_pages": found_pages,
+                                "detail": msg,
+                            }
+                        )
+
+                    if match_quality == "FUZZY":
+                        msg = "Evidence matched only via single-page fuzzy overlap rather than exact quote."
+                        c_warnings.append(msg)
+                        if c_val_status == "VALID":
+                            c_val_status = "NEEDS_REVIEW"
+                        all_warnings.append(
+                            {
+                                "code": "FUZZY_EVIDENCE_MATCH",
+                                "severity": "MEDIUM",
+                                "parameter_name": spec.name,
+                                "detail": msg,
+                            }
+                        )
+
+                    # Semantic/numeric check against evidence reuse from unrelated sentences
+                    ev_ok, ev_reason = _check_evidence_supports_condition(
+                        spec, op, norm_val, ev_raw
+                    )
+                    if not ev_ok and ev_reason:
+                        unrelated_evidence = True
+                        c_warnings.append(ev_reason)
+                        if c_val_status == "VALID":
+                            c_val_status = "NEEDS_REVIEW"
+                        all_warnings.append(
+                            {
+                                "code": "UNSUPPORTED_EVIDENCE_REUSE",
+                                "severity": "HIGH",
+                                "parameter_name": spec.name,
+                                "detail": ev_reason,
+                            }
+                        )
+        else:
+            if not ev_raw:
+                is_modified = True
+                match_quality = "UNVERIFIED_MANUAL"
+            else:
+                # During manual revalidation, still check if cited evidence exists when non-modified!
+                ev_info = _verify_evidence_detailed(
+                    ev_raw,
+                    normalized_text,
+                    norm_pages,
+                    ext_pages,
+                    claimed_page=claimed_page,
+                )
+                if ev_info["grounded"]:
+                    match_quality = ev_info["match_quality"]
+                    resolved_page = ev_info["resolved_page"] or resolved_page
+                    orig_snippet = orig_snippet or ev_info["original_snippet"]
+                elif not is_modified:
+                    match_quality = "UNVERIFIED"
+                    c_val_status = "INVALID"
+                    c_warnings.append("Previously recorded evidence text no longer matches NORMALIZED content.")
+                    all_warnings.append(
+                        {
+                            "code": "UNTRACEABLE_EVIDENCE",
+                            "severity": "CRITICAL",
+                            "parameter_name": spec.name,
+                            "detail": "Recorded source evidence could not be verified in NORMALIZED content.",
+                        }
+                    )
+
+        # Preserve prior warnings if explicitly attached
         prior_w = node.get("validation_warnings")
         if isinstance(prior_w, list):
             for pw in prior_w:
@@ -676,31 +1054,50 @@ def validate_and_ground_ast(
             c_val_status = "NEEDS_REVIEW"
 
         cid = str(node.get("node_id") or uuid.uuid4())
-        conf = node.get("confidence")
-        if isinstance(conf, (int, float)):
-            conf_val = max(0.0, min(1.0, float(conf)))
-            confidences.append(conf_val)
-        else:
-            conf_val = None
+        cond_conf, cal_breakdown = _calibrate_condition_confidence(
+            raw_confidence=node.get("confidence") if isinstance(node.get("confidence"), (int, float)) else None,
+            extraction_method=node.get("extraction_method") or extraction_method,
+            match_quality=match_quality,
+            page_mismatch=page_mismatch,
+            engine_supported=spec.engine_supported,
+            condition_warnings=c_warnings,
+            has_unrelated_evidence=unrelated_evidence,
+            is_modified=is_modified,
+        )
 
         desc = (
             node.get("rule_description")
             or f"{spec.name} {op} {norm_val}{(' ' + norm_unit) if norm_unit else ''}".strip()
         )
 
-        if not in_or_branch:
-            conjunctive_bounds.setdefault(spec.name, []).append((op, norm_val, cid))
+        entry_meta = {
+            "node_id": cid,
+            "parameter": spec.name,
+            "operator": op,
+            "value": norm_val,
+            "unit": norm_unit,
+            "page": resolved_page,
+        }
+        if in_exclusion and not negated:
+            excl_conditions.append(entry_meta)
+        elif not in_or_branch and negated:
+            elig_negated.append(entry_meta)
+        elif not in_or_branch and not negated and not in_exclusion:
+            elig_conjunctive.setdefault(spec.name, []).append(entry_meta)
 
         for cw in c_warnings:
-            all_warnings.append(
-                {
-                    "code": "CONDITION_REVIEW_FLAG",
-                    "severity": "MEDIUM",
-                    "node_id": cid,
-                    "parameter_name": spec.name,
-                    "detail": cw,
-                }
-            )
+            if not any(
+                w.get("node_id") == cid and w.get("detail") == cw for w in all_warnings
+            ):
+                all_warnings.append(
+                    {
+                        "code": "CONDITION_REVIEW_FLAG",
+                        "severity": "MEDIUM",
+                        "node_id": cid,
+                        "parameter_name": spec.name,
+                        "detail": cw,
+                    }
+                )
 
         prov_entry = {
             "node_id": cid,
@@ -712,15 +1109,21 @@ def validate_and_ground_ast(
             "source_document_id": str(doc.source_document_id),
             "normalized_content_id": str(norm_row.content_id),
             "extracted_content_id": str(ext_id) if ext_id else None,
+            "claimed_page": claimed_page,
             "source_page": resolved_page,
+            "found_pages": found_pages,
+            "page_mismatch": page_mismatch,
+            "evidence_match_quality": match_quality,
             "source_section": node.get("source_section"),
             "normalized_evidence_text": ev_raw,
             "original_language_evidence_text": orig_snippet,
             "extraction_method": node.get("extraction_method") or extraction_method,
             "extraction_version": AST_EXTRACTION_VERSION,
+            "validation_version": VALIDATION_VERSION,
             "validation_status": c_val_status,
             "validation_warnings": c_warnings,
-            "confidence": conf_val,
+            "confidence": cond_conf,
+            "calibration_breakdown": cal_breakdown,
         }
         condition_provenance[cid] = prov_entry
 
@@ -737,7 +1140,7 @@ def validate_and_ground_ast(
             "original_source_text": orig_snippet,
             "source_page": resolved_page,
             "source_section": node.get("source_section"),
-            "confidence": conf_val if conf_val is not None else 0.85,
+            "confidence": cond_conf,
             "failure_stage_code": node.get("failure_stage_code") or "S0_ELIGIBILITY",
             "is_modified": is_modified,
             "extraction_method": node.get("extraction_method") or extraction_method,
@@ -745,55 +1148,175 @@ def validate_and_ground_ast(
             "validation_warnings": c_warnings,
         }
 
-    validated_tree = _walk(raw_tree, 0, False)
+    validated_tree = _walk(raw_tree, 0, False, False, False)
+    all_warnings.extend(per_branch_contradictions)
 
-    # Check conjunctive conflicts (e.g. >= 60 AND <= 30, or two distinct == values on same parameter)
-    for param, entries in conjunctive_bounds.items():
+    # 1. Check conjunctive contradictions (equality conflicts, numeric min>max, date inversions, land units, cross-page)
+    for param, entries in elig_conjunctive.items():
         if len(entries) < 2:
             continue
-        eq_vals = {val for op, val, _ in entries if op == "=="}
+        pages_involved = sorted({e["page"] for e in entries if e["page"] is not None})
+        cross_page_note = f" across pages {pages_involved}" if len(pages_involved) > 1 else ""
+
+        eq_vals = {e["value"] for e in entries if e["operator"] == "=="}
         if len(eq_vals) > 1:
             all_warnings.append(
                 {
                     "code": "CONFLICTING_CONDITIONS",
-                    "severity": "HIGH",
+                    "severity": "CRITICAL",
                     "parameter_name": param,
-                    "detail": f"Conflicting equality bounds on '{param}': {sorted(eq_vals)}",
+                    "pages": pages_involved,
+                    "detail": f"Conflicting equality bounds on '{param}'{cross_page_note}: {sorted(eq_vals)}",
                 }
             )
-        lowers = [float(val) for op, val, _ in entries if op in (">=", ">") and normalize_number(val) is not None]
-        uppers = [float(val) for op, val, _ in entries if op in ("<=", "<") and normalize_number(val) is not None]
+
+        lowers = [
+            float(e["value"])
+            for e in entries
+            if e["operator"] in (">=", ">") and normalize_number(e["value"]) is not None
+        ]
+        uppers = [
+            float(e["value"])
+            for e in entries
+            if e["operator"] in ("<=", "<") and normalize_number(e["value"]) is not None
+        ]
         if lowers and uppers and max(lowers) > min(uppers):
             all_warnings.append(
                 {
                     "code": "CONFLICTING_BOUNDS",
-                    "severity": "HIGH",
+                    "severity": "CRITICAL",
                     "parameter_name": param,
-                    "detail": f"Impossible numeric bounds on '{param}': min {max(lowers)} > max {min(uppers)}",
+                    "pages": pages_involved,
+                    "detail": f"Impossible numeric bounds on '{param}'{cross_page_note}: min {max(lowers)} > max {min(uppers)}",
                 }
             )
-        # Multiple upper caps on income across sections (e.g. <= 2.5L vs <= 8L)
-        le_vals = {val for op, val, _ in entries if op in ("<=", "<")}
+
+        # Multiple upper caps on income/age across sections
+        le_vals = {e["value"] for e in entries if e["operator"] in ("<=", "<")}
         if len(le_vals) > 1:
             all_warnings.append(
                 {
                     "code": "CONFLICTING_UPPER_THRESHOLDS",
                     "severity": "HIGH",
                     "parameter_name": param,
-                    "detail": f"Multiple distinct upper thresholds extracted for '{param}': {sorted(le_vals)}",
+                    "pages": pages_involved,
+                    "detail": f"Multiple distinct upper thresholds extracted for '{param}'{cross_page_note}: {sorted(le_vals)}",
                 }
             )
 
-    overall_status = (
-        "NEEDS_REVIEW"
-        if any(
-            entry["validation_status"] != "VALID"
-            for entry in condition_provenance.values()
+        # Date contradictions: DATE_AFTER / DATE_ON_OR_AFTER vs DATE_BEFORE / DATE_ON_OR_BEFORE
+        d_after = [date.fromisoformat(e["value"]) for e in entries if e["operator"] in ("DATE_AFTER", "DATE_ON_OR_AFTER")]
+        d_before = [date.fromisoformat(e["value"]) for e in entries if e["operator"] in ("DATE_BEFORE", "DATE_ON_OR_BEFORE")]
+        if d_after and d_before and max(d_after) > min(d_before):
+            all_warnings.append(
+                {
+                    "code": "CONFLICTING_DATE_BOUNDS",
+                    "severity": "CRITICAL",
+                    "parameter_name": param,
+                    "pages": pages_involved,
+                    "detail": f"Impossible date window on '{param}': {max(d_after).isoformat()} > {min(d_before).isoformat()}",
+                }
+            )
+
+        # Incompatible landholding measurement units across conditions
+        units_used = {str(e["unit"]).lower() for e in entries if e.get("unit")}
+        has_acre = any(u in ("acre", "acres") for u in units_used)
+        has_ha = any(u in ("hectare", "hectares", "ha") for u in units_used)
+        if param == "land_holding_size" and has_acre and has_ha:
+            all_warnings.append(
+                {
+                    "code": "INCOMPATIBLE_LAND_UNITS",
+                    "severity": "HIGH",
+                    "parameter_name": param,
+                    "pages": pages_involved,
+                    "detail": f"Incompatible land measurement units combined{cross_page_note}: {sorted(units_used)}",
+                }
+            )
+
+    # 2. Check monthly_income + annual_income conflicting/mixed thresholds
+    if "annual_income" in elig_conjunctive and "monthly_income" in elig_conjunctive:
+        all_warnings.append(
+            {
+                "code": "CONFLICTING_INCOME_PERIODS",
+                "severity": "HIGH",
+                "parameter_name": "annual_income",
+                "detail": "Document specifies both annual_income and monthly_income conjunctive conditions; verify equivalence.",
+            }
         )
-        or any(w.get("severity") in ("HIGH", "MEDIUM") for w in all_warnings)
-        else "VALID"
+
+    # 3. Check ELIGIBILITY vs NOT(negated) contradiction
+    for neg in elig_negated:
+        for pos in elig_conjunctive.get(neg["parameter"], []):
+            if pos["operator"] == neg["operator"] and str(pos["value"]).upper() == str(neg["value"]).upper():
+                all_warnings.append(
+                    {
+                        "code": "CONTRADICTORY_NEGATION",
+                        "severity": "CRITICAL",
+                        "parameter_name": neg["parameter"],
+                        "detail": (
+                            f"Requirement '{neg['parameter']} {pos['operator']} {pos['value']}' "
+                            "is directly negated inside the same conjunction."
+                        ),
+                    }
+                )
+
+    # 4. Check ELIGIBILITY vs EXCLUSION overlap contradiction
+    for ex in excl_conditions:
+        for pos in elig_conjunctive.get(ex["parameter"], []):
+            if _values_overlap_for_contradiction(
+                pos["operator"], str(pos["value"]), ex["operator"], str(ex["value"])
+            ):
+                all_warnings.append(
+                    {
+                        "code": "CONTRADICTORY_ELIGIBILITY_AND_EXCLUSION",
+                        "severity": "CRITICAL",
+                        "parameter_name": ex["parameter"],
+                        "detail": (
+                            f"Contradictory requirement and exclusion on '{ex['parameter']}': "
+                            f"eligibility requires {pos['operator']} {pos['value']}, while "
+                            f"EXCLUSION disqualifies {ex['operator']} {ex['value']}."
+                        ),
+                    }
+                )
+
+    # Determine validation_status strictly separate from numeric confidence:
+    has_critical_warning = any(w.get("severity") == "CRITICAL" for w in all_warnings)
+    has_invalid_condition = any(
+        entry["validation_status"] == "INVALID"
+        for entry in condition_provenance.values()
     )
-    avg_conf = round(sum(confidences) / len(confidences), 3) if confidences else None
+    has_review_condition = any(
+        entry["validation_status"] == "NEEDS_REVIEW"
+        for entry in condition_provenance.values()
+    )
+    has_review_warning = any(
+        w.get("severity") in ("HIGH", "MEDIUM") for w in all_warnings
+    )
+
+    if not condition_provenance or has_critical_warning or has_invalid_condition:
+        overall_status = "INVALID"
+    elif has_review_condition or has_review_warning:
+        overall_status = "NEEDS_REVIEW"
+    else:
+        overall_status = "VALID"
+
+    # Compute calibrated candidate-level confidence
+    valid_confs = [
+        float(entry["confidence"])
+        for entry in condition_provenance.values()
+        if entry["confidence"] is not None
+    ]
+    if not valid_confs:
+        avg_conf: float | None = None
+    else:
+        base_avg = sum(valid_confs) / len(valid_confs)
+        if overall_status == "INVALID":
+            base_avg = min(base_avg, 0.35)
+        elif has_review_warning:
+            # Penalize candidate score for structural/ambiguity warnings (missing income period, etc.)
+            base_avg = max(0.0, min(base_avg - 0.12, 0.78))
+        avg_conf = round(max(0.0, min(0.95, base_avg)), 3)
+
     return validated_tree, condition_provenance, all_warnings, overall_status, avg_conf
 
 
@@ -2223,7 +2746,12 @@ class EligibilityAstExtractionService:
                 "edited_by_user_id": str(admin_user.user_id),
                 "edited_at": now.isoformat(),
                 "rule_tree": cand.raw_extraction_payload,
+                "condition_provenance_json": cand.condition_provenance_json,
                 "validation_status": cand.validation_status,
+                "validation_warnings": cand.validation_warnings,
+                "confidence": float(cand.confidence) if cand.confidence is not None else None,
+                "extraction_version": cand.extraction_version,
+                "ast_schema_version": cand.ast_schema_version,
                 "change_note": review_notes or "AST edited by admin",
             }
         )
@@ -2278,6 +2806,124 @@ class EligibilityAstExtractionService:
         )
         return cand
 
+    async def revalidate_ast_candidate(
+        self,
+        candidate_id: uuid.UUID,
+        *,
+        admin_user: UserAccount,
+        strict_evidence: bool = True,
+    ) -> SchemeRuleCandidate:
+        """
+        Re-run Batch 3C evidence verification, contradiction detection, and
+        confidence calibration non-destructively while preserving full AST
+        and validation history.
+        """
+        cand = await self.get_ast_candidate(candidate_id)
+        if await self.rule_service._is_candidate_published(candidate_id):
+            raise EligibilityAstExtractionError(
+                "Candidate has already been published into an immutable rule version.",
+                status_code=409,
+            )
+        doc = await self.db.get(SchemeSourceDocument, cand.source_document_id)
+        if doc is None:
+            raise EligibilityAstExtractionError("Source document not found", status_code=404)
+
+        norm_row: SchemeSourceContent | None = (
+            await self.db.get(SchemeSourceContent, cand.normalized_content_id)
+            if cand.normalized_content_id
+            else None
+        )
+        if norm_row is None:
+            norm_row = (
+                await self.db.execute(
+                    select(SchemeSourceContent).where(
+                        SchemeSourceContent.source_document_id == cand.source_document_id,
+                        SchemeSourceContent.content_type == "NORMALIZED",
+                        SchemeSourceContent.language == "en",
+                    )
+                )
+            ).scalar_one_or_none()
+
+        if norm_row is None or not (norm_row.raw_content or "").strip():
+            raise EligibilityAstExtractionError(
+                "NORMALIZED English content is missing for revalidation.",
+                status_code=422,
+            )
+
+        ext_row = (
+            await self.db.get(SchemeSourceContent, cand.extracted_content_id)
+            if cand.extracted_content_id
+            else None
+        )
+        tree_input = (
+            cand.raw_extraction_payload
+            if isinstance(cand.raw_extraction_payload, dict)
+            else self.rule_service.build_candidate_tree(cand).model_dump()
+        )
+        validated_tree, provenance_map, warnings, val_status, avg_conf = (
+            validate_and_ground_ast(
+                tree_input,
+                normalized_text=norm_row.raw_content or "",
+                doc=doc,
+                norm_row=norm_row,
+                ext_row=ext_row,
+                extraction_method=cand.extraction_method,
+                require_grounded_evidence=strict_evidence,
+                fail_on_ungrounded=False,
+            )
+        )
+
+        now = _utcnow()
+        prior_ver = int(cand.candidate_version or 1)
+        prev_val_status = cand.validation_status
+        prev_conf = float(cand.confidence) if cand.confidence is not None else None
+        history = list(cand.ast_history_json or [])
+        history.append(
+            {
+                "candidate_version": prior_ver,
+                "edited_by_user_id": str(admin_user.user_id),
+                "edited_at": now.isoformat(),
+                "rule_tree": cand.raw_extraction_payload,
+                "condition_provenance_json": cand.condition_provenance_json,
+                "validation_status": prev_val_status,
+                "validation_warnings": cand.validation_warnings,
+                "confidence": prev_conf,
+                "extraction_version": cand.extraction_version,
+                "ast_schema_version": cand.ast_schema_version,
+                "change_note": f"Revalidated ({prev_val_status} -> {val_status})",
+            }
+        )
+
+        cand.raw_extraction_payload = validated_tree
+        cand.condition_provenance_json = provenance_map
+        cand.validation_warnings = warnings
+        cand.validation_status = val_status
+        cand.confidence = avg_conf
+        cand.extraction_version = AST_EXTRACTION_VERSION
+        cand.candidate_version = prior_ver + 1
+        cand.ast_history_json = history
+        if val_status == "INVALID" and cand.status == "APPROVED":
+            cand.status = "CHANGES_REQUESTED"
+        cand.updated_at = now
+        await self.db.flush()
+        await self.db.refresh(cand)
+
+        await AdminAuditService(self.db).record(
+            actor=admin_user,
+            action="AST_CANDIDATE_REVALIDATED",
+            entity_type="RULE_CANDIDATE",
+            entity_id=cand.candidate_id,
+            before={"validation_status": prev_val_status, "confidence": prev_conf},
+            after={
+                "validation_status": val_status,
+                "confidence": avg_conf,
+                "warning_count": len(warnings),
+                "candidate_version": cand.candidate_version,
+            },
+            context={"source_document_id": str(cand.source_document_id)},
+        )
+        return cand
+
     async def review_ast_candidate(
         self,
         candidate_id: uuid.UUID,
@@ -2294,6 +2940,12 @@ class EligibilityAstExtractionService:
             raise EligibilityAstExtractionError(
                 "Candidate has already been published and cannot be re-reviewed.",
                 status_code=409,
+            )
+
+        if cand.validation_status == "INVALID" and decision == "APPROVED":
+            raise EligibilityAstExtractionError(
+                "Cannot approve an INVALID candidate; resolve missing evidence or contradictions first.",
+                status_code=400,
             )
 
         if cand.status == "REJECTED" and decision == "APPROVED":
@@ -2328,6 +2980,7 @@ class EligibilityAstExtractionService:
 
 __all__ = [
     "AST_EXTRACTION_VERSION",
+    "VALIDATION_VERSION",
     "AST_SCHEMA_VERSION",
     "CANONICAL_PARAMETER_SPECS",
     "DeterministicEligibilityASTExtractor",

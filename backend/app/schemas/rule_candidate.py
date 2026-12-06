@@ -276,6 +276,10 @@ class AstCandidateOut(BaseModel):
 
     status: str
     validation_status: str | None = None
+    review_readiness: Literal[
+        "READY_FOR_REVIEW", "REQUIRES_HUMAN_REVIEW", "BLOCKED_INVALID"
+    ] = "READY_FOR_REVIEW"
+    is_publishable: bool = False
     validation_warnings: list[Any] = Field(default_factory=list)
     condition_provenance_json: dict[str, Any] = Field(default_factory=dict)
     rule_tree: dict[str, Any] | None = None

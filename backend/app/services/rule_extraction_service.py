@@ -835,6 +835,11 @@ class RuleExtractionService:
             )
 
         before_status = candidate.status
+        if getattr(candidate, "validation_status", None) == "INVALID" and decision == "APPROVED":
+            raise ExtractionError(
+                "An INVALID candidate cannot be approved. Fix validation errors or re-extract first.",
+                400,
+            )
         if before_status == "REJECTED" and decision == "APPROVED":
             raise ExtractionError(
                 "A REJECTED candidate cannot be approved directly. Re-open it to IN_REVIEW or CHANGES_REQUESTED first.",

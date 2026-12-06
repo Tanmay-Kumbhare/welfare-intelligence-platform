@@ -216,6 +216,128 @@ def _parse_page_slices(text: str, page_map_json: list[dict[str, Any]] | None = N
     return [_PageSlice(page_number=1, text=body.strip(), span_start=0, span_end=len(body))]
 
 
+def _verify_evidence_detailed(
+    evidence_text: str | None,
+    normalized_text: str,
+    norm_pages: list[_PageSlice],
+    ext_pages: list[_PageSlice],
+    *,
+    claimed_page: int | None = None,
+) -> dict[str, Any]:
+    """
+    Rigorous evidence verification against ``NORMALIZED`` text and ``EXTRACTED_TEXT`` pages.
+
+    Checks exact substring match first, then single-page sliding token-window match
+    (preserving numeric tokens so thresholds cannot cross-contaminate across pages),
+    verifies claimed page consistency, and extracts aligned original-language snippet.
+    """
+    raw_ev = (evidence_text or "").strip()
+    if not raw_ev:
+        return {
+            "grounded": False,
+            "match_quality": "MISSING",
+            "claimed_page": claimed_page,
+            "resolved_page": None,
+            "found_pages": [],
+            "page_mismatch": False,
+            "clean_evidence": None,
+            "original_snippet": None,
+        }
+
+    ev_norm = _normalize_ws(raw_ev).lower()
+    available_pages = {p.page_number for p in norm_pages}
+
+    # 1. Exact whitespace-normalized substring matches per page
+    found_pages = [
+        p.page_number
+        for p in norm_pages
+        if ev_norm in _normalize_ws(p.text).lower()
+    ]
+    match_quality = "EXACT" if found_pages else "UNVERIFIED"
+
+    # Also handle cross-page exact match if snippet straddles a page marker
+    full_norm = _normalize_ws(normalized_text).lower()
+    if not found_pages and ev_norm in full_norm:
+        match_quality = "EXACT"
+
+    # 2. Single-page token window fuzzy fallback (never bags across unrelated pages;
+    # enforces numeric parity on the candidate page).
+    if match_quality != "EXACT":
+        tokens = [t for t in re.findall(r"[a-z0-9]{3,}", ev_norm)]
+        ev_nums = set(re.findall(r"\b\d+(?:\.\d+)?\b", ev_norm))
+        best_pages: list[int] = []
+        if len(tokens) >= 3:
+            for p in norm_pages:
+                p_norm = _normalize_ws(p.text).lower()
+                p_words = set(re.findall(r"[a-z0-9]{1,}", p_norm))
+                matched = sum(1 for t in tokens if t in p_norm)
+                if (matched / len(tokens)) >= 0.85:
+                    if ev_nums and not ev_nums.issubset(p_words | set(re.findall(r"\d+(?:\.\d+)?", p_norm))):
+                        continue
+                    best_pages.append(p.page_number)
+        if best_pages:
+            found_pages = best_pages
+            match_quality = "FUZZY"
+
+    if match_quality == "UNVERIFIED":
+        return {
+            "grounded": False,
+            "match_quality": "UNVERIFIED",
+            "claimed_page": claimed_page,
+            "resolved_page": None,
+            "found_pages": [],
+            "page_mismatch": False,
+            "clean_evidence": None,
+            "original_snippet": None,
+        }
+
+    page_mismatch = False
+    resolved_page: int | None = None
+    if claimed_page is not None:
+        if claimed_page not in available_pages or (
+            found_pages and claimed_page not in found_pages
+        ):
+            page_mismatch = True
+            resolved_page = found_pages[0] if found_pages else None
+        else:
+            resolved_page = claimed_page
+    else:
+        resolved_page = found_pages[0] if found_pages else (
+            norm_pages[0].page_number if len(norm_pages) == 1 else None
+        )
+
+    original_snippet: str | None = None
+    if ext_pages:
+        target_ext = None
+        if resolved_page is not None:
+            for ep in ext_pages:
+                if ep.page_number == resolved_page:
+                    target_ext = ep
+                    break
+        if target_ext is None and len(ext_pages) == 1:
+            target_ext = ext_pages[0]
+        if target_ext and target_ext.text:
+            ext_text = target_ext.text.strip()
+            pos = ext_text.lower().find(raw_ev[:40].lower())
+            if pos != -1:
+                start = max(0, pos - 40)
+                end = min(len(ext_text), pos + len(raw_ev) + 60)
+                original_snippet = ext_text[start:end].strip()
+            else:
+                original_snippet = ext_text[:300].strip()
+
+    return {
+        "grounded": True,
+        "match_quality": match_quality,
+        "claimed_page": claimed_page,
+        "resolved_page": resolved_page,
+        "found_pages": found_pages,
+        "page_mismatch": page_mismatch,
+        "clean_evidence": raw_ev[:1000],
+        "original_snippet": original_snippet,
+    }
+
+
 def _ground_evidence_in_text(
     evidence_text: str | None,
     normalized_text: str,
@@ -230,59 +352,19 @@ def _ground_evidence_in_text(
 
     Returns ``(is_grounded, resolved_page, clean_evidence, original_snippet)``.
     """
-    raw_ev = (evidence_text or "").strip()
-    if not raw_ev:
-        return False, None, None, None
-
-    ev_norm = _normalize_ws(raw_ev).lower()
-    full_norm = _normalize_ws(normalized_text).lower()
-
-    grounded = False
-    if ev_norm in full_norm:
-        grounded = True
-    else:
-        # Strict word overlap check (>= 85% of meaningful words present contiguously/near)
-        tokens = [t for t in re.findall(r"[a-z0-9]{3,}", ev_norm)]
-        if len(tokens) >= 3:
-            matched = sum(1 for t in tokens if t in full_norm)
-            grounded = (matched / len(tokens)) >= 0.85
-
-    if not grounded:
-        return False, None, None, None
-
-    resolved_page = claimed_page
-    for p in norm_pages:
-        p_norm = _normalize_ws(p.text).lower()
-        if ev_norm in p_norm:
-            resolved_page = p.page_number
-            break
-
-    if resolved_page is None and len(norm_pages) == 1:
-        resolved_page = norm_pages[0].page_number
-
-    original_snippet: str | None = None
-    if ext_pages:
-        target_ext = None
-        if resolved_page is not None:
-            for ep in ext_pages:
-                if ep.page_number == resolved_page:
-                    target_ext = ep
-                    break
-        if target_ext is None:
-            target_ext = ext_pages[0]
-        if target_ext and target_ext.text:
-            ext_text = target_ext.text.strip()
-            # If the English evidence already exists inside original EXTRACTED_TEXT, keep tight snippet
-            pos = ext_text.lower().find(raw_ev[:40].lower())
-            if pos != -1:
-                start = max(0, pos - 40)
-                end = min(len(ext_text), pos + len(raw_ev) + 60)
-                original_snippet = ext_text[start:end].strip()
-            else:
-                # Retain bounded page-aligned original-language excerpt for side-by-side verification
-                original_snippet = ext_text[:300].strip()
-
-    return True, resolved_page, raw_ev[:1000], original_snippet
+    info = _verify_evidence_detailed(
+        evidence_text,
+        normalized_text,
+        norm_pages,
+        ext_pages,
+        claimed_page=claimed_page,
+    )
+    return (
+        bool(info["grounded"]),
+        info["resolved_page"],
+        info["clean_evidence"],
+        info["original_snippet"],
+    )
 
 
 def _parse_date_candidate(text: str) -> date | None:

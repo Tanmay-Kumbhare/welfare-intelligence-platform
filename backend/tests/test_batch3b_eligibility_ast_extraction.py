@@ -667,7 +667,8 @@ def test_validation_rejects_bad_param_op_type_unit_depth_not_arity_and_untraceab
             extraction_method="LLM",
         )
 
-    # 9. Conflicting conjunctive bounds & REGISTRY-only parameter flagged NEEDS_REVIEW!
+    # 9. Conflicting conjunctive bounds mark INVALID (Batch 3C hardening),
+    # while REGISTRY-only parameter alone flags NEEDS_REVIEW.
     _, _, warnings, val_status, _ = validate_and_ground_ast(
         {
             "type": "group",
@@ -705,10 +706,30 @@ def test_validation_rejects_bad_param_op_type_unit_depth_not_arity_and_untraceab
         ext_row=None,
         extraction_method="LLM",
     )
-    assert val_status == "NEEDS_REVIEW"
+    assert val_status == "INVALID"
     codes = {w["code"] for w in warnings}
     assert "CONFLICTING_BOUNDS" in codes
     assert "CONDITION_REVIEW_FLAG" in codes
+
+    _, _, reg_warnings, reg_status, _ = validate_and_ground_ast(
+        _base_tree(
+            {
+                "type": "condition",
+                "parameter_name": "monthly_income",
+                "operator": "<=",
+                "required_value": "15000",
+                "unit": "INR/month",
+                "evidence_text": "Monthly income <= Rs. 15,000",
+            }
+        ),
+        normalized_text=norm_text,
+        doc=dummy_doc,
+        norm_row=dummy_norm,
+        ext_row=None,
+        extraction_method="LLM",
+    )
+    assert reg_status == "NEEDS_REVIEW"
+    assert "CONDITION_REVIEW_FLAG" in {w["code"] for w in reg_warnings}
 
 
 # ----------------------------------------------------------------------

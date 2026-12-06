@@ -60,7 +60,12 @@ class RulePublishingService:
         if not candidate.scheme_id:
             raise RulePublishingError("Candidate is not associated with any scheme", status_code=400)
 
-        # 3. Candidate review status check: ONLY APPROVED can be published
+        # 3. Candidate review & validation status checks: ONLY valid APPROVED candidates can publish
+        if getattr(candidate, "validation_status", None) == "INVALID":
+            raise RulePublishingError(
+                "Cannot publish an INVALID candidate rule tree. Resolve evidence or contradiction errors first.",
+                status_code=400,
+            )
         if candidate.status != "APPROVED":
             raise RulePublishingError(
                 f"Only APPROVED candidates can be published. Current candidate status is '{candidate.status}'.",

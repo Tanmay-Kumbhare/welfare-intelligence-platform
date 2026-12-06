@@ -6074,6 +6074,17 @@ async def _serialize_ast_candidate(
         else RuleExtractionService(db).build_candidate_tree(cand).model_dump()
     )
     explanation = RuleExtractionService(db).generate_tree_explanation(rule_tree)
+    val_status = cand.validation_status or "VALID"
+    readiness = (
+        "BLOCKED_INVALID"
+        if val_status == "INVALID"
+        else ("REQUIRES_HUMAN_REVIEW" if val_status == "NEEDS_REVIEW" else "READY_FOR_REVIEW")
+    )
+    publishable = bool(
+        cand.status == "APPROVED"
+        and val_status != "INVALID"
+        and cand.scheme_id is not None
+    )
     return AstCandidateOut(
         candidate_id=cand.candidate_id,
         source_document_id=cand.source_document_id,
@@ -6096,6 +6107,8 @@ async def _serialize_ast_candidate(
         confidence=float(cand.confidence) if cand.confidence is not None else None,
         status=cand.status,
         validation_status=cand.validation_status,
+        review_readiness=readiness,
+        is_publishable=publishable,
         validation_warnings=list(cand.validation_warnings or []),
         condition_provenance_json=dict(cand.condition_provenance_json or {}),
         rule_tree=rule_tree,
@@ -6293,6 +6306,24 @@ async def admin_update_eligibility_ast_candidate(
     except EligibilityAstExtractionError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     return await _serialize_ast_candidate(updated, db)
+
+
+@router.post("/eligibility-candidates/{candidate_id}/validate", response_model=AstCandidateOut)
+async def admin_revalidate_eligibility_ast_candidate(
+    candidate_id: uuid.UUID,
+    strict_evidence: bool = True,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Re-run strict Batch 3C evidence, contradiction, and confidence validation cleanly."""
+    service = EligibilityAstExtractionService(db)
+    try:
+        revalidated = await service.revalidate_ast_candidate(
+            candidate_id, admin_user=admin, strict_evidence=strict_evidence
+        )
+    except EligibilityAstExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return await _serialize_ast_candidate(revalidated, db)
 
 
 @router.post("/eligibility-candidates/{candidate_id}/review", response_model=AstCandidateOut)

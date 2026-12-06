@@ -381,14 +381,14 @@ describe("CheckEligibilityPage — document status feedback", () => {
     api.citizenService.get.mockResolvedValue({ data: CITIZEN_FULL });
     api.formService.getPrefill.mockResolvedValue({
       data: {
-        values: { ANNUAL_INCOME: 80000, CURRENTLY_STUDYING: true },
-        sources: [{ original_filename: "income.pdf" }],
+        values: { MARITAL_STATUS: "SINGLE" },
       },
     });
 
     renderPage(["/check-eligibility?mode=form"]);
 
-    expect(await screen.findByText(/Prefilled \d+ answer\(s\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/income\.pdf/i)).toBeInTheDocument();
+    const select = await screen.findByLabelText(/what is your marital status\?/i);
+    await waitFor(() => expect(select).toHaveValue("SINGLE"));
+    expect(screen.queryByText(/prefilled .* answer/i)).not.toBeInTheDocument();
   });
 });

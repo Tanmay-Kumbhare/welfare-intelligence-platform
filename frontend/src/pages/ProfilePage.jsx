@@ -968,29 +968,8 @@ export default function ProfilePage() {
   const [savedAnswers, setSavedAnswers] = useState(null);
   const [formSections, setFormSections] = useState(null);
 
-  // Phase 4: Profile Facts & Provenance + Document Extracted Prefill
-  const [profileFacts, setProfileFacts] = useState([]);
-  const [loadingFacts, setLoadingFacts] = useState(false);
-  const [selectedFactHistory, setSelectedFactHistory] = useState(null);
-  const [historyModalOpen, setHistoryModalOpen] = useState(false);
+  // Silent Document Prefill
   const [extractedPrefill, setExtractedPrefill] = useState(null);
-  const [prefillNoticeCount, setPrefillNoticeCount] = useState(0);
-  const [importingEdu, setImportingEdu] = useState(false);
-
-  const handleViewFactHistory = async (fact) => {
-    setSelectedFactHistory(fact);
-    setHistoryModalOpen(true);
-    try {
-      if (citizenId && fact.fact_id) {
-        const resp = await citizenService.getFactHistory(citizenId, fact.fact_id);
-        if (resp.data) {
-          setSelectedFactHistory(resp.data);
-        }
-      }
-    } catch {
-      // Retain already-passed fact details
-    }
-  };
 
   const reloadProfile = useCallback(async () => {
     try {
@@ -1047,10 +1026,9 @@ export default function ProfilePage() {
           ? Promise.resolve(citizenService.getExtractedPrefill(id)).catch(() => ({ data: null }))
           : Promise.resolve({ data: null });
 
-      const [citizenResp, eduResp, factsResp, prefillResp] = await Promise.all([
+      const [citizenResp, eduResp, prefillResp] = await Promise.all([
         citizenService.get(id),
         citizenService.getEducation(id).catch(() => ({ data: [] })),
-        citizenService.getProfileFacts(id).catch(() => ({ data: [] })),
         prefillReq,
       ]);
 
@@ -1058,15 +1036,13 @@ export default function ProfilePage() {
       setExtractedPrefill(extBundle);
       setCitizen(citizenResp.data);
       const baseDraft = initProfileState(citizenResp.data, email);
-      const { nextDraft, filledCount } = applyExtractedPrefillToDraft(
+      const { nextDraft } = applyExtractedPrefillToDraft(
         baseDraft,
         extBundle?.profile,
         citizenResp.data
       );
       setDraft(nextDraft);
-      setPrefillNoticeCount(filledCount);
       setEducationRecords(eduResp.data || citizenResp.data.education_records || []);
-      setProfileFacts(factsResp.data || []);
       setStatus("ready");
 
       try {
@@ -1118,48 +1094,14 @@ export default function ProfilePage() {
   // -------------------------------------------------------------------------
   const startEditingStep = (step = 1) => {
     const baseDraft = initProfileState(citizen || {}, authenticatedEmail);
-    const { nextDraft, filledCount } = applyExtractedPrefillToDraft(
+    const { nextDraft } = applyExtractedPrefillToDraft(
       baseDraft,
       extractedPrefill?.profile,
       citizen
     );
     setDraft(nextDraft);
-    setPrefillNoticeCount(filledCount);
     setEditing(true);
     setCurrentStep(step);
-  };
-
-  const missingExtractedEducation = (extractedPrefill?.education_records || []).filter(
-    (rec) => !educationRecords.some((existing) => (existing.level || "").toUpperCase() === (rec.level || "").toUpperCase())
-  );
-
-  const handleImportExtractedEducation = async () => {
-    if (missingExtractedEducation.length === 0) return;
-    setImportingEdu(true);
-    setError("");
-    try {
-      for (const rec of missingExtractedEducation) {
-        const cleanRec = {
-          level: rec.level,
-          is_current: Boolean(rec.is_current),
-          passing_year: rec.passing_year ?? null,
-          percentage: rec.percentage ?? null,
-          details: rec.details || {},
-        };
-        if (citizenId) {
-          const res = await citizenService.addEducation(citizenId, cleanRec);
-          setEducationRecords((prev) => [...prev, res.data]);
-        } else {
-          setEducationRecords((prev) => [...prev, { ...cleanRec, _tempId: Date.now() + Math.random() }]);
-        }
-      }
-      setSaveSuccessMsg(`Imported ${missingExtractedEducation.length} qualification(s) from your uploaded marksheets.`);
-      setTimeout(() => setSaveSuccessMsg(""), 4000);
-    } catch (err) {
-      setError(extractApiErrorMessage(err, "Failed to import education records from documents."));
-    } finally {
-      setImportingEdu(false);
-    }
   };
 
   const handleSaveEducationRecord = async (recordData) => {
@@ -1649,23 +1591,6 @@ export default function ProfilePage() {
                 </Button>
               )}
             </div>
-
-            {missingExtractedEducation.length > 0 && (
-              <div className="p-3.5 rounded-md border border-accent/30 bg-accent-tint/30 flex flex-wrap items-center justify-between gap-3">
-                <div className="text-xs text-ink">
-                  <strong>Found {missingExtractedEducation.length} qualification(s) in your uploaded marksheets:</strong>{" "}
-                  {missingExtractedEducation.map((r) => formatEducationLevel(r.level)).join(", ")}
-                </div>
-                <Button
-                  size="sm"
-                  type="button"
-                  onClick={handleImportExtractedEducation}
-                  disabled={importingEdu}
-                >
-                  {importingEdu ? "Importing..." : "Import from Marksheets"}
-                </Button>
-              </div>
-            )}
 
             {(isAddingEdu || editingEduRecord) && (
               <EducationRecordEditor
@@ -2660,18 +2585,6 @@ export default function ProfilePage() {
         </div>
       )}
 
-      {(editing || status === "needs-profile") && prefillNoticeCount > 0 && (
-        <div className="mb-6 p-3.5 rounded border border-accent/30 bg-accent-tint/30 text-xs text-ink flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <strong>Prefilled {prefillNoticeCount} blank field(s)</strong> from your uploaded documents
-            {extractedPrefill?.sources?.length > 0
-              ? ` (${extractedPrefill.sources.map((s) => s.original_filename).join(", ")})`
-              : ""}
-            . Review each step and click <strong>Save Draft</strong> or <strong>Submit Profile</strong> to save.
-          </div>
-        </div>
-      )}
-
       {/* WIZARD MODE */}
       {editing || status === "needs-profile" ? (
         <div className="space-y-6">
@@ -2768,25 +2681,6 @@ export default function ProfilePage() {
       ) : (
         /* READ-ONLY VIEW MODE */
         <div className="space-y-7">
-          {(prefillNoticeCount > 0 || missingExtractedEducation.length > 0) && (
-            <div className="p-4 rounded-md border border-accent/30 bg-accent-tint/25 flex flex-wrap items-center justify-between gap-3">
-              <div className="text-xs sm:text-sm text-ink">
-                <strong>Document Prefill Available:</strong>{" "}
-                {prefillNoticeCount > 0 && `${prefillNoticeCount} unfilled profile field(s)`}
-                {prefillNoticeCount > 0 && missingExtractedEducation.length > 0 ? " and " : ""}
-                {missingExtractedEducation.length > 0 &&
-                  `${missingExtractedEducation.length} extracted education record(s)`}{" "}
-                ready from your uploaded documents.
-              </div>
-              <Button
-                size="sm"
-                onClick={() => startEditingStep(prefillNoticeCount > 0 ? 1 : 2)}
-              >
-                Review &amp; Prefill Profile
-              </Button>
-            </div>
-          )}
-
           {savedAnswers && formSections && formSections.length > 0 && (
             <section>
               <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
@@ -2949,264 +2843,6 @@ export default function ProfilePage() {
           >
             <LocationRows loc={citizen.location} />
           </Section>
-
-          {(extractedPrefill?.profile?.bank_name || extractedPrefill?.profile?.account_number) && (
-            <Section title="Bank Account Details (Extracted from Passbook / Aadhaar Seeding)">
-              <Row label="Account Holder Name" value={extractedPrefill?.profile?.full_name || citizen.full_name} />
-              <Row label="Bank Name" value={extractedPrefill?.profile?.bank_name} />
-              <Row label="Branch Name" value={extractedPrefill?.profile?.branch_name} />
-              <Row label="Account Number" value={extractedPrefill?.profile?.account_number} />
-              <Row label="IFSC Code" value={extractedPrefill?.profile?.ifsc_code} />
-              <Row label="MICR Code" value={extractedPrefill?.profile?.micr_code} />
-              <Row label="CIF / Customer ID" value={extractedPrefill?.profile?.cif_number} />
-            </Section>
-          )}
-
-          {/* Phase 4: Profile Facts & Document Provenance Section */}
-          <section className="mt-8 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-              <div>
-                <h2 className="text-lg font-semibold text-ink flex items-center gap-2">
-                  Profile Facts & Document Provenance
-                  <span className="text-xs px-2 py-0.5 rounded-full bg-accent-tint text-accent-ink font-normal font-sans">
-                    Phase 4
-                  </span>
-                </h2>
-                <p className="text-xs text-ink-soft">
-                  Traceable profile facts linked to registration forms, verified documents, and candidate extractions.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="px-2.5 py-1 rounded-md bg-paper border border-line text-ink font-medium">
-                  Total Facts: {profileFacts.length}
-                </span>
-                {profileFacts.some((f) => f.has_conflict) && (
-                  <span className="px-2.5 py-1 rounded-md bg-amber-500/10 border border-amber-500/30 text-amber-700 font-semibold">
-                    ⚠️ {profileFacts.filter((f) => f.has_conflict).length} Conflict(s)
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* Conflict Warning Banner */}
-            {profileFacts.some((f) => f.has_conflict) && (
-              <div className="p-4 rounded-lg bg-amber-500/10 border border-amber-500/30 text-ink space-y-1">
-                <div className="flex items-center gap-2 text-amber-800 font-semibold text-sm">
-                  <span>⚠️ Conflict Detected Between Document & Profile</span>
-                </div>
-                <p className="text-xs text-amber-900 leading-relaxed">
-                  One or more document-extracted values differ from your active profile facts. To protect your data,
-                  your profile values have been preserved untouched while candidate document values are marked <strong>Pending Review</strong> for administrative verification.
-                </p>
-              </div>
-            )}
-
-            <Card>
-              {loadingFacts ? (
-                <div className="py-8 text-center text-xs text-ink-soft">Loading profile facts and provenance...</div>
-              ) : profileFacts.length === 0 ? (
-                <div className="py-6 text-center text-xs text-ink-soft">
-                  No normalized profile facts on file yet. Complete profile questions or upload and extract documents to generate traceable facts.
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs border-collapse">
-                    <thead>
-                      <tr className="border-b border-line text-ink-soft uppercase tracking-wider text-[11px]">
-                        <th className="py-2.5 px-3">Fact Name</th>
-                        <th className="py-2.5 px-3">Profile Value</th>
-                        <th className="py-2.5 px-3">Source</th>
-                        <th className="py-2.5 px-3">Verification Status</th>
-                        <th className="py-2.5 px-3">Source Document / Reference</th>
-                        <th className="py-2.5 px-3 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-line">
-                      {profileFacts.map((fact) => (
-                        <tr
-                          key={fact.fact_id}
-                          className={`hover:bg-paper/50 ${fact.has_conflict ? "bg-amber-500/5" : ""}`}
-                        >
-                          <td className="py-3 px-3 font-medium text-ink">
-                            <div>{fact.fact_label}</div>
-                            <div className="text-[10px] font-mono text-ink-soft/70">{fact.fact_code}</div>
-                          </td>
-                          <td className="py-3 px-3">
-                            <div className="font-semibold text-ink">{fact.fact_value || "—"}</div>
-                            {fact.has_conflict && (
-                              <div className="mt-1 text-[11px] text-amber-700 bg-amber-100/60 border border-amber-300 rounded px-1.5 py-0.5 inline-block">
-                                Candidate: <strong>{fact.conflicting_value}</strong>
-                              </div>
-                            )}
-                          </td>
-                          <td className="py-3 px-3">
-                            <span
-                              className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium ${
-                                fact.source === "DOCUMENT" || fact.source === "OCR"
-                                  ? "bg-purple-100 text-purple-800"
-                                  : fact.source === "ADMIN_VERIFIED"
-                                  ? "bg-emerald-100 text-emerald-800"
-                                  : "bg-blue-100 text-blue-800"
-                              }`}
-                            >
-                              {fact.source === "USER_INPUT"
-                                ? "User Provided"
-                                : fact.source === "DOCUMENT"
-                                ? "Document Extracted"
-                                : fact.source === "ADMIN_VERIFIED"
-                                ? "Admin Verified"
-                                : fact.source}
-                            </span>
-                          </td>
-                          <td className="py-3 px-3">
-                            <span
-                              className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold ${
-                                fact.verification_status === "VERIFIED"
-                                  ? "bg-emerald-100 text-emerald-800"
-                                  : fact.verification_status === "PENDING_REVIEW"
-                                  ? "bg-amber-100 text-amber-800"
-                                  : fact.verification_status === "REJECTED"
-                                  ? "bg-rose-100 text-rose-800"
-                                  : "bg-blue-50 text-blue-700"
-                              }`}
-                            >
-                              {fact.verification_status}
-                            </span>
-                          </td>
-                          <td className="py-3 px-3 text-ink-soft max-w-xs truncate">
-                            {fact.latest_document_name ? (
-                              <span className="font-medium text-ink" title={fact.latest_document_name}>
-                                📄 {fact.latest_document_name}
-                              </span>
-                            ) : (
-                              <span>Registration / Profile Form</span>
-                            )}
-                          </td>
-                          <td className="py-3 px-3 text-right">
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              onClick={() => handleViewFactHistory(fact)}
-                              className="text-[11px] py-1 px-2.5"
-                            >
-                              Audit Trail ({fact.provenance_count})
-                            </Button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </Card>
-          </section>
-        </div>
-      )}
-
-      {/* Provenance Audit History Modal */}
-      {historyModalOpen && selectedFactHistory && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="history-modal-title"
-        >
-          <div className="bg-white rounded-lg border border-line shadow-2xl max-w-3xl w-full p-6 max-h-[85vh] flex flex-col">
-            <div className="flex items-center justify-between border-b border-line pb-3 mb-4">
-              <div>
-                <h3 id="history-modal-title" className="text-lg font-semibold text-ink">
-                  Provenance Audit Trail
-                </h3>
-                <p className="text-xs text-ink-soft">
-                  {selectedFactHistory.fact_label} ({selectedFactHistory.fact_code}) · Current:{" "}
-                  <strong>{selectedFactHistory.fact_value}</strong>
-                </p>
-              </div>
-              <button
-                onClick={() => setHistoryModalOpen(false)}
-                className="text-ink-soft hover:text-ink text-xl font-bold p-1 cursor-pointer"
-                aria-label="Close modal"
-              >
-                ×
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto mb-4 space-y-3">
-              {!selectedFactHistory.provenance_records || selectedFactHistory.provenance_records.length === 0 ? (
-                <p className="text-xs text-ink-soft text-center py-4">No provenance audit records available.</p>
-              ) : (
-                <div className="divide-y divide-line border border-line rounded-lg overflow-hidden">
-                  {selectedFactHistory.provenance_records.map((p, idx) => (
-                    <div key={p.provenance_id || idx} className="p-3 text-xs bg-white hover:bg-paper/40 space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                            p.action_performed === "CONFLICT_DETECTED"
-                              ? "bg-amber-100 text-amber-800"
-                              : p.action_performed === "DOCUMENT_CONFIRMED"
-                              ? "bg-emerald-100 text-emerald-800"
-                              : p.action_performed === "FACT_CREATED"
-                              ? "bg-blue-100 text-blue-800"
-                              : "bg-gray-100 text-gray-800"
-                          }`}
-                        >
-                          {p.action_performed || "PROVENANCE_RECORDED"}
-                        </span>
-                        <span className="text-[11px] text-ink-soft">
-                          {p.created_at ? new Date(p.created_at).toLocaleString("en-IN") : "—"}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-2 pt-1">
-                        <div>
-                          <span className="text-ink-soft block text-[10px] uppercase">Previous Value</span>
-                          <span className="font-mono text-ink">
-                            {p.previous_value !== null && p.previous_value !== undefined
-                              ? p.previous_value
-                              : "—"}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-ink-soft block text-[10px] uppercase">New / Candidate Value</span>
-                          <span className="font-mono text-ink font-semibold">
-                            {p.new_value !== null && p.new_value !== undefined ? p.new_value : "—"}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="pt-1 text-[11px] text-ink-soft">
-                        <span>
-                          Source: <strong>{p.source_type}</strong>
-                        </span>
-                        {p.document_filename && (
-                          <span className="ml-2">
-                            · Document: <strong>{p.document_filename}</strong>
-                          </span>
-                        )}
-                        {p.source_reference && !p.document_filename && (
-                          <span className="ml-2">
-                            · Ref: <strong>{p.source_reference}</strong>
-                          </span>
-                        )}
-                      </div>
-
-                      {p.reason && (
-                        <div className="text-[11px] text-ink-soft bg-paper/80 p-2 rounded border border-line mt-1">
-                          {p.reason}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="flex justify-end pt-3 border-t border-line">
-              <Button variant="primary" size="sm" onClick={() => setHistoryModalOpen(false)}>
-                Close
-              </Button>
-            </div>
-          </div>
         </div>
       )}
     </div>

@@ -137,38 +137,7 @@ describe("ProfilePage Facts & Provenance Integration (Phase 4)", () => {
     formService.getSavedAnswers.mockResolvedValue({ data: { values: {} } });
   });
 
-  it("renders Profile Facts & Document Provenance section with conflict count and warning banner", async () => {
-    render(
-      <BrowserRouter>
-        <ProfilePage />
-      </BrowserRouter>
-    );
-
-    // Section title
-    await waitFor(() => {
-      expect(screen.getByText("Profile Facts & Document Provenance")).toBeInTheDocument();
-    });
-
-    // Conflict pill badge
-    expect(screen.getByText(/1 Conflict\(s\)/i)).toBeInTheDocument();
-
-    // Conflict banner
-    expect(screen.getByText(/Conflict Detected Between Document & Profile/i)).toBeInTheDocument();
-    expect(screen.getByText(/preserved untouched while candidate document values are marked/i)).toBeInTheDocument();
-
-    // Fact table entries
-    expect(screen.getAllByText("Full Name").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("Khushi S Ghumre")).toBeInTheDocument();
-    expect(screen.getByText(/Candidate:/i)).toBeInTheDocument();
-    expect(screen.getByText("Academic Percentage")).toBeInTheDocument();
-    expect(screen.getByText("93.4")).toBeInTheDocument();
-  });
-
-  it("opens Provenance Audit Trail modal when Audit Trail button is clicked and closes on close button", async () => {
-    citizenService.getFactHistory.mockResolvedValue({
-      data: mockProfileFacts.data[0],
-    });
-
+  it("renders profile fields in clean individual rows without Profile Facts & Document Provenance clutter", async () => {
     render(
       <BrowserRouter>
         <ProfilePage />
@@ -176,54 +145,26 @@ describe("ProfilePage Facts & Provenance Integration (Phase 4)", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText("Profile Facts & Document Provenance")).toBeInTheDocument();
+      expect(screen.getByText("Personal & Identity")).toBeInTheDocument();
     });
 
-    // Find Audit Trail button for Full Name
-    const auditButtons = screen.getAllByRole("button", { name: /Audit Trail/i });
-    expect(auditButtons.length).toBeGreaterThan(0);
-
-    fireEvent.click(auditButtons[0]);
-
-    // Modal should be open
-    await waitFor(() => {
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
-      expect(screen.getByText("CONFLICT_DETECTED")).toBeInTheDocument();
-    });
-
-    const modal = screen.getByRole("dialog");
-    expect(within(modal).getByText(/Document extracted value 'Khushi Ghumre' conflicts/i)).toBeInTheDocument();
-    expect(within(modal).getAllByText("Khushi S Ghumre").length).toBeGreaterThanOrEqual(1);
-
-    // Close modal
-    const closeBtn = within(modal).getByRole("button", { name: "Close" });
-    fireEvent.click(closeBtn);
-
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    });
+    expect(screen.getByText("Address Line 1")).toBeInTheDocument();
+    expect(screen.getByText("District")).toBeInTheDocument();
+    expect(screen.getByText("PIN Code")).toBeInTheDocument();
+    expect(screen.queryByText(/Profile Facts & Document Provenance/i)).not.toBeInTheDocument();
   });
 
-  it("shows extracted prefill banner and prefills blank draft fields without overwriting saved values", async () => {
+  it("silently prefills blank wizard fields from extracted prefill without extra banners or overwriting saved values", async () => {
     citizenService.getExtractedPrefill.mockResolvedValue({
       data: {
         profile: {
-          district: "Nagpur",
+          district: "Pune",
           village_city: "Kamptee",
           pincode: "441111",
+          marital_status: "SINGLE",
           annual_income: 80000,
-          bank_name: "Union Bank of India",
-          account_number: "224312120000288",
         },
-        education_records: [
-          {
-            level: "12TH_HSC",
-            is_current: false,
-            passing_year: 2024,
-            percentage: 84.83,
-            details: { institute: "NAGPUR DIVISIONAL BOARD", board: "MAHARASHTRA_STATE_BOARD" },
-          },
-        ],
+        education_records: [],
         sources: [{ original_filename: "Domicile.pdf" }],
       },
     });
@@ -234,16 +175,23 @@ describe("ProfilePage Facts & Provenance Integration (Phase 4)", () => {
       </BrowserRouter>
     );
 
-    expect(await screen.findByText(/Document Prefill Available:/i)).toBeInTheDocument();
-    expect(screen.getByText(/Bank Account Details \(Extracted from Passbook/i)).toBeInTheDocument();
-    expect(screen.getByText("224312120000288")).toBeInTheDocument();
-    expect(screen.getByText("Address Line 1")).toBeInTheDocument();
-    expect(screen.getByText("District")).toBeInTheDocument();
-    expect(screen.getByText("PIN Code")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: /Review & Prefill Profile/i }));
     await waitFor(() => {
-      expect(screen.getByText(/Prefilled \d+ blank field\(s\)/i)).toBeInTheDocument();
+      expect(screen.getByText("Address Line 1")).toBeInTheDocument();
     });
+    expect(screen.queryByText(/Document Prefill Available:/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Bank Account Details \(Extracted/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit Profile" }));
+    expect(await screen.findByText(/Citizen Profile Wizard/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Prefilled \d+ blank field\(s\)/i)).not.toBeInTheDocument();
+
+    // Jump to Step 5 (Location) via stepper button
+    const step5Btn = screen.getByRole("button", { name: /5\s*Location/i });
+    fireEvent.click(step5Btn);
+
+    // Blank village_city should be prefilled with Kamptee, while saved district Nagpur & pincode 440030 stay preserved
+    expect(await screen.findByDisplayValue("Kamptee")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("Nagpur")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("440030")).toBeInTheDocument();
   });
 });

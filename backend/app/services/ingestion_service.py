@@ -54,6 +54,13 @@ from app.models.scheme_source import (
     SchemeSourceDocument,
     SchemeSourceResource,
 )
+from app.services.document_extraction_service import (
+    CURRENT_EXTRACTION_VERSION,
+    DocumentExtractionError,
+    _looks_like_html,
+    extract_pdf_document_async,
+    extract_structured_html_async,
+)
 from app.services.document_service import (
     delete_physical_file,
     resolve_safe_storage_path,
@@ -61,7 +68,6 @@ from app.services.document_service import (
     write_physical_file,
 )
 from app.services.rag_service import _extract_pdf_digital_text
-from app.services.rule_provenance_service import extract_sentences
 from app.utils.async_offload import run_io_bound
 
 # Generous but bounded: government portals can be slow, but an admin
@@ -773,9 +779,25 @@ async def _persist_pdf_document_and_content(
         safe_name = f"{safe_name[:251]}.pdf"
 
     try:
-        extracted_text = await extract_source_pdf_text(raw_bytes)
-        sentences = extract_sentences(extracted_text) if extracted_text else []
-        extracted_body = "\n".join(sentences) if sentences else extracted_text
+        extracted_body = ""
+        ocr_engine: str | None = None
+        confidence: float | None = None
+        page_map_json: list[dict] | None = None
+        extract_err: str | None = None
+
+        try:
+            pdf_res = await extract_pdf_document_async(raw_bytes=raw_bytes)
+            extracted_body = pdf_res.text
+            ocr_engine = pdf_res.ocr_engine
+            confidence = pdf_res.confidence
+            page_map_json = pdf_res.page_map
+        except DocumentExtractionError as exc:
+            # Store binary PDF safely as PENDING when digital/OCR extraction
+            # cannot complete automatically (e.g. encrypted or blank scan);
+            # explicit retries via /snapshots/{id}/extract handle recovery.
+            extract_err = exc.detail[:2000]
+            extracted_body = ""
+
         has_text = bool(extracted_body and extracted_body.strip())
 
         version = await _next_document_version(db, source.source_id, document_name)
@@ -797,6 +819,7 @@ async def _persist_pdf_document_and_content(
             final_url=(final_url or document_url)[:1000],
             content_type=(content_type or "application/pdf")[:200],
             content_length=content_length,
+            error_detail=None,
             storage_path=relative_path,
             source_filename=safe_name,
             ingestion_mode=ingestion_mode,
@@ -812,7 +835,10 @@ async def _persist_pdf_document_and_content(
                     raw_content=extracted_body,
                     language=document.language,
                     processing_status="PROCESSED",
-                    extraction_version="pymupdf-v1",
+                    extraction_version=CURRENT_EXTRACTION_VERSION,
+                    ocr_engine=ocr_engine,
+                    confidence=confidence,
+                    page_map_json=page_map_json,
                     retrieved_at=now,
                 )
             )
@@ -1132,12 +1158,30 @@ async def run_manual_fetch(
                     content_type="RAW",
                     raw_content=fetched.content,
                     language=document.language,
-                    # Raw bytes are preserved verbatim; extraction is a later phase.
+                    # Raw bytes are preserved verbatim.
                     processing_status="PENDING",
                     extraction_version="raw-v1",
                     retrieved_at=now,
                 )
             )
+            if _looks_like_html(fetched.content_type, fetched.content):
+                try:
+                    extracted_html = await extract_structured_html_async(
+                        fetched.content
+                    )
+                    db.add(
+                        SchemeSourceContent(
+                            source_document_id=document.source_document_id,
+                            content_type="EXTRACTED_TEXT",
+                            raw_content=extracted_html,
+                            language=document.language,
+                            processing_status="PROCESSED",
+                            extraction_version=CURRENT_EXTRACTION_VERSION,
+                            retrieved_at=now,
+                        )
+                    )
+                except DocumentExtractionError:
+                    pass
 
         item.status = "SUCCEEDED"
         item.http_status = fetched.http_status

@@ -23,6 +23,7 @@ from sqlalchemy import (
     CheckConstraint,
     Date,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     Numeric,
@@ -271,6 +272,10 @@ class SchemeSourceContent(Base):
     processing_status: Mapped[str] = mapped_column(String(20), default="PENDING")
     # Version tag of the extraction pipeline that produced this content.
     extraction_version: Mapped[str | None] = mapped_column(String(50))
+    # --- Batch 2A (migration 0020): OCR engine, confidence, page-level spans.
+    ocr_engine: Mapped[str | None] = mapped_column(String(50))
+    confidence: Mapped[float | None] = mapped_column(Float)
+    page_map_json: Mapped[list | None] = mapped_column(JSONB)
     retrieved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         nullable=False, server_default=func.now()

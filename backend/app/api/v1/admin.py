@@ -121,6 +121,10 @@ from app.services.document_admin_service import (
     DocumentAdminError,
     DocumentAdminService,
 )
+from app.services.document_extraction_service import (
+    DocumentExtractionError,
+    extract_snapshot_document,
+)
 from app.services.document_service import (
     delete_physical_file,
     resolve_safe_storage_path,
@@ -4040,6 +4044,10 @@ async def admin_snapshot_detail(
             SchemeSourceContent.content_type,
             SchemeSourceContent.language,
             SchemeSourceContent.processing_status,
+            SchemeSourceContent.extraction_version,
+            SchemeSourceContent.ocr_engine,
+            SchemeSourceContent.confidence,
+            SchemeSourceContent.page_map_json,
             SchemeSourceContent.retrieved_at,
             func.length(SchemeSourceContent.raw_content),
         )
@@ -4079,6 +4087,10 @@ async def admin_snapshot_detail(
                 "content_type": content_type,
                 "language": language,
                 "processing_status": processing_status,
+                "extraction_version": extraction_version,
+                "ocr_engine": ocr_engine,
+                "confidence": confidence,
+                "page_map_json": page_map_json,
                 "retrieved_at": retrieved_at,
                 "char_length": char_length or 0,
             }
@@ -4087,6 +4099,10 @@ async def admin_snapshot_detail(
                 content_type,
                 language,
                 processing_status,
+                extraction_version,
+                ocr_engine,
+                confidence,
+                page_map_json,
                 retrieved_at,
                 char_length,
             ) in content_rows
@@ -4099,7 +4115,7 @@ async def admin_snapshot_content(
     source_document_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Raw snapshot text, fetched only when an admin asks to view it."""
+    """Raw and extracted snapshot text, fetched only when an admin asks to view it."""
     exists = (
         await db.execute(
             select(SchemeSourceDocument.source_document_id).where(
@@ -4126,11 +4142,65 @@ async def admin_snapshot_content(
                 "language": content.language,
                 "processing_status": content.processing_status,
                 "extraction_version": content.extraction_version,
+                "ocr_engine": content.ocr_engine,
+                "confidence": content.confidence,
+                "page_map_json": content.page_map_json,
                 "retrieved_at": content.retrieved_at,
                 "raw_content": content.raw_content,
             }
             for content in rows
         ],
+    }
+
+
+@router.post("/snapshots/{source_document_id}/extract")
+async def admin_extract_snapshot(
+    source_document_id: uuid.UUID,
+    force: bool = Query(default=False),
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Trigger or retry structured extraction for a snapshot (HTML, PDF, OCR, or text)."""
+    try:
+        result = await extract_snapshot_document(
+            db,
+            source_document_id,
+            force=force,
+            commit_state_transitions=True,
+        )
+    except DocumentExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    if not result.reused:
+        await AdminAuditService(db).record(
+            actor=admin,
+            action="SNAPSHOT_EXTRACTED",
+            entity_type="SCHEME_SOURCE_DOCUMENT",
+            entity_id=source_document_id,
+            after={
+                **(source_document_state(result.document) or {}),
+                "content_id": str(result.content.content_id),
+                "extraction_version": result.content.extraction_version,
+                "ocr_engine": result.content.ocr_engine,
+                "confidence": result.content.confidence,
+                "page_count": (
+                    len(result.content.page_map_json)
+                    if result.content.page_map_json
+                    else 0
+                ),
+            },
+        )
+
+    return {
+        "source_document_id": result.document.source_document_id,
+        "processing_status": result.document.processing_status,
+        "content_id": result.content.content_id,
+        "extraction_version": result.content.extraction_version,
+        "reused": result.reused,
+        "ocr_engine": result.content.ocr_engine,
+        "confidence": result.content.confidence,
+        "page_map_json": result.content.page_map_json,
+        "char_length": len(result.content.raw_content or ""),
     }
 
 

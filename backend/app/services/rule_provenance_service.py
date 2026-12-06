@@ -58,10 +58,22 @@ class ProvenanceError(Exception):
 
 
 def extract_sentences(raw_html: str) -> list[str]:
-    """Deterministic HTML → sentence list. No NLP: strip scripts/styles/tags,
-    unescape entities, split on sentence boundaries. Same input always
-    yields the same sentences — the citation must be reproducible."""
-    text = _SCRIPT_RE.sub(" ", raw_html)
+    """Deterministic HTML/text -> sentence list. No NLP: strip scripts/styles/tags,
+    unescape entities, split on sentence boundaries. Uses structured HTML extraction
+    when markup is present so nav/footer noise and tables normalize cleanly."""
+    candidate_text = raw_html
+    if raw_html and "<" in raw_html and ">" in raw_html:
+        try:
+            from app.services.document_extraction_service import (
+                DocumentExtractionError,
+                extract_structured_html,
+            )
+
+            candidate_text = extract_structured_html(raw_html)
+        except DocumentExtractionError:
+            candidate_text = raw_html
+
+    text = _SCRIPT_RE.sub(" ", candidate_text)
     text = _TAG_RE.sub(" ", text)
     text = html_module.unescape(text)
     text = _WS_RE.sub(" ", text)
@@ -148,11 +160,18 @@ async def sentences_for_document(
             raise ProvenanceError("No RAW snapshot stored for this document")
         extracted = await ensure_extracted_content(db, document, raw.raw_content)
 
-    # Stored as "[n] sentence" lines; strip the markers for display.
-    return [
+    lines = extracted.raw_content.splitlines()
+    indexed = [
         line.split("] ", 1)[1]
-        for line in extracted.raw_content.splitlines()
-        if line.startswith("[") and "] " in line
+        for line in lines
+        if line.startswith("[") and "] " in line and not line.startswith("[Table")
+    ]
+    if indexed:
+        return indexed
+    return [
+        line.strip()
+        for line in lines
+        if line.strip() and not (line.startswith("=== Page ") and line.endswith(" ==="))
     ]
 
 

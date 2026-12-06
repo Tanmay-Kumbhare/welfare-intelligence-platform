@@ -467,6 +467,43 @@ class ProfileSyncService:
 
         values: dict[str, Any] = {}
         unavailable: list[str] = []
+        extracted_codes: list[str] = []
+
+        # Lazy read of extracted document prefill for any missing/multi-row/document fields
+        from app.services.document_provenance_service import DocumentProvenanceService
+        extracted_bundle = await DocumentProvenanceService(self.db).build_extracted_prefill(citizen_id)
+        ext_fields: dict[str, Any] = extracted_bundle.get("form_fields") or {}
+
+        # Derive saved education record fallbacks from citizen.education_records
+        saved_edu_fields: dict[str, Any] = {}
+        edu_recs = list(getattr(citizen, "education_records", None) or [])
+        if edu_recs:
+            level_rank = {
+                "POSTGRADUATE": 5, "PHD": 6, "UNDERGRADUATE": 4,
+                "DIPLOMA": 3, "ITI": 3, "12TH_HSC": 2, "10TH_SSC": 1,
+            }
+            best_edu = max(edu_recs, key=lambda r: level_rank.get((r.level or "").upper(), 0))
+            lvl_map = {
+                "10TH_SSC": "SECONDARY",
+                "12TH_HSC": "HIGHER_SECONDARY",
+                "DIPLOMA": "HIGHER_SECONDARY",
+                "ITI": "HIGHER_SECONDARY",
+                "UNDERGRADUATE": "GRADUATE",
+                "POSTGRADUATE": "POST_GRADUATE",
+                "PHD": "POST_GRADUATE",
+            }
+            mapped_lvl = lvl_map.get((best_edu.level or "").upper())
+            if mapped_lvl:
+                saved_edu_fields["education_level"] = mapped_lvl
+            if best_edu.is_current:
+                saved_edu_fields["currently_studying"] = True
+            det = best_edu.details or {}
+            if det.get("institute"):
+                saved_edu_fields["institution_name"] = det["institute"]
+            if det.get("degree") or det.get("stream"):
+                saved_edu_fields["course_name"] = det.get("degree") or det.get("stream")
+            if best_edu.percentage is not None:
+                saved_edu_fields["marks_percentage"] = float(best_edu.percentage)
 
         for question in questions:
             profile_field = getattr(question, "profile_field", None)
@@ -482,24 +519,56 @@ class ProfileSyncService:
                 values[question.question_code] = identity_value
                 continue
 
-            if entry.column is None or entry.domain not in SINGLETON_DOMAINS:
-                # No canonical column (fact-only or multi-row domain):
-                # nothing in the profile tables to prefill from.
+            found_val: Any = None
+            from_extracted = False
+
+            if entry.column is not None and entry.domain in SINGLETON_DOMAINS:
+                row = getattr(citizen, f"{entry.domain}_profile", None)
+                if row is not None:
+                    raw = getattr(row, entry.column)
+                    if raw is not None:
+                        found_val = self._serialize(raw)
+                        # Normalize citizen demographic.social_category "OPEN" -> form code "GEN"
+                        if entry.column == "social_category" and str(found_val).upper() in ("OPEN", "GENERAL"):
+                            found_val = "GEN"
+
+            if found_val is None:
+                norm_pf = profile_field.strip().lower()
+                # Check saved education records first, then extracted document prefill
+                for candidate_key in (
+                    norm_pf,
+                    entry.column or "",
+                    (entry.fact_code or "").lower(),
+                ):
+                    if candidate_key and candidate_key in saved_edu_fields:
+                        found_val = saved_edu_fields[candidate_key]
+                        break
+                if found_val is None:
+                    for candidate_key in (
+                        norm_pf,
+                        f"{entry.domain}.{entry.column}" if entry.column else "",
+                        entry.column or "",
+                        (entry.fact_code or "").lower(),
+                    ):
+                        if candidate_key and candidate_key in ext_fields:
+                            found_val = ext_fields[candidate_key]
+                            from_extracted = True
+                            break
+
+            if found_val is None:
                 unavailable.append(question.question_code)
                 continue
 
-            row = getattr(citizen, f"{entry.domain}_profile", None)
-            if row is None:
-                unavailable.append(question.question_code)
-                continue
+            values[question.question_code] = self._serialize(found_val)
+            if from_extracted:
+                extracted_codes.append(question.question_code)
 
-            raw = getattr(row, entry.column)
-            if raw is None:
-                unavailable.append(question.question_code)
-                continue
-            values[question.question_code] = self._serialize(raw)
-
-        return {"values": values, "unavailable": unavailable}
+        return {
+            "values": values,
+            "unavailable": unavailable,
+            "extracted_prefilled_codes": extracted_codes,
+            "sources": extracted_bundle.get("sources", []),
+        }
 
     def _identity_value(self, citizen: CitizenMaster, profile_field: str) -> Any:
         # Bare names for identity (the form never asks these; prefill only

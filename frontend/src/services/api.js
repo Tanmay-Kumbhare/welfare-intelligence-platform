@@ -154,6 +154,23 @@ export const citizenService = {
     invalidateClientCache(`/citizens/${citizenId}`);
     return res;
   },
+  // Phase 4: Citizen Profile Facts & Document Provenance
+  getProfileFacts: (citizenId) => {
+    if (!citizenId) return Promise.reject(new Error("Citizen ID required"));
+    return api.get(`/citizens/${citizenId}/facts`);
+  },
+  getExtractedPrefill: (citizenId) => {
+    if (!citizenId) return Promise.reject(new Error("Citizen ID required"));
+    return api.get(`/citizens/${citizenId}/extracted-prefill`);
+  },
+  getFactConflicts: (citizenId) => {
+    if (!citizenId) return Promise.reject(new Error("Citizen ID required"));
+    return api.get(`/citizens/${citizenId}/facts/conflicts`);
+  },
+  getFactHistory: (citizenId, factId) => {
+    if (!citizenId || !factId) return Promise.reject(new Error("Citizen ID and Fact ID required"));
+    return api.get(`/citizens/${citizenId}/facts/${factId}/history`);
+  },
 };
 
 export const adminService = {
@@ -335,6 +352,52 @@ export const documentService = {
     return api.post("/documents/ocr-preview", formData, {
       headers: { "Content-Type": "multipart/form-data" },
     });
+  },
+  extractData: async (citizenId, documentId) => {
+    if (!documentId) {
+      return Promise.reject(new Error("Document ID is required to extract structured data"));
+    }
+    const path = citizenId
+      ? `/documents/${citizenId}/${documentId}/extract`
+      : `/documents/${documentId}/extract`;
+    return api.post(path);
+  },
+  getExtraction: async (citizenId, documentId) => {
+    if (!documentId) {
+      return Promise.reject(new Error("Document ID is required to retrieve extraction"));
+    }
+    const path = citizenId
+      ? `/documents/${citizenId}/${documentId}/extraction`
+      : `/documents/${documentId}/extraction`;
+    return api.get(path);
+  },
+  compareWithProfile: async (citizenId, documentId) => {
+    if (!documentId) {
+      return Promise.reject(new Error("Document ID is required to compare with profile"));
+    }
+    const path = citizenId
+      ? `/documents/${citizenId}/${documentId}/compare`
+      : `/documents/${documentId}/compare`;
+    return api.post(path);
+  },
+  getComparison: async (citizenId, documentId) => {
+    if (!documentId) {
+      return Promise.reject(new Error("Document ID is required to retrieve comparison"));
+    }
+    const path = citizenId
+      ? `/documents/${citizenId}/${documentId}/comparison`
+      : `/documents/${documentId}/comparison`;
+    return api.get(path);
+  },
+  // Phase 4: Fact Integration
+  integrateFacts: async (citizenId, documentId) => {
+    if (!documentId) {
+      return Promise.reject(new Error("Document ID is required to integrate facts"));
+    }
+    const path = citizenId
+      ? `/documents/${citizenId}/${documentId}/integrate-facts`
+      : `/documents/${documentId}/integrate-facts`;
+    return api.post(path);
   },
 };
 

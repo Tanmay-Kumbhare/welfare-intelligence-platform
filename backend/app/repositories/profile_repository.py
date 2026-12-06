@@ -21,7 +21,7 @@ import uuid
 from datetime import date
 from typing import Sequence, Type
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.cache import cache, citizen_facts_key
@@ -120,6 +120,10 @@ class ProfileRepository:
             .where(
                 ProfileFact.citizen_id == citizen_id,
                 ProfileFact.effective_until.is_(None),
+                or_(
+                    ProfileFact.source.notin_(["DOCUMENT", "OCR"]),
+                    ProfileFact.verified.is_(True),
+                ),
             )
         )
         facts_dict = {row[0]: row[1] for row in result.all()}

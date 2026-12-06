@@ -370,10 +370,29 @@ export default function CheckEligibilityPage() {
     if (phase !== "form" || !citizen || !form || submission) return;
     let cancelled = false;
 
-    ensureSubmission()
-      .then((draft) => {
+    const prefillReq =
+      typeof formService.getPrefill === "function"
+        ? Promise.resolve(formService.getPrefill(FORM_CODE)).catch(() => null)
+        : Promise.resolve(null);
+
+    Promise.all([ensureSubmission(), prefillReq])
+      .then(([draft, prefillRes]) => {
         if (cancelled || !draft) return;
         const stored = storedAnswersByQuestionId(draft);
+        const prefillValues = prefillRes?.data?.values || {};
+        if (Object.keys(prefillValues).length > 0 && Array.isArray(form.sections)) {
+          for (const section of form.sections) {
+            for (const question of section.questions || []) {
+              if (!stored.has(question.question_id)) {
+                const val = prefillValues[question.question_code];
+                if (val !== undefined && val !== null && val !== "") {
+                  stored.set(question.question_id, val);
+                }
+              }
+            }
+          }
+        }
+
         setSubmission(draft);
         setAnswers(stored);
       })

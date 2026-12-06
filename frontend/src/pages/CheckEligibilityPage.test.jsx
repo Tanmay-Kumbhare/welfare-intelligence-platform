@@ -23,6 +23,7 @@ vi.mock("../services/api", () => ({
   },
   formService: {
     getActive: vi.fn(),
+    getPrefill: vi.fn(),
   },
   eligibilityService: {
     evaluate: vi.fn(),
@@ -538,5 +539,20 @@ describe("CheckEligibilityPage — document status feedback", () => {
     expect(await screen.findByText("✕ Invalid")).toBeInTheDocument();
     expect(await screen.findByText("⚠ Review Required")).toBeInTheDocument();
     expect(await screen.findByText("⚠ Missing")).toBeInTheDocument();
+  });
+
+  it("prefills unanswered questionnaire fields from formService.getPrefill", async () => {
+    api.citizenService.get.mockResolvedValue({ data: CITIZEN_FULL });
+    api.formService.getPrefill.mockResolvedValue({
+      data: {
+        values: { MARITAL_STATUS: "SINGLE" },
+      },
+    });
+
+    renderPage(["/check-eligibility?mode=form"]);
+
+    const select = await screen.findByLabelText(/what is your marital status\?/i);
+    await waitFor(() => expect(select).toHaveValue("SINGLE"));
+    expect(screen.queryByText(/prefilled .* answer/i)).not.toBeInTheDocument();
   });
 });

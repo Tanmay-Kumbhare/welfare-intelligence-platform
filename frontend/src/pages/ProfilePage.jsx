@@ -151,6 +151,91 @@ function formatAnswer(value, t) {
   return String(value);
 }
 
+function EducationRecordRows({ record, index, showHeading = false }) {
+  const d = record.details || {};
+  const degreeLabel = d.degree
+    ? d.degree === "OTHER_UG" || d.degree === "OTHER_PG"
+      ? d.other_degree || d.degree
+      : formatOption([...UG_DEGREE_OPTIONS, ...PG_DEGREE_OPTIONS], d.degree)
+    : null;
+  const boardLabel = d.board
+    ? d.board === "OTHER"
+      ? d.other_board || d.board
+      : formatOption(SSC_BOARD_OPTIONS, d.board)
+    : null;
+  const streamOrBranch =
+    d.branch ||
+    (d.stream
+      ? d.stream === "OTHER"
+        ? d.other_stream || d.stream
+        : formatOption(HSC_STREAM_OPTIONS, d.stream)
+      : null);
+
+  return (
+    <div className={showHeading && index > 0 ? "pt-4 mt-2 border-t-2 border-line" : ""}>
+      {showHeading && (
+        <p className="text-xs font-semibold uppercase tracking-wider text-accent-ink mb-2">
+          Qualification {index + 1} — {formatEducationLevel(record.level)}
+        </p>
+      )}
+      <div className="divide-y divide-line">
+        <Row
+          label="Qualification Level"
+          value={`${formatEducationLevel(record.level)}${record.is_current ? " (Currently Pursuing)" : ""}`}
+        />
+        {degreeLabel && <Row label="Degree / Program" value={degreeLabel} />}
+        {streamOrBranch && <Row label="Branch / Stream" value={streamOrBranch} />}
+        {boardLabel && <Row label="Board" value={boardLabel} />}
+        {d.university && <Row label="University" value={d.university} />}
+        {d.institute && <Row label="School / College / Institute" value={d.institute} />}
+        {d.current_year && (
+          <Row label="Current Year" value={formatOption(CURRENT_YEAR_OPTIONS, d.current_year)} />
+        )}
+        {d.current_semester && <Row label="Current Semester" value={d.current_semester} />}
+        {d.cgpa !== null && d.cgpa !== undefined && (
+          <Row label="CGPA" value={`${d.cgpa} / ${d.cgpa_scale || 10}`} />
+        )}
+        {record.percentage !== null && record.percentage !== undefined && (
+          <Row label="Percentage" value={`${record.percentage}%`} />
+        )}
+        {record.passing_year && <Row label="Passing Year" value={record.passing_year} />}
+        {d.result_status && (
+          <Row label="Result Status" value={formatOption(RESULT_STATUS_OPTIONS, d.result_status)} />
+        )}
+        {d.seat_number && <Row label="Seat / Roll Number" value={d.seat_number} />}
+      </div>
+    </div>
+  );
+}
+
+function LocationRows({ loc, isReview = false }) {
+  const emptyVal = isReview ? "Not provided" : null;
+  const cur = loc?.current_address || {};
+  return (
+    <>
+      <Row label="Address Line 1" value={loc?.address_line_1 || emptyVal} />
+      {loc?.address_line_2 && <Row label="Address Line 2" value={loc.address_line_2} />}
+      <Row label="Village / City / Taluka" value={loc?.village_city || emptyVal} />
+      <Row label="District" value={loc?.district || emptyVal} />
+      <Row label="State" value={loc?.state || emptyVal} />
+      <Row label="PIN Code" value={loc?.pincode || emptyVal} />
+      <Row label="Area Type" value={formatOption(AREA_TYPE_OPTIONS, loc?.area_type)} />
+      {loc?.same_as_permanent !== false ? (
+        <Row label="Current Address" value="Same as permanent address" />
+      ) : (
+        <>
+          <Row label="Current Address Line 1" value={cur.address_line_1 || emptyVal} />
+          {cur.address_line_2 && <Row label="Current Address Line 2" value={cur.address_line_2} />}
+          <Row label="Current Village / City" value={cur.village_city || emptyVal} />
+          <Row label="Current District" value={cur.district || emptyVal} />
+          <Row label="Current State" value={cur.state || emptyVal} />
+          <Row label="Current PIN Code" value={cur.pincode || emptyVal} />
+        </>
+      )}
+    </>
+  );
+}
+
 function initProfileState(citizen = {}, authenticatedEmail = "") {
   const { firstName, middleName, lastName } = splitFullName(citizen.full_name || "");
   const meta = citizen.demographic?.type_specific_metadata || {};
@@ -220,6 +305,116 @@ function initProfileState(citizen = {}, authenticatedEmail = "") {
       },
     },
   };
+}
+
+function applyExtractedPrefillToDraft(baseDraft, extProfile, savedCitizen = null) {
+  if (!baseDraft || !extProfile || typeof extProfile !== "object") {
+    return { nextDraft: baseDraft, filledCount: 0 };
+  }
+  const isEmpty = (v) => v === null || v === undefined || v === "";
+  let filledCount = 0;
+
+  const next = {
+    ...baseDraft,
+    demographic: { ...(baseDraft.demographic || {}) },
+    financial: { ...(baseDraft.financial || {}) },
+    location: {
+      ...(baseDraft.location || {}),
+      current_address: { ...(baseDraft.location?.current_address || {}) },
+    },
+  };
+
+  if (isEmpty(next.firstName) && isEmpty(next.lastName) && extProfile.full_name) {
+    const parts = splitFullName(extProfile.full_name);
+    next.firstName = parts.firstName;
+    next.middleName = parts.middleName;
+    next.lastName = parts.lastName;
+    if (parts.firstName) filledCount += 1;
+  }
+  if (isEmpty(next.date_of_birth) && extProfile.date_of_birth) {
+    next.date_of_birth = extProfile.date_of_birth;
+    filledCount += 1;
+  }
+  if (isEmpty(next.gender) && extProfile.gender) {
+    next.gender = extProfile.gender;
+    filledCount += 1;
+  }
+  if (next.citizen_type === "GENERAL" && extProfile.citizen_type) {
+    next.citizen_type = extProfile.citizen_type;
+    if (!next.profile_types?.includes(extProfile.citizen_type)) {
+      next.profile_types = [...(next.profile_types || []), extProfile.citizen_type];
+    }
+    filledCount += 1;
+  }
+
+  // Demographic
+  if (isEmpty(next.demographic.social_category) && extProfile.social_category) {
+    next.demographic.social_category = extProfile.social_category;
+    filledCount += 1;
+  }
+  if (isEmpty(next.demographic.education_level) && extProfile.education_level) {
+    next.demographic.education_level = extProfile.education_level;
+    filledCount += 1;
+  }
+  if (isEmpty(next.demographic.family_size) && extProfile.family_size != null) {
+    next.demographic.family_size = extProfile.family_size;
+    filledCount += 1;
+  }
+  if (
+    (!next.demographic.disability_status || next.demographic.disability_status === "NONE") &&
+    extProfile.disability_status
+  ) {
+    next.demographic.disability_status = extProfile.disability_status;
+    filledCount += 1;
+  }
+  if (isEmpty(next.demographic.disability_type) && extProfile.disability_type) {
+    next.demographic.disability_type = extProfile.disability_type;
+    filledCount += 1;
+  }
+  if (isEmpty(next.demographic.disability_percentage) && extProfile.disability_percentage != null) {
+    next.demographic.disability_percentage = extProfile.disability_percentage;
+    filledCount += 1;
+  }
+  if (isEmpty(next.demographic.udid_number) && extProfile.udid_number) {
+    next.demographic.udid_number = extProfile.udid_number;
+    filledCount += 1;
+  }
+
+  // Financial
+  if (isEmpty(next.financial.annual_income) && extProfile.annual_income != null) {
+    next.financial.annual_income = extProfile.annual_income;
+    filledCount += 1;
+  }
+  if (isEmpty(next.financial.poverty_category) && extProfile.poverty_category) {
+    next.financial.poverty_category = extProfile.poverty_category;
+    filledCount += 1;
+  }
+  if (!savedCitizen?.financial && extProfile.is_bpl_card_holder !== undefined && !next.financial.is_bpl_card_holder) {
+    next.financial.is_bpl_card_holder = Boolean(extProfile.is_bpl_card_holder);
+  }
+  if (isEmpty(next.financial.land_holding_size) && extProfile.land_holding_size != null) {
+    next.financial.land_holding_size = extProfile.land_holding_size;
+    filledCount += 1;
+  }
+
+  // Location
+  if ((!savedCitizen?.location?.state || isEmpty(next.location.state)) && extProfile.state) {
+    if (!savedCitizen?.location?.state && extProfile.state !== next.location.state) {
+      next.location.state = extProfile.state;
+      filledCount += 1;
+    } else if (isEmpty(next.location.state)) {
+      next.location.state = extProfile.state;
+      filledCount += 1;
+    }
+  }
+  for (const locKey of ["district", "village_city", "address_line_1", "pincode"]) {
+    if (isEmpty(next.location[locKey]) && extProfile[locKey]) {
+      next.location[locKey] = extProfile[locKey];
+      filledCount += 1;
+    }
+  }
+
+  return { nextDraft: next, filledCount };
 }
 
 // ---------------------------------------------------------------------------
@@ -821,6 +1016,9 @@ export default function ProfilePage() {
   const [savedAnswers, setSavedAnswers] = useState(null);
   const [formSections, setFormSections] = useState(null);
 
+  // Silent Document Prefill
+  const [extractedPrefill, setExtractedPrefill] = useState(null);
+
   const reloadProfile = useCallback(async () => {
     try {
       const me = await authService.me();
@@ -871,19 +1069,32 @@ export default function ProfilePage() {
         return;
       }
 
-      const [citizenResp, eduResp] = await Promise.all([
+      const prefillReq =
+        typeof citizenService.getExtractedPrefill === "function"
+          ? Promise.resolve(citizenService.getExtractedPrefill(id)).catch(() => ({ data: null }))
+          : Promise.resolve({ data: null });
+
+      const [citizenResp, eduResp, prefillResp] = await Promise.all([
         citizenService.get(id),
         citizenService.getEducation(id).catch(() => ({ data: [] })),
+        prefillReq,
       ]);
 
+      const extBundle = prefillResp?.data || null;
+      setExtractedPrefill(extBundle);
       setCitizen(citizenResp.data);
-      const existingBase = initProfileState(citizenResp.data, email);
+      const baseDraft = initProfileState(citizenResp.data, email);
+      const { nextDraft } = applyExtractedPrefillToDraft(
+        baseDraft,
+        extBundle?.profile,
+        citizenResp.data
+      );
       const pendingOcrFields = getOcrAutofillDraft()?.fields;
       if (pendingOcrFields && Object.keys(pendingOcrFields).length > 0) {
-        setDraft(applyOcrFieldsToProfileDraft(existingBase, pendingOcrFields));
+        setDraft(applyOcrFieldsToProfileDraft(nextDraft, pendingOcrFields));
         setEditing(true);
       } else {
-        setDraft(existingBase);
+        setDraft(nextDraft);
       }
       setEducationRecords(eduResp.data || citizenResp.data.education_records || []);
       setStatus("ready");
@@ -935,6 +1146,18 @@ export default function ProfilePage() {
   // -------------------------------------------------------------------------
   // Education Record Actions
   // -------------------------------------------------------------------------
+  const startEditingStep = (step = 1) => {
+    const baseDraft = initProfileState(citizen || {}, authenticatedEmail);
+    const { nextDraft } = applyExtractedPrefillToDraft(
+      baseDraft,
+      extractedPrefill?.profile,
+      citizen
+    );
+    setDraft(nextDraft);
+    setEditing(true);
+    setCurrentStep(step);
+  };
+
   const handleSaveEducationRecord = async (recordData) => {
     setSavingEdu(true);
     setError("");
@@ -2305,26 +2528,14 @@ export default function ProfilePage() {
               {educationRecords.length === 0 ? (
                 <p className="text-xs text-ink-soft py-2">{t("profile.no_edu_added", "No education records added.")}</p>
               ) : (
-                educationRecords.map((r, i) => {
-                  const d = r.details || {};
-                  return (
-                    <Row
-                      key={i}
-                      label={formatEducationLevel(r.level)}
-                      value={[
-                        d.degree ? (d.degree === "OTHER_UG" || d.degree === "OTHER_PG" ? d.other_degree || d.degree : d.degree) : null,
-                        d.branch || d.stream,
-                        d.institute || d.university,
-                        d.cgpa ? `CGPA ${d.cgpa}/${d.cgpa_scale || 10}` : null,
-                        r.percentage ? `${r.percentage}%` : null,
-                        r.passing_year ? `Year ${r.passing_year}` : null,
-                        r.is_current ? `(${t("profile.current_course_tag", "Current")})` : null,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    />
-                  );
-                })
+                educationRecords.map((r, i) => (
+                  <EducationRecordRows
+                    key={r.record_id || r._tempId || i}
+                    record={r}
+                    index={i}
+                    showHeading={educationRecords.length > 1}
+                  />
+                ))
               )}
             </Section>
 
@@ -2406,41 +2617,7 @@ export default function ProfilePage() {
 
             {/* Section 5 Review */}
             <Section title={t("profile.rev_sec5", "5. Address & Location")} onEdit={() => setCurrentStep(5)}>
-              <Row
-                label={t("profile.permanent_address", "Permanent Address")}
-                notranslate
-                value={[
-                  draft.location?.address_line_1,
-                  draft.location?.address_line_2,
-                  draft.location?.village_city,
-                  draft.location?.district,
-                  draft.location?.state,
-                  draft.location?.pincode ? `PIN: ${draft.location.pincode}` : null,
-                ]
-                  .filter(Boolean)
-                  .join(", ") || t("common.not_provided", "Not provided")}
-              />
-              <Row
-                label={t("profile.current_address", "Current Address")}
-                notranslate
-                value={
-                  draft.location?.same_as_permanent
-                    ? t("profile.same_as_permanent", "Same as permanent address")
-                    : [
-                        draft.location?.current_address?.address_line_1,
-                        draft.location?.current_address?.address_line_2,
-                        draft.location?.current_address?.village_city,
-                        draft.location?.current_address?.district,
-                        draft.location?.current_address?.state,
-                        draft.location?.current_address?.pincode
-                          ? `PIN: ${draft.location.current_address.pincode}`
-                          : null,
-                      ]
-                        .filter(Boolean)
-                        .join(", ") || t("common.not_provided", "Not provided")
-                }
-              />
-              <Row label={t("profile.area_type", "Area Type")} value={draft.location?.area_type ? valueLabel(draft.location.area_type, t) : null} />
+              <LocationRows loc={draft.location} isReview />
             </Section>
 
             {/* Section 6 Review */}
@@ -2506,12 +2683,7 @@ export default function ProfilePage() {
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => {
-                  setDraft(initProfileState(citizen, authenticatedEmail));
-                  setEditing(true);
-                  // Resume the wizard on the first incomplete step.
-                  setCurrentStep(resumeStep(citizen?.missing_fields));
-                }}
+                onClick={() => startEditingStep(1)}
               >
                 {t("profile.edit_profile", "Edit Profile")}
               </Button>
@@ -2682,11 +2854,7 @@ export default function ProfilePage() {
           {/* Basic Personal Details */}
           <Section
             title={t("profile.personal_identity", "Personal & Identity")}
-            onEdit={() => {
-              setDraft(initProfileState(citizen, authenticatedEmail));
-              setEditing(true);
-              setCurrentStep(resumeStep(citizen?.missing_fields));
-            }}
+            onEdit={() => startEditingStep(1)}
           >
             <Row label={t("profile.full_name", "Full Name")} value={citizen.full_name} notranslate />
             <Row
@@ -2712,46 +2880,26 @@ export default function ProfilePage() {
           {/* Education Records */}
           <Section
             title={t("profile.edu_qualifications", "Education Qualifications")}
-            onEdit={() => {
-              setDraft(initProfileState(citizen, authenticatedEmail));
-              setEditing(true);
-              setCurrentStep(2);
-            }}
+            onEdit={() => startEditingStep(2)}
           >
             {educationRecords.length === 0 ? (
               <p className="text-xs text-ink-soft py-2">{t("profile.no_edu_records_file", "No education records on file.")}</p>
             ) : (
-              educationRecords.map((r, i) => {
-                const d = r.details || {};
-                return (
-                  <Row
-                    key={i}
-                    label={formatEducationLevel(r.level)}
-                    value={[
-                      d.degree ? (d.degree === "OTHER_UG" || d.degree === "OTHER_PG" ? d.other_degree || d.degree : d.degree) : null,
-                      d.branch || d.stream,
-                      d.institute || d.university,
-                      d.cgpa ? `CGPA ${d.cgpa}/${d.cgpa_scale || 10}` : null,
-                      r.percentage ? `${r.percentage}%` : null,
-                      r.passing_year ? `Year ${r.passing_year}` : null,
-                      r.is_current ? `(${t("profile.current_course_tag", "Current")})` : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  />
-                );
-              })
+              educationRecords.map((r, i) => (
+                <EducationRecordRows
+                  key={r.record_id || r._tempId || i}
+                  record={r}
+                  index={i}
+                  showHeading={educationRecords.length > 1}
+                />
+              ))
             )}
           </Section>
 
           {/* Financial Details */}
           <Section
             title={t("profile.financial_household", "Financial & Household")}
-            onEdit={() => {
-              setDraft(initProfileState(citizen, authenticatedEmail));
-              setEditing(true);
-              setCurrentStep(3);
-            }}
+            onEdit={() => startEditingStep(3)}
           >
             <Row
               label={t("profile.annual_income_label", "Annual Family Income")}
@@ -2797,11 +2945,7 @@ export default function ProfilePage() {
           {/* Social Details */}
           <Section
             title={t("profile.social_special", "Social & Special Categories")}
-            onEdit={() => {
-              setDraft(initProfileState(citizen, authenticatedEmail));
-              setEditing(true);
-              setCurrentStep(4);
-            }}
+            onEdit={() => startEditingStep(4)}
           >
             <Row
               label={t("profile.social_category", "Social Category")}
@@ -2834,47 +2978,9 @@ export default function ProfilePage() {
           {/* Address & Location */}
           <Section
             title={t("profile.address_location", "Address & Location")}
-            onEdit={() => {
-              setDraft(initProfileState(citizen, authenticatedEmail));
-              setEditing(true);
-              setCurrentStep(5);
-            }}
+            onEdit={() => startEditingStep(5)}
           >
-            <Row
-              label={t("profile.permanent_address", "Permanent Address")}
-              notranslate
-              value={[
-                citizen.location?.address_line_1,
-                citizen.location?.address_line_2,
-                citizen.location?.village_city,
-                citizen.location?.district,
-                citizen.location?.state,
-                citizen.location?.pincode ? `PIN: ${citizen.location.pincode}` : null,
-              ]
-                .filter(Boolean)
-                .join(", ") || null}
-            />
-            <Row
-              label={t("profile.current_address", "Current Address")}
-              notranslate
-              value={
-                citizen.location?.same_as_permanent
-                  ? t("profile.same_as_permanent", "Same as permanent address")
-                  : [
-                      citizen.location?.current_address?.address_line_1,
-                      citizen.location?.current_address?.address_line_2,
-                      citizen.location?.current_address?.village_city,
-                      citizen.location?.current_address?.district,
-                      citizen.location?.current_address?.state,
-                      citizen.location?.current_address?.pincode
-                        ? `PIN: ${citizen.location.current_address.pincode}`
-                        : null,
-                    ]
-                      .filter(Boolean)
-                      .join(", ") || t("common.not_provided", "Not provided")
-              }
-            />
-            <Row label={t("profile.area_type", "Area Type")} value={citizen.location?.area_type ? valueLabel(citizen.location.area_type, t) : null} />
+            <LocationRows loc={citizen.location} />
           </Section>
         </div>
       )}

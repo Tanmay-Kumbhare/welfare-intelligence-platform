@@ -16,9 +16,38 @@ from app.models.document import CitizenDocument
 
 SUPPORTED_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png"}
 
+_COMMON_OPTIONAL_DOCS = [
+    {"type": "PAN_CARD", "name": "PAN Card", "required": False},
+    {"type": "VOTER_ID", "name": "Voter ID (EPIC Card)", "required": False},
+    {"type": "DOMICILE_CERTIFICATE", "name": "Domicile Certificate", "required": False},
+    {"type": "INCOME_CERTIFICATE", "name": "Income Certificate", "required": False},
+    {"type": "BPL_CARD", "name": "BPL Card", "required": False},
+    {"type": "RATION_CARD", "name": "Ration Card", "required": False},
+    {"type": "CASTE_CERTIFICATE", "name": "Caste Certificate", "required": False},
+    {"type": "CASTE_VALIDITY", "name": "Caste Validity Certificate", "required": False},
+    {"type": "DISABILITY_CERTIFICATE", "name": "Disability / UDID Certificate", "required": False},
+    {"type": "AGE_PROOF", "name": "Age / Birth Proof", "required": False},
+    {"type": "BANK_PROOF", "name": "Bank Passbook / Account Proof", "required": False},
+    {"type": "LAND_RECORD", "name": "Land Ownership / 7-12 Record", "required": False},
+    {"type": "UDYAM_REGISTRATION", "name": "Business / Udyam Registration", "required": False},
+    {"type": "PHOTOGRAPH", "name": "Passport-Size Photograph", "required": False},
+]
+
+
+def _with_common_docs(primary: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Append any missing supporting/scheme documents once without duplicating types."""
+    seen = {item["type"] for item in primary}
+    combined = [dict(item) for item in primary]
+    for extra in _COMMON_OPTIONAL_DOCS:
+        if extra["type"] not in seen:
+            combined.append(dict(extra))
+            seen.add(extra["type"])
+    return combined
+
+
 DOMAIN_DOCUMENTS = {
-    "STUDENT": [
-        {"type": "IDENTITY_PROOF", "name": "Identity Proof", "required": True},
+    "STUDENT": _with_common_docs([
+        {"type": "IDENTITY_PROOF", "name": "Identity Proof (Aadhaar / ID)", "required": True},
         {"type": "ADDRESS_PROOF", "name": "Address/Domicile Proof", "required": True},
         {"type": "10TH_MARKSHEET", "name": "10th Marksheet", "required": True},
         {"type": "12TH_MARKSHEET", "name": "12th Marksheet", "required": True},
@@ -28,41 +57,42 @@ DOMAIN_DOCUMENTS = {
         {"type": "CASTE_CERTIFICATE", "name": "Caste Certificate", "required": False},
         {"type": "CASTE_VALIDITY", "name": "Caste Validity", "required": False},
         {"type": "BANK_PROOF", "name": "Bank/Account Proof", "required": False},
-    ],
-    "FARMER": [
-        {"type": "IDENTITY_PROOF", "name": "Identity Proof", "required": True},
+    ]),
+    "FARMER": _with_common_docs([
+        {"type": "IDENTITY_PROOF", "name": "Identity Proof (Aadhaar / ID)", "required": True},
         {"type": "ADDRESS_PROOF", "name": "Address/Domicile Proof", "required": False},
         {"type": "LAND_RECORD", "name": "Land Ownership/Land Record", "required": True},
         {"type": "FARMER_DOCUMENT", "name": "Relevant Farmer/Land Documents", "required": True},
         {"type": "BANK_PROOF", "name": "Bank/Account Proof", "required": True},
         {"type": "INCOME_CERTIFICATE", "name": "Income Document", "required": False},
-    ],
-    "PWD": [
-        {"type": "IDENTITY_PROOF", "name": "Identity Proof", "required": True},
+    ]),
+    "PWD": _with_common_docs([
+        {"type": "IDENTITY_PROOF", "name": "Identity Proof (Aadhaar / ID)", "required": True},
         {"type": "ADDRESS_PROOF", "name": "Address/Domicile Proof", "required": True},
         {"type": "DISABILITY_CERTIFICATE", "name": "Disability Certificate", "required": True},
+        {"type": "BANK_PROOF", "name": "Bank/Account Proof", "required": True},
         {"type": "INCOME_CERTIFICATE", "name": "Income/Category Document", "required": False},
-    ],
-    "SENIOR_CITIZEN": [
-        {"type": "IDENTITY_PROOF", "name": "Identity Proof", "required": True},
+    ]),
+    "SENIOR_CITIZEN": _with_common_docs([
+        {"type": "IDENTITY_PROOF", "name": "Identity Proof (Aadhaar / ID)", "required": True},
         {"type": "AGE_PROOF", "name": "Age/Date-of-Birth Proof", "required": True},
         {"type": "ADDRESS_PROOF", "name": "Address/Domicile Proof", "required": True},
         {"type": "INCOME_CERTIFICATE", "name": "Income/BPL Document", "required": False},
         {"type": "BANK_PROOF", "name": "Bank/Account Proof", "required": False},
-    ],
-    "BUSINESS": [
-        {"type": "IDENTITY_PROOF", "name": "Identity Proof", "required": True},
+    ]),
+    "BUSINESS": _with_common_docs([
+        {"type": "IDENTITY_PROOF", "name": "Identity Proof (Aadhaar / ID)", "required": True},
         {"type": "ADDRESS_PROOF", "name": "Address Proof", "required": True},
         {"type": "UDYAM_REGISTRATION", "name": "Business Registration/Udyam", "required": False},
         {"type": "BANK_PROOF", "name": "Bank/Account Proof", "required": True},
         {"type": "INCOME_CERTIFICATE", "name": "Income/Business-related Documents", "required": False},
-    ],
-    "DEFAULT": [
-        {"type": "IDENTITY_PROOF", "name": "Identity Proof", "required": True},
+    ]),
+    "DEFAULT": _with_common_docs([
+        {"type": "IDENTITY_PROOF", "name": "Identity Proof (Aadhaar / ID)", "required": True},
         {"type": "ADDRESS_PROOF", "name": "Address Proof", "required": True},
         {"type": "INCOME_CERTIFICATE", "name": "Income Certificate", "required": False},
         {"type": "CASTE_CERTIFICATE", "name": "Category Document", "required": False},
-    ]
+    ]),
 }
 
 
@@ -217,34 +247,38 @@ class DocumentClassifier:
             return "DOMICILE_CERTIFICATE"
         if "address" in text_to_search:
             return "ADDRESS_PROOF"
-        if "aadhaar" in text_to_search:
+        if "aadhaar" in text_to_search or "aadhar" in text_to_search:
             return "AADHAAR"
-        if "voter" in text_to_search:
+        if "voter" in text_to_search or "epic" in text_to_search:
             return "VOTER_ID"
         if re.search(r'\bpan\b', text_to_search):
             return "PAN_CARD"
         if "identity" in text_to_search:
             return "IDENTITY_PROOF"
-        if "disability" in text_to_search or "handicap" in text_to_search:
+        if "disability" in text_to_search or "handicap" in text_to_search or "udid" in text_to_search or re.search(r'\bpwd\b', text_to_search):
             return "DISABILITY_CERTIFICATE"
-        if "land" in text_to_search or "7/12" in text_to_search:
+        if "land" in text_to_search or "7/12" in text_to_search or "satbara" in text_to_search or "khatauni" in text_to_search:
             return "LAND_RECORD"
         if "passbook" in text_to_search:
             return "BANK_PASSBOOK"
-        if "bank" in text_to_search:
+        if "bank" in text_to_search or "cheque" in text_to_search or "ifsc" in text_to_search:
             return "BANK_PROOF"
         if "bpl" in text_to_search:
             return "BPL_CARD"
         if "ration" in text_to_search:
             return "RATION_CARD"
-        if "udyam" in text_to_search or "business" in text_to_search:
+        if "udyam" in text_to_search or "msme" in text_to_search or "business" in text_to_search:
             return "UDYAM_REGISTRATION"
+        if "photo" in text_to_search:
+            return "PHOTOGRAPH"
         if re.search(r'\bage\b', text_to_search) or "birth" in text_to_search or re.search(r'\bdob\b', text_to_search):
             return "AGE_PROOF"
         if "farmer" in text_to_search:
             return "FARMER_DOCUMENT"
         if "previous" in text_to_search or "semester" in text_to_search:
             return "PREVIOUS_MARKSHEET"
+        if "marksheet" in text_to_search:
+            return "MARKSHEET"
 
         return "UNKNOWN"
 
@@ -253,9 +287,14 @@ class DocumentClassifier:
         domain_satisfaction = {
             "IDENTITY_PROOF": {"IDENTITY_PROOF", "AADHAAR", "PAN_CARD", "VOTER_ID"},
             "BANK_PROOF": {"BANK_PROOF", "BANK_PASSBOOK"},
-            "ADDRESS_PROOF": {"ADDRESS_PROOF", "DOMICILE_CERTIFICATE"},
+            "ADDRESS_PROOF": {"ADDRESS_PROOF", "DOMICILE_CERTIFICATE", "AADHAAR", "RATION_CARD"},
             "LAND_RECORD": {"LAND_RECORD", "FARMER_DOCUMENT"},
             "CASTE_CERTIFICATE": {"CASTE_CERTIFICATE", "CASTE_VALIDITY"},
+            "AGE_PROOF": {"AGE_PROOF", "10TH_MARKSHEET", "AADHAAR", "PAN_CARD"},
+            "BPL_CARD": {"BPL_CARD", "RATION_CARD"},
+            "10TH_MARKSHEET": {"10TH_MARKSHEET", "MARKSHEET"},
+            "12TH_MARKSHEET": {"12TH_MARKSHEET", "MARKSHEET"},
+            "PREVIOUS_MARKSHEET": {"PREVIOUS_MARKSHEET", "MARKSHEET"},
         }
 
         if detected_type == requirement_type or detected_type in domain_satisfaction.get(requirement_type, set()):
@@ -459,6 +498,18 @@ class DocumentService:
                         "ocr_processed_at": (
                             doc.ocr_processed_at.isoformat()
                             if getattr(doc, "ocr_processed_at", None)
+                            else None
+                        ),
+                        "extraction_status": getattr(doc, "extraction_status", "NOT_PROCESSED"),
+                        "extracted_at": (
+                            doc.extracted_at.isoformat()
+                            if getattr(doc, "extracted_at", None)
+                            else None
+                        ),
+                        "comparison_status": getattr(doc, "comparison_status", "NOT_PROCESSED"),
+                        "compared_at": (
+                            doc.compared_at.isoformat()
+                            if getattr(doc, "compared_at", None)
                             else None
                         ),
                         "profile_consistency": DocumentClassifier.check_profile_consistency(citizen, doc),

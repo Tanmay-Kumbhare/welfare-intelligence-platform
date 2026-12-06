@@ -581,8 +581,173 @@ class IndicTrans2TranslationProvider(TranslationProvider):
         )
 
 
+class IndicTrans2IndicToEnglishProvider(IndicTrans2TranslationProvider):
+    """
+    Local CPU-optimized AI4Bharat IndicTrans2 Indic -> English provider
+    (`indictrans2-indic-en-dist-200M`), reusing IndicTrans2 runtime locks,
+    RAM guard, int8 quantization, and bounded CPU executor offload.
+    """
+
+    name = "indictrans2_indic_en"
+
+    def __init__(
+        self,
+        model_id: str = "ai4bharat/indictrans2-indic-en-dist-200M",
+        model_dir: str = "",
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(
+            model_id=model_id or "ai4bharat/indictrans2-indic-en-dist-200M",
+            model_dir=model_dir or "",
+            **kwargs,
+        )
+
+    def _translate_sync(
+        self, texts: Sequence[str], target_lang: str, source_lang: str = "hi"
+    ) -> List[str]:
+        if target_lang != "en":
+            raise TranslationProviderError(
+                "IndicTrans2 indic-en provider supports English target ('en') only."
+            )
+        if source_lang == "en":
+            return list(texts)
+        src_flores = INDICTRANS2_TARGET_LANG_MAP.get(source_lang)
+        if not src_flores:
+            raise TranslationProviderError(
+                f"No FLORES-200 mapping for source language '{source_lang}'."
+            )
+
+        self._ensure_loaded()
+
+        protected_pairs = [_protect_placeholders(t) for t in texts]
+        order = sorted(range(len(protected_pairs)), key=lambda i: len(protected_pairs[i][0]))
+        ordered_outputs: List[Optional[str]] = [None] * len(protected_pairs)
+
+        with self._infer_lock:
+            for start in range(0, len(order), self._max_batch_size):
+                batch_indices = order[start : start + self._max_batch_size]
+                chunk = [protected_pairs[idx][0] for idx in batch_indices]
+                preprocessed = self._processor.preprocess_batch(
+                    chunk,
+                    src_lang=src_flores,
+                    tgt_lang=INDICTRANS2_SOURCE_LANG,
+                )
+                encoded = self._tokenizer(
+                    preprocessed,
+                    truncation=True,
+                    padding="longest",
+                    return_tensors="pt",
+                    return_attention_mask=True,
+                )
+                if hasattr(encoded, "to"):
+                    encoded = encoded.to(self._device)
+
+                input_ids = (
+                    encoded.get("input_ids")
+                    if isinstance(encoded, dict)
+                    else getattr(encoded, "input_ids", None)
+                )
+                input_seq_len = (
+                    int(input_ids.shape[1])
+                    if input_ids is not None and hasattr(input_ids, "shape")
+                    else 32
+                )
+                max_new_tokens = max(
+                    24, min(self._max_length, int(input_seq_len * 2.5) + 16)
+                )
+
+                gen_kwargs: Dict[str, Any] = {
+                    "use_cache": True,
+                    "min_length": 0,
+                    "max_new_tokens": max_new_tokens,
+                    "num_beams": self._num_beams,
+                    "num_return_sequences": 1,
+                }
+                if self._torch is not None and hasattr(self._torch, "inference_mode"):
+                    with self._torch.inference_mode():
+                        generated = self._model.generate(**encoded, **gen_kwargs)
+                else:
+                    generated = self._model.generate(**encoded, **gen_kwargs)
+
+                decoded = self._tokenizer.batch_decode(
+                    generated,
+                    skip_special_tokens=True,
+                    clean_up_tokenization_spaces=True,
+                )
+                postprocessed = self._processor.postprocess_batch(
+                    decoded, lang=INDICTRANS2_SOURCE_LANG
+                )
+                for orig_idx, translated_item in zip(batch_indices, postprocessed):
+                    ordered_outputs[orig_idx] = translated_item
+
+        return [
+            _restore_placeholders(out or "", mappings)
+            for out, (_, mappings) in zip(ordered_outputs, protected_pairs)
+        ]
+
+    async def translate_batch(
+        self,
+        texts: Sequence[str],
+        target_lang: str,
+        source_lang: str = "hi",
+    ) -> List[str]:
+        if not texts:
+            return []
+        if not self.is_configured:
+            raise TranslationProviderError(
+                f"IndicTrans2 indic-en provider is not configured ({', '.join(self.missing_requirements())})."
+            )
+        from app.utils.async_offload import run_cpu_bound
+
+        return await run_cpu_bound(
+            self._translate_sync, list(texts), target_lang, source_lang
+        )
+
+
 _indictrans2_provider_lock = threading.Lock()
 _indictrans2_provider_registry: Dict[Tuple[Any, ...], IndicTrans2TranslationProvider] = {}
+_indictrans2_indic_en_registry: Dict[Tuple[Any, ...], IndicTrans2IndicToEnglishProvider] = {}
+
+
+def build_indic_to_english_provider(
+    settings: Settings,
+) -> IndicTrans2IndicToEnglishProvider:
+    """Return cached local Indic -> English IndicTrans2 provider instance."""
+    model_id = (
+        getattr(settings, "INDICTRANS2_INDIC_EN_MODEL_ID", "")
+        or "ai4bharat/indictrans2-indic-en-dist-200M"
+    )
+    model_dir = getattr(settings, "INDICTRANS2_INDIC_EN_MODEL_DIR", "") or ""
+    cache_key = (
+        model_id,
+        model_dir,
+        settings.HF_TOKEN,
+        settings.INDICTRANS2_DEVICE,
+        settings.INDICTRANS2_QUANTIZE_INT8,
+        settings.INDICTRANS2_CPU_THREADS,
+        settings.INDICTRANS2_NUM_BEAMS,
+        settings.INDICTRANS2_MAX_BATCH_SIZE,
+        settings.INDICTRANS2_MAX_LENGTH,
+        settings.INDICTRANS2_MIN_FREE_RAM_MB,
+    )
+    with _indictrans2_provider_lock:
+        existing = _indictrans2_indic_en_registry.get(cache_key)
+        if existing is not None:
+            return existing
+        created = IndicTrans2IndicToEnglishProvider(
+            model_id=model_id,
+            model_dir=model_dir,
+            hf_token=settings.HF_TOKEN,
+            device=settings.INDICTRANS2_DEVICE,
+            quantize_int8=settings.INDICTRANS2_QUANTIZE_INT8,
+            cpu_threads=settings.INDICTRANS2_CPU_THREADS,
+            num_beams=settings.INDICTRANS2_NUM_BEAMS,
+            max_batch_size=settings.INDICTRANS2_MAX_BATCH_SIZE,
+            max_length=settings.INDICTRANS2_MAX_LENGTH,
+            min_free_ram_mb=settings.INDICTRANS2_MIN_FREE_RAM_MB,
+        )
+        _indictrans2_indic_en_registry[cache_key] = created
+        return created
 
 
 def build_translation_provider(settings: Settings) -> TranslationProvider:
@@ -636,6 +801,7 @@ def reset_in_memory_translation_state() -> None:
     _sqlite_initialized_paths.clear()
     with _indictrans2_provider_lock:
         _indictrans2_provider_registry.clear()
+        _indictrans2_indic_en_registry.clear()
 
 
 def _text_hash(text: str) -> str:

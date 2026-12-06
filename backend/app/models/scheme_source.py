@@ -56,6 +56,15 @@ CONTENT_TYPES = ("RAW", "NORMALIZED", "EXTRACTED_TEXT")
 # Canonical processing statuses.
 PROCESSING_STATUSES = ("PENDING", "PROCESSING", "PROCESSED", "FAILED")
 
+# Canonical translation statuses (Batch 2B).
+TRANSLATION_STATUSES = (
+    "PENDING",
+    "PROCESSING",
+    "PROCESSED",
+    "REVIEW_REQUIRED",
+    "FAILED",
+)
+
 # Canonical resource types for tbl_scheme_source_resource (frozen Task 1E).
 RESOURCE_TYPES = (
     "CATALOGUE_PAGE",
@@ -161,6 +170,11 @@ class SchemeSourceDocument(Base):
         # Same document (by URL) may be re-retrieved as new versions;
         # uniqueness is enforced on (source, name, version) instead of URL
         # so URL changes don't duplicate logical documents.
+        CheckConstraint(
+            "translation_status IS NULL OR translation_status IN "
+            "('PENDING','PROCESSING','PROCESSED','REVIEW_REQUIRED','FAILED')",
+            name="ck_source_document_translation_status",
+        ),
         UniqueConstraint(
             "source_id", "document_name", "version", name="uq_source_document_version"
         ),
@@ -219,6 +233,15 @@ class SchemeSourceDocument(Base):
     storage_path: Mapped[str | None] = mapped_column(String(500))
     source_filename: Mapped[str | None] = mapped_column(String(255))
     ingestion_mode: Mapped[str | None] = mapped_column(String(30))
+    # --- Batch 2B (migration 0021): language detection & translation lifecycle.
+    detected_language: Mapped[str | None] = mapped_column(String(20))
+    language_detection_method: Mapped[str | None] = mapped_column(String(50))
+    language_confidence: Mapped[float | None] = mapped_column(Float)
+    language_overridden: Mapped[bool | None] = mapped_column(
+        Boolean, server_default=false()
+    )
+    translation_status: Mapped[str | None] = mapped_column(String(30))
+    translation_error: Mapped[str | None] = mapped_column(Text)
 
     source: Mapped[SchemeSource] = relationship(back_populates="documents")
     resource: Mapped["SchemeSourceResource"] = relationship(
@@ -276,6 +299,16 @@ class SchemeSourceContent(Base):
     ocr_engine: Mapped[str | None] = mapped_column(String(50))
     confidence: Mapped[float | None] = mapped_column(Float)
     page_map_json: Mapped[list | None] = mapped_column(JSONB)
+    # --- Batch 2B (migration 0021): translation provenance & validation warnings.
+    source_content_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("tbl_scheme_source_content.content_id", ondelete="SET NULL"),
+    )
+    source_text_hash: Mapped[str | None] = mapped_column(String(64))
+    translation_provider: Mapped[str | None] = mapped_column(String(50))
+    translation_model: Mapped[str | None] = mapped_column(String(120))
+    translation_warnings: Mapped[list | None] = mapped_column(JSONB)
+    normalized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     retrieved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         nullable=False, server_default=func.now()

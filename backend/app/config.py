@@ -125,6 +125,8 @@ class Settings(BaseSettings):
     TRANSLATION_PROVIDER: str = "indictrans2"
     INDICTRANS2_MODEL_ID: str = "ai4bharat/indictrans2-en-indic-dist-200M"
     INDICTRANS2_MODEL_DIR: str = ""
+    INDICTRANS2_INDIC_EN_MODEL_ID: str = "ai4bharat/indictrans2-indic-en-dist-200M"
+    INDICTRANS2_INDIC_EN_MODEL_DIR: str = ""
     HF_TOKEN: str = ""
     INDICTRANS2_DEVICE: str = "cpu"
     INDICTRANS2_QUANTIZE_INT8: bool = True

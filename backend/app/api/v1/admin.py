@@ -125,6 +125,13 @@ from app.services.document_extraction_service import (
     DocumentExtractionError,
     extract_snapshot_document,
 )
+from app.services.document_language_service import (
+    DocumentLanguageError,
+    detect_snapshot_language,
+    get_snapshot_translation_view,
+    override_snapshot_language,
+    translate_snapshot_document,
+)
 from app.services.document_service import (
     delete_physical_file,
     resolve_safe_storage_path,
@@ -3943,6 +3950,9 @@ async def _snapshot_page(
                 "content_length": doc.content_length,
                 "retrieved_at": doc.retrieved_at,
                 "processing_status": doc.processing_status,
+                "language": doc.language,
+                "detected_language": doc.detected_language,
+                "translation_status": doc.translation_status,
                 "content_hash": doc.content_hash,
                 "storage_path": doc.storage_path,
                 "source_filename": doc.source_filename,
@@ -4048,6 +4058,12 @@ async def admin_snapshot_detail(
             SchemeSourceContent.ocr_engine,
             SchemeSourceContent.confidence,
             SchemeSourceContent.page_map_json,
+            SchemeSourceContent.source_content_id,
+            SchemeSourceContent.source_text_hash,
+            SchemeSourceContent.translation_provider,
+            SchemeSourceContent.translation_model,
+            SchemeSourceContent.translation_warnings,
+            SchemeSourceContent.normalized_at,
             SchemeSourceContent.retrieved_at,
             func.length(SchemeSourceContent.raw_content),
         )
@@ -4064,6 +4080,12 @@ async def admin_snapshot_detail(
         "document_url": document.document_url,
         "document_type": document.document_type,
         "language": document.language,
+        "detected_language": document.detected_language,
+        "language_detection_method": document.language_detection_method,
+        "language_confidence": document.language_confidence,
+        "language_overridden": bool(document.language_overridden),
+        "translation_status": document.translation_status,
+        "translation_error": document.translation_error,
         "version": document.version,
         "retrieved_at": document.retrieved_at,
         "content_hash": document.content_hash,
@@ -4091,6 +4113,12 @@ async def admin_snapshot_detail(
                 "ocr_engine": ocr_engine,
                 "confidence": confidence,
                 "page_map_json": page_map_json,
+                "source_content_id": source_content_id,
+                "source_text_hash": source_text_hash,
+                "translation_provider": translation_provider,
+                "translation_model": translation_model,
+                "translation_warnings": translation_warnings,
+                "normalized_at": normalized_at,
                 "retrieved_at": retrieved_at,
                 "char_length": char_length or 0,
             }
@@ -4103,6 +4131,12 @@ async def admin_snapshot_detail(
                 ocr_engine,
                 confidence,
                 page_map_json,
+                source_content_id,
+                source_text_hash,
+                translation_provider,
+                translation_model,
+                translation_warnings,
+                normalized_at,
                 retrieved_at,
                 char_length,
             ) in content_rows
@@ -4145,6 +4179,12 @@ async def admin_snapshot_content(
                 "ocr_engine": content.ocr_engine,
                 "confidence": content.confidence,
                 "page_map_json": content.page_map_json,
+                "source_content_id": content.source_content_id,
+                "source_text_hash": content.source_text_hash,
+                "translation_provider": content.translation_provider,
+                "translation_model": content.translation_model,
+                "translation_warnings": content.translation_warnings,
+                "normalized_at": content.normalized_at,
                 "retrieved_at": content.retrieved_at,
                 "raw_content": content.raw_content,
             }
@@ -4202,6 +4242,229 @@ async def admin_extract_snapshot(
         "page_map_json": result.content.page_map_json,
         "char_length": len(result.content.raw_content or ""),
     }
+
+
+class SnapshotLanguageOverrideRequest(BaseModel):
+    language: str
+    reason: str | None = None
+
+
+@router.post("/snapshots/{source_document_id}/detect-language")
+async def admin_detect_snapshot_language(
+    source_document_id: uuid.UUID,
+    force: bool = Query(default=False),
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Detect the primary/mixed language of an extracted snapshot."""
+    doc_before = await db.get(SchemeSourceDocument, source_document_id)
+    if doc_before is None:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    before = source_document_state(doc_before)
+
+    try:
+        res = await detect_snapshot_language(
+            db,
+            source_document_id,
+            force=force,
+            commit_state_transitions=True,
+        )
+    except DocumentLanguageError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="SNAPSHOT_LANGUAGE_DETECTED",
+        entity_type="SCHEME_SOURCE_DOCUMENT",
+        entity_id=source_document_id,
+        before=before,
+        after=source_document_state(res.document),
+        context={"detection": res.detection.to_dict(), "force": force},
+    )
+    return {
+        "source_document_id": res.document.source_document_id,
+        "language": res.document.language,
+        "detected_language": res.document.detected_language,
+        "language_detection_method": res.document.language_detection_method,
+        "language_confidence": res.document.language_confidence,
+        "language_overridden": bool(res.document.language_overridden),
+        "updated_language": res.updated_language,
+        **res.detection.to_dict(),
+    }
+
+
+@router.patch("/snapshots/{source_document_id}/language")
+async def admin_override_snapshot_language(
+    source_document_id: uuid.UUID,
+    body: SnapshotLanguageOverrideRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Explicitly override a snapshot's language (audited)."""
+    doc_before = await db.get(SchemeSourceDocument, source_document_id)
+    if doc_before is None:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    before = source_document_state(doc_before)
+
+    try:
+        updated = await override_snapshot_language(
+            db,
+            source_document_id,
+            language=body.language,
+        )
+    except DocumentLanguageError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="SNAPSHOT_LANGUAGE_OVERRIDDEN",
+        entity_type="SCHEME_SOURCE_DOCUMENT",
+        entity_id=source_document_id,
+        before=before,
+        after=source_document_state(updated),
+        context={"reason": body.reason},
+    )
+    return {
+        "source_document_id": updated.source_document_id,
+        "language": updated.language,
+        "detected_language": updated.detected_language,
+        "language_detection_method": updated.language_detection_method,
+        "language_confidence": updated.language_confidence,
+        "language_overridden": bool(updated.language_overridden),
+    }
+
+
+@router.post("/snapshots/{source_document_id}/translate")
+async def admin_translate_snapshot(
+    source_document_id: uuid.UUID,
+    force: bool = Query(default=False),
+    provider: str | None = Query(default=None),
+    target_language: str = Query(default="en"),
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Translate/normalize a snapshot to English NORMALIZED text with parity validation."""
+    doc_before = await db.get(SchemeSourceDocument, source_document_id)
+    if doc_before is None:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    before = source_document_state(doc_before)
+
+    try:
+        res = await translate_snapshot_document(
+            db,
+            source_document_id,
+            force=force,
+            target_language=target_language,
+            provider_name=provider,
+            commit_state_transitions=True,
+        )
+    except DocumentLanguageError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    if not res.reused:
+        await AdminAuditService(db).record(
+            actor=admin,
+            action="SNAPSHOT_TRANSLATED",
+            entity_type="SCHEME_SOURCE_DOCUMENT",
+            entity_id=source_document_id,
+            before=before,
+            after={
+                **(source_document_state(res.document) or {}),
+                "normalized_content_id": str(res.content.content_id),
+                "translation_provider": res.content.translation_provider,
+                "translation_model": res.content.translation_model,
+                "warning_count": len(res.warnings),
+            },
+            context={"force": force, "requested_provider": provider},
+        )
+
+    return {
+        "source_document_id": res.document.source_document_id,
+        "language": res.document.language,
+        "detected_language": res.document.detected_language,
+        "language_detection_method": res.document.language_detection_method,
+        "language_confidence": res.document.language_confidence,
+        "translation_status": res.document.translation_status,
+        "content_id": res.content.content_id,
+        "source_content_id": res.content.source_content_id,
+        "translation_provider": res.content.translation_provider,
+        "translation_model": res.content.translation_model,
+        "translation_warnings": res.warnings,
+        "normalized_at": res.content.normalized_at,
+        "reused": res.reused,
+        "char_length": len(res.content.raw_content or ""),
+        "page_map_json": res.content.page_map_json,
+    }
+
+
+@router.post("/snapshots/{source_document_id}/translate/retry")
+async def admin_retry_snapshot_translation(
+    source_document_id: uuid.UUID,
+    provider: str | None = Query(default=None),
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Safely retry translation after failure without destroying prior valid evidence."""
+    doc_before = await db.get(SchemeSourceDocument, source_document_id)
+    if doc_before is None:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    before = source_document_state(doc_before)
+
+    try:
+        res = await translate_snapshot_document(
+            db,
+            source_document_id,
+            force=True,
+            provider_name=provider,
+            commit_state_transitions=True,
+        )
+    except DocumentLanguageError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="SNAPSHOT_TRANSLATION_RETRIED",
+        entity_type="SCHEME_SOURCE_DOCUMENT",
+        entity_id=source_document_id,
+        before=before,
+        after={
+            **(source_document_state(res.document) or {}),
+            "normalized_content_id": str(res.content.content_id),
+            "translation_provider": res.content.translation_provider,
+            "translation_model": res.content.translation_model,
+            "warning_count": len(res.warnings),
+        },
+        context={"requested_provider": provider},
+    )
+    return {
+        "source_document_id": res.document.source_document_id,
+        "language": res.document.language,
+        "detected_language": res.document.detected_language,
+        "language_detection_method": res.document.language_detection_method,
+        "language_confidence": res.document.language_confidence,
+        "translation_status": res.document.translation_status,
+        "content_id": res.content.content_id,
+        "source_content_id": res.content.source_content_id,
+        "translation_provider": res.content.translation_provider,
+        "translation_model": res.content.translation_model,
+        "translation_warnings": res.warnings,
+        "normalized_at": res.content.normalized_at,
+        "reused": res.reused,
+        "char_length": len(res.content.raw_content or ""),
+        "page_map_json": res.content.page_map_json,
+    }
+
+
+@router.get("/snapshots/{source_document_id}/translation")
+async def admin_snapshot_translation_detail(
+    source_document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """View original RAW/EXTRACTED_TEXT alongside English NORMALIZED & parity warnings."""
+    try:
+        return await get_snapshot_translation_view(db, source_document_id)
+    except DocumentLanguageError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 @router.get("/snapshots/{source_document_id}/file")

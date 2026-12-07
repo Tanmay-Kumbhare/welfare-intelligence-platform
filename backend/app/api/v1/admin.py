@@ -218,6 +218,17 @@ from app.services.rule_publishing_service import (
     RulePublishingError,
     RulePublishingService,
 )
+from app.schemas.scheme_review_bundle import (
+    BundleReviewDecisionRequest,
+    SchemeCandidateLinkRequest,
+    SchemeCandidateLinkResponse,
+    SchemeCandidateUnlinkRequest,
+    SchemeReviewBundleDetailOut,
+)
+from app.services.scheme_candidate_linking_service import (
+    SchemeCandidateLinkingError,
+    SchemeCandidateLinkingService,
+)
 
 router = APIRouter(dependencies=[Depends(require_admin)])
 
@@ -6345,3 +6356,133 @@ async def admin_review_eligibility_ast_candidate(
     except EligibilityAstExtractionError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     return await _serialize_ast_candidate(reviewed, db)
+
+
+# ------------------------------------------------------------------
+# Batch 4A: Scheme Candidate Linking & Unified Review Aggregation
+# ------------------------------------------------------------------
+
+
+@router.post(
+    "/scheme-review-bundles/link",
+    response_model=SchemeCandidateLinkResponse,
+)
+async def admin_link_scheme_candidates(
+    body: SchemeCandidateLinkRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Associate metadata, required-document, and eligibility AST candidates with a
+    common logical scheme workspace (idempotent, cross-scheme safe, never publishes).
+    """
+    service = SchemeCandidateLinkingService(db)
+    try:
+        return await service.link_candidates(body, admin_user=admin)
+    except SchemeCandidateLinkingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@router.get("/scheme-review-bundles", response_model=Paged)
+async def admin_list_scheme_review_bundles(
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    review_status: str | None = None,
+    validation_status: str | None = None,
+    scheme_id: uuid.UUID | None = None,
+    search: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """List unified scheme review bundles filtered by review & validation status."""
+    page, size = _resolve_paging(page, page_size)
+    service = SchemeCandidateLinkingService(db)
+    try:
+        items, total = await service.list_bundles(
+            page=page,
+            page_size=size,
+            review_status=review_status,
+            validation_status=validation_status,
+            scheme_id=scheme_id,
+            search=search,
+        )
+    except SchemeCandidateLinkingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    await release_read_only_session(db)
+    return Paged(
+        items=items,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get(
+    "/scheme-review-bundles/{bundle_id}",
+    response_model=SchemeReviewBundleDetailOut,
+)
+async def admin_get_scheme_review_bundle(
+    bundle_id: uuid.UUID,
+    review_status: str | None = None,
+    validation_status: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Retrieve a unified scheme review record aggregating scheme identity, metadata,
+    required documents, eligibility ASTs, source provenance, conflicts, and audits.
+    """
+    service = SchemeCandidateLinkingService(db)
+    try:
+        detail = await service.get_bundle_detail(
+            bundle_id,
+            review_status=review_status,
+            validation_status=validation_status,
+        )
+    except SchemeCandidateLinkingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    await release_read_only_session(db)
+    return detail
+
+
+@router.post(
+    "/scheme-review-bundles/{bundle_id}/unlink",
+    response_model=SchemeReviewBundleDetailOut,
+)
+async def admin_unlink_scheme_candidates(
+    bundle_id: uuid.UUID,
+    body: SchemeCandidateUnlinkRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Safely detach candidates from a review bundle while preserving history & audit logs."""
+    service = SchemeCandidateLinkingService(db)
+    try:
+        return await service.unlink_candidates(bundle_id, body, admin_user=admin)
+    except SchemeCandidateLinkingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@router.post(
+    "/scheme-review-bundles/{bundle_id}/review",
+    response_model=SchemeReviewBundleDetailOut,
+)
+async def admin_review_scheme_bundle(
+    bundle_id: uuid.UUID,
+    body: BundleReviewDecisionRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Record a parent-bundle review decision (never silently approves child
+    candidates, blocks approving INVALID bundles, and never auto-publishes).
+    """
+    service = SchemeCandidateLinkingService(db)
+    try:
+        return await service.review_bundle(
+            bundle_id,
+            decision=body.decision,
+            admin_user=admin,
+            review_notes=body.review_notes,
+        )
+    except SchemeCandidateLinkingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc

@@ -78,6 +78,12 @@ from app.models.scheme_metadata_candidate import (
     SchemeMetadataCandidate,
 )
 
+# Batch 4A: scheme candidate linking and unified review bundles
+from app.models.scheme_candidate_bundle import (
+    UNIFIED_REVIEW_STATUSES,
+    SchemeCandidateBundle,
+)
+
 # RAG Chatbot chunks
 from app.models.rag import RagDocumentChunk
 
@@ -151,4 +157,7 @@ __all__ = [
     "METADATA_EXTRACTION_METHODS",
     "SchemeDocumentCandidate",
     "SchemeMetadataCandidate",
+    # Batch 4A: scheme candidate linking and unified review bundles
+    "SchemeCandidateBundle",
+    "UNIFIED_REVIEW_STATUSES",
 ]

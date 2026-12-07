@@ -33,6 +33,7 @@ from app.database import Base
 if TYPE_CHECKING:  # pragma: no cover
     from app.models.auth import UserAccount
     from app.models.scheme import SchemeMaster
+    from app.models.scheme_candidate_bundle import SchemeCandidateBundle
     from app.models.scheme_metadata_candidate import SchemeMetadataCandidate
     from app.models.scheme_source import (
         SchemeSourceContent,
@@ -99,6 +100,7 @@ class SchemeRuleCandidate(Base):
         ),
         Index("ix_rule_candidate_document", "source_document_id"),
         Index("ix_rule_candidate_scheme", "scheme_id"),
+        Index("ix_rule_candidate_bundle", "bundle_id"),
         Index("ix_rule_candidate_status", "status"),
         Index("ix_rule_candidate_metadata_cand", "metadata_candidate_id"),
     )
@@ -223,6 +225,15 @@ class SchemeRuleCandidate(Base):
         ),
         nullable=True,
     )
+    bundle_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "tbl_scheme_candidate_bundle.bundle_id",
+            ondelete="SET NULL",
+            name="fk_rule_candidate_bundle",
+        ),
+        nullable=True,
+    )
     source_content_hash: Mapped[str | None] = mapped_column(String(64))
     extraction_version: Mapped[str | None] = mapped_column(String(50))
     ast_schema_version: Mapped[str | None] = mapped_column(String(30))
@@ -259,6 +270,9 @@ class SchemeRuleCandidate(Base):
         foreign_keys=[extracted_content_id]
     )
     metadata_candidate: Mapped[SchemeMetadataCandidate | None] = relationship()
+    bundle: Mapped[SchemeCandidateBundle | None] = relationship(
+        back_populates="eligibility_candidates"
+    )
     scheme: Mapped[SchemeMaster | None] = relationship()
     resource: Mapped[SchemeSourceResource | None] = relationship()
     reviewer: Mapped[UserAccount | None] = relationship()

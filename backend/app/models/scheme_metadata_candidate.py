@@ -39,6 +39,7 @@ from app.models.scheme_rule_candidate import CANDIDATE_STATUSES
 if TYPE_CHECKING:  # pragma: no cover
     from app.models.auth import UserAccount
     from app.models.scheme import SchemeMaster
+    from app.models.scheme_candidate_bundle import SchemeCandidateBundle
     from app.models.scheme_source import (
         SchemeSourceContent,
         SchemeSourceDocument,
@@ -85,6 +86,7 @@ class SchemeMetadataCandidate(Base):
         ),
         Index("ix_metadata_candidate_document", "source_document_id"),
         Index("ix_metadata_candidate_scheme", "scheme_id"),
+        Index("ix_metadata_candidate_bundle", "bundle_id"),
         Index("ix_metadata_candidate_status", "status"),
     )
 
@@ -134,6 +136,15 @@ class SchemeMetadataCandidate(Base):
             "tbl_scheme_source_resource.resource_id",
             ondelete="SET NULL",
             name="fk_metadata_candidate_resource",
+        ),
+        nullable=True,
+    )
+    bundle_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "tbl_scheme_candidate_bundle.bundle_id",
+            ondelete="SET NULL",
+            name="fk_metadata_candidate_bundle",
         ),
         nullable=True,
     )
@@ -204,6 +215,9 @@ class SchemeMetadataCandidate(Base):
         foreign_keys=[extracted_content_id]
     )
     scheme: Mapped[SchemeMaster | None] = relationship()
+    bundle: Mapped[SchemeCandidateBundle | None] = relationship(
+        back_populates="metadata_candidates"
+    )
     resource: Mapped[SchemeSourceResource | None] = relationship()
     reviewer: Mapped[UserAccount | None] = relationship()
     documents: Mapped[list["SchemeDocumentCandidate"]] = relationship(
@@ -232,6 +246,7 @@ class SchemeDocumentCandidate(Base):
         Index("ix_doc_candidate_metadata", "metadata_candidate_id"),
         Index("ix_doc_candidate_document", "source_document_id"),
         Index("ix_doc_candidate_scheme", "scheme_id"),
+        Index("ix_doc_candidate_bundle", "bundle_id"),
         Index("ix_doc_candidate_status", "status"),
     )
 
@@ -280,6 +295,15 @@ class SchemeDocumentCandidate(Base):
             "tbl_scheme_master.scheme_id",
             ondelete="SET NULL",
             name="fk_doc_candidate_scheme",
+        ),
+        nullable=True,
+    )
+    bundle_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "tbl_scheme_candidate_bundle.bundle_id",
+            ondelete="SET NULL",
+            name="fk_doc_candidate_bundle",
         ),
         nullable=True,
     )
@@ -333,6 +357,9 @@ class SchemeDocumentCandidate(Base):
     )
     source_document: Mapped[SchemeSourceDocument] = relationship()
     scheme: Mapped[SchemeMaster | None] = relationship()
+    bundle: Mapped[SchemeCandidateBundle | None] = relationship(
+        back_populates="document_candidates"
+    )
     reviewer: Mapped[UserAccount | None] = relationship()
 
     def __repr__(self) -> str:

@@ -458,6 +458,9 @@ class EligibilityEngine:
             return facts_dict.get(fact_code)
         for fact in (getattr(citizen, "profile_facts", None) or []):
             if fact.fact_code == fact_code and fact.effective_until is None:
+                # Eligibility protection: unverified document-extracted facts do NOT drive eligibility
+                if getattr(fact, "source", None) in ("DOCUMENT", "OCR") and not getattr(fact, "verified", False):
+                    continue
                 return fact.fact_value
         return None
 

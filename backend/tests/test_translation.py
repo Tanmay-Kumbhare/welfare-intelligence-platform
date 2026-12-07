@@ -427,7 +427,7 @@ def test_frontend_and_backend_ui_catalog_strict_parity():
     repo_root = pathlib.Path(__file__).resolve().parents[2]
     fe_catalog_path = repo_root / "frontend" / "src" / "i18n" / "defaultCatalog.js"
     fe_text = fe_catalog_path.read_text(encoding="utf-8")
-    fe_keys = set(re.findall(r'"([a-zA-Z0-9_.]+)":\s*"', fe_text))
+    fe_keys = set(re.findall(r'^\s*"([^"]+)":\s*"', fe_text, re.MULTILINE))
     be_keys = set(SERVER_UI_CATALOG.keys())
 
     assert fe_keys == be_keys, f"Catalog drift: {fe_keys ^ be_keys}"
@@ -673,3 +673,69 @@ async def test_indictrans2_safe_english_fallback_when_unconfigured(monkeypatch, 
         assert "secret-hf-token" not in resp.text
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_batch_sqlite_cache_hit_when_redis_unavailable(monkeypatch, tmp_path):
+    from app.cache import cache_service
+
+    sqlite_path = str(tmp_path / "batch_fallback.sqlite3")
+    reset_in_memory_translation_state()
+    monkeypatch.setattr(cache_service, "get_client", AsyncMock(return_value=None))
+
+    class _FakeProvider:
+        name = "indictrans2"
+        is_configured = True
+
+        async def translate_batch(self, texts, target_lang, source_lang="en"):
+            return [f"{target_lang}:{t}" for t in texts]
+
+    settings = _test_settings(
+        TRANSLATION_PROVIDER="indictrans2",
+        TRANSLATION_SQLITE_CACHE_PATH=sqlite_path,
+    )
+
+    # Warm SQLite cache via first service instance
+    service1 = TranslationService(
+        db=None,
+        settings=settings,
+        provider=_FakeProvider(),
+    )
+    warm = await service1.resolve_translations(
+        target_lang="hi",
+        keys=["nav.home", "nav.explore_schemes"],
+        scheme_ids=[],
+        include_all_active_schemes=False,
+        form_code=None,
+        client_key="127.0.0.1",
+    )
+    assert warm["cache_misses"] == 2
+    assert warm["translations"]["nav.explore_schemes"] == "hi:Explore Schemes"
+
+    # Simulate cold worker with Redis down: memory cache cleared, provider must NOT be called
+    reset_in_memory_translation_state()
+
+    class _FailIfCalledProvider:
+        name = "indictrans2"
+        is_configured = True
+
+        async def translate_batch(self, texts, target_lang, source_lang="en"):
+            raise AssertionError("Provider should not be invoked when SQLite batch cache hits")
+
+    service2 = TranslationService(
+        db=None,
+        settings=settings,
+        provider=_FailIfCalledProvider(),
+    )
+    cold = await service2.resolve_translations(
+        target_lang="hi",
+        keys=["nav.home", "nav.explore_schemes"],
+        scheme_ids=[],
+        include_all_active_schemes=False,
+        form_code=None,
+        client_key="127.0.0.1",
+    )
+    assert cold["cache_hits"] == 2
+    assert cold["cache_misses"] == 0
+    assert cold["translations"]["nav.home"] == "hi:Home"
+    assert cold["translations"]["nav.explore_schemes"] == "hi:Explore Schemes"

@@ -55,8 +55,17 @@ logger = logging.getLogger(__name__)
 
 _MEMORY_CACHE_MAX_ENTRIES = 4096
 _memory_translation_cache: OrderedDict[str, str] = OrderedDict()
+
+# Targeted natural-phrasing overrides for critical citizen-facing strings
+# where machine translation output can be improved without altering source English.
+_UI_TRANSLATION_OVERRIDES: Dict[tuple[str, str], str] = {
+    ("hi", "home.hero_title"): "जानें कौन-सी सरकारी योजनाएँ आपके लिए हैं।",
+}
+
 _memory_rate_buckets: dict[str, deque[float]] = {}
 _memory_usage_counters: dict[str, int] = {}
+_redis_backoff_until: float = 0.0
+_REDIS_BACKOFF_SECONDS = 30.0
 
 
 class TranslationServiceError(Exception):
@@ -795,6 +804,8 @@ def build_translation_provider(settings: Settings) -> TranslationProvider:
 
 def reset_in_memory_translation_state() -> None:
     """Test helper to clear module-level in-memory caches and limit buckets."""
+    global _redis_backoff_until
+    _redis_backoff_until = 0.0
     _memory_translation_cache.clear()
     _memory_rate_buckets.clear()
     _memory_usage_counters.clear()
@@ -996,25 +1007,41 @@ class TranslationService:
         self.settings = settings or get_settings()
         self.provider = provider or build_translation_provider(self.settings)
 
+    async def _get_redis_client(self):
+        global _redis_backoff_until
+        now = time.monotonic()
+        if now < _redis_backoff_until:
+            return None
+        try:
+            client = await asyncio.wait_for(cache_service.get_client(), timeout=0.6)
+            if client is None:
+                _redis_backoff_until = now + _REDIS_BACKOFF_SECONDS
+            return client
+        except Exception:
+            _redis_backoff_until = now + _REDIS_BACKOFF_SECONDS
+            return None
+
     async def enforce_rate_limit(self, client_key: str) -> None:
         """Sliding/fixed window per-client rate limiter (Redis with memory fallback)."""
         limit = max(1, int(self.settings.TRANSLATION_RATE_LIMIT_REQUESTS))
         window = max(1, int(self.settings.TRANSLATION_RATE_LIMIT_WINDOW_SECONDS))
         safe_key = hashlib.sha256((client_key or "anonymous").encode("utf-8")).hexdigest()[:16]
 
-        client = await cache_service.get_client()
+        client = await self._get_redis_client()
         if client is not None:
             try:
                 redis_key = f"vidyasetu:i18n:ratelimit:{safe_key}"
-                count = await client.incr(redis_key)
+                count = await asyncio.wait_for(client.incr(redis_key), timeout=0.6)
                 if count == 1:
-                    await client.expire(redis_key, window)
+                    await asyncio.wait_for(client.expire(redis_key, window), timeout=0.6)
                 if count > limit:
                     raise TranslationRateLimitError(retry_after_seconds=window)
                 return
             except TranslationRateLimitError:
                 raise
             except Exception as exc:
+                global _redis_backoff_until
+                _redis_backoff_until = time.monotonic() + _REDIS_BACKOFF_SECONDS
                 logger.warning("Redis rate limit failed, using memory fallback: %s", exc)
 
         now = time.monotonic()
@@ -1030,12 +1057,14 @@ class TranslationService:
         day_key = f"vidyasetu:i18n:usage:day:{now.strftime('%Y-%m-%d')}"
         month_key = f"vidyasetu:i18n:usage:month:{now.strftime('%Y-%m')}"
 
-        client = await cache_service.get_client()
+        client = await self._get_redis_client()
         if client is not None:
             try:
                 day_raw, month_raw = await client.mget(day_key, month_key)
                 return int(day_raw or 0), int(month_raw or 0)
             except Exception as exc:
+                global _redis_backoff_until
+                _redis_backoff_until = time.monotonic() + _REDIS_BACKOFF_SECONDS
                 logger.warning("Redis usage read failed, using memory fallback: %s", exc)
 
         return (
@@ -1053,7 +1082,7 @@ class TranslationService:
         _memory_usage_counters[day_key] = _memory_usage_counters.get(day_key, 0) + char_count
         _memory_usage_counters[month_key] = _memory_usage_counters.get(month_key, 0) + char_count
 
-        client = await cache_service.get_client()
+        client = await self._get_redis_client()
         if client is not None:
             try:
                 d_val = await client.incrby(day_key, char_count)
@@ -1063,6 +1092,8 @@ class TranslationService:
                 if m_val == char_count:
                     await client.expire(month_key, 60 * 60 * 24 * 35)
             except Exception as exc:
+                global _redis_backoff_until
+                _redis_backoff_until = time.monotonic() + _REDIS_BACKOFF_SECONDS
                 logger.warning("Redis usage increment failed: %s", exc)
 
     async def _get_cached_translation(self, target_lang: str, text: str) -> Optional[str]:
@@ -1116,8 +1147,9 @@ class TranslationService:
         all_keys = list(key_for_text.values())
         resolved_by_key = _memory_cache_get_many(all_keys)
 
+        redis_client = await self._get_redis_client()
         redis_miss_keys = [k for k in all_keys if k not in resolved_by_key]
-        if redis_miss_keys:
+        if redis_client is not None and redis_miss_keys:
             redis_vals = await cache_service.mget(redis_miss_keys, count_stats=True)
             mem_backfill: List[Tuple[str, str]] = []
             for key, val in zip(redis_miss_keys, redis_vals):
@@ -1136,8 +1168,9 @@ class TranslationService:
             if disk_hits:
                 resolved_by_key.update(disk_hits)
                 _memory_cache_set_many(list(disk_hits.items()))
-                ttl = max(60, int(self.settings.TRANSLATION_CACHE_TTL_SECONDS))
-                await cache_service.set_many(disk_hits, ttl=ttl)
+                if redis_client is not None:
+                    ttl = max(60, int(self.settings.TRANSLATION_CACHE_TTL_SECONDS))
+                    await cache_service.set_many(disk_hits, ttl=ttl)
 
         return {
             text: resolved_by_key[key]
@@ -1159,7 +1192,8 @@ class TranslationService:
 
         _memory_cache_set_many(mem_entries)
         ttl = max(60, int(self.settings.TRANSLATION_CACHE_TTL_SECONDS))
-        await cache_service.set_many(mem_entries, ttl=ttl)
+        if await self._get_redis_client() is not None:
+            await cache_service.set_many(mem_entries, ttl=ttl)
         sqlite_path = getattr(self.settings, "TRANSLATION_SQLITE_CACHE_PATH", "")
         if sqlite_path:
             await asyncio.to_thread(
@@ -1344,7 +1378,12 @@ class TranslationService:
             fallback_reason = fallback_reason or "noop_provider"
 
         translations_out = {
-            key: lookup.get(src, src) for key, src in ui_sources.items()
+            key: (
+                _UI_TRANSLATION_OVERRIDES[(target_lang, key)]
+                if not fallback_used and (target_lang, key) in _UI_TRANSLATION_OVERRIDES
+                else lookup.get(src, src)
+            )
+            for key, src in ui_sources.items()
         }
         schemes_out = {
             sid: apply_translations_to_scheme_extract(s_ext, lookup)

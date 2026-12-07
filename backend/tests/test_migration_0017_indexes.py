@@ -28,22 +28,36 @@ def _load_0018_module():
     return module
 
 
-def test_alembic_single_head_is_0018():
-    """Repository Alembic history must have exactly one head at 0018_foreign_key_indexes."""
+def test_alembic_single_head_and_0018_chain():
+    """Repository Alembic history must have exactly one head descending linearly from 0018."""
     cfg = Config(str(_BACKEND_DIR / "alembic.ini"))
     cfg.set_main_option("script_location", str(_BACKEND_DIR / "alembic"))
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0018_foreign_key_indexes"]
+    assert len(heads) == 1, f"Expected single Alembic head, got {heads}"
 
-    rev = script.get_revision("0018_foreign_key_indexes")
-    assert rev is not None
-    assert rev.down_revision == "0017_rag_document_chunks"
+    rev_0018 = script.get_revision("0018_foreign_key_indexes")
+    assert rev_0018 is not None
+    assert rev_0018.down_revision == "0017_rag_document_chunks"
+
+    chain_revs = [r.revision for r in script.walk_revisions(base="0018_foreign_key_indexes", head=heads[0])]
+    assert heads[0] in chain_revs
+    assert "0018_foreign_key_indexes" in chain_revs
 
 
 @pytest.mark.asyncio
 async def test_0017_indexes_present_with_exact_columns_and_no_duplicates():
-    """Verify all 5 justified indexes exist with exact columns and unqueried rule_version_id is omitted."""
+    """Verify all 5 justified 0018 indexes exist with exact columns and unqueried rule_version_id is omitted."""
+    cfg = Config(str(_BACKEND_DIR / "alembic.ini"))
+    cfg.set_main_option("script_location", str(_BACKEND_DIR / "alembic"))
+    script = ScriptDirectory.from_config(cfg)
+    heads = script.get_heads()
+    assert len(heads) == 1
+    head_rev = heads[0]
+    valid_post_0017_revs = {
+        r.revision for r in script.walk_revisions(base="0017_rag_document_chunks", head=head_rev)
+    }
+
     eng = create_async_engine(_TEST_DB_URL, poolclass=NullPool)
     try:
         async with eng.connect() as conn:
@@ -54,9 +68,9 @@ async def test_0017_indexes_present_with_exact_columns_and_no_duplicates():
                 )
             ).scalar()
             if has_vector:
-                assert rev == "0018_foreign_key_indexes"
+                assert rev == head_rev
             else:
-                assert rev in ("0017_foreign_key_indexes", "0018_foreign_key_indexes")
+                assert rev in valid_post_0017_revs
 
             def _inspect_indexes(sync_conn):
                 insp = inspect(sync_conn)

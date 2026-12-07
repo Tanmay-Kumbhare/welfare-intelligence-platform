@@ -47,6 +47,15 @@ FACT_DATA_TYPES = ("STRING", "INTEGER", "DECIMAL", "BOOLEAN", "DATE", "JSON")
 # Canonical fact sources.
 FACT_SOURCES = ("USER_INPUT", "DOCUMENT", "OCR", "GOVERNMENT_API", "EXTERNAL_VERIFICATION", "ADMIN_VERIFIED", "SYSTEM_DERIVED")
 
+# Canonical fact verification statuses.
+FACT_VERIFICATION_STATUSES = (
+    "USER_PROVIDED",
+    "DOCUMENT_EXTRACTED",
+    "PENDING_REVIEW",
+    "VERIFIED",
+    "REJECTED",
+)
+
 
 class ProfileFact(Base):
     __tablename__ = "tbl_profile_fact"
@@ -65,6 +74,7 @@ class ProfileFact(Base):
             unique=True,
             postgresql_where=text("effective_until IS NULL"),
         ),
+        Index("ix_profile_fact_verification_status", "verification_status"),
     )
 
     fact_id: Mapped[uuid.UUID] = mapped_column(
@@ -88,6 +98,10 @@ class ProfileFact(Base):
     # 0.0-1.0
     confidence: Mapped[float | None] = mapped_column(Numeric(4, 3))
     verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # USER_PROVIDED | DOCUMENT_EXTRACTED | PENDING_REVIEW | VERIFIED | REJECTED
+    verification_status: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="USER_PROVIDED", server_default="USER_PROVIDED"
+    )
     effective_from: Mapped[date | None] = mapped_column(Date)
     effective_until: Mapped[date | None] = mapped_column(Date)
     created_at: Mapped[datetime] = mapped_column(
@@ -105,13 +119,14 @@ class ProfileFact(Base):
     )
 
     def __repr__(self) -> str:
-        return f"<ProfileFact {self.fact_code}={self.fact_value} ({self.data_type})>"
+        return f"<ProfileFact {self.fact_code}={self.fact_value} ({self.data_type}) [{self.verification_status}]>"
 
 
 class ProfileFactProvenance(Base):
-    """Where a profile fact came from, with optional document linkage."""
+    """Where a profile fact came from, with optional document linkage and audit history."""
 
     __tablename__ = "tbl_profile_fact_provenance"
+    __table_args__ = (Index("ix_fact_provenance_document", "document_id"),)
 
     provenance_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -135,12 +150,19 @@ class ProfileFactProvenance(Base):
         UUID(as_uuid=True),
         ForeignKey("tbl_form_answer.answer_id", ondelete="SET NULL"),
     )
-    # PENDING | VERIFIED | REJECTED
+    # USER_PROVIDED | DOCUMENT_EXTRACTED | PENDING_REVIEW | VERIFIED | REJECTED
     verification_status: Mapped[str] = mapped_column(String(20), default="PENDING")
     verification_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         nullable=False, server_default=func.now()
     )
+
+    # Audit & change tracking
+    previous_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    new_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    action_performed: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    acting_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     fact: Mapped[ProfileFact] = relationship(back_populates="provenance_records")
     form_answer: Mapped["FormAnswer"] = relationship(  # type: ignore[name-defined]

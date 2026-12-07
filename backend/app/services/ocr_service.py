@@ -103,6 +103,20 @@ class OCRService:
 
         return None
 
+    def get_ocr_languages(self) -> str:
+        """
+        Return best available Tesseract language pack combination (eng + mar + hin if installed).
+        Falls back safely to 'eng' when regional tessdata packs are absent.
+        """
+        try:
+            available = set(pytesseract.get_languages(config=""))
+            preferred = [lang for lang in ("eng", "mar", "hin") if lang in available]
+            if preferred:
+                return "+".join(preferred)
+        except Exception:
+            pass
+        return "eng"
+
     def is_tesseract_installed(self) -> bool:
         """Verify whether Tesseract OCR engine is installed and callable."""
         cmd = self.get_tesseract_command()
@@ -237,18 +251,32 @@ class OCRService:
             pages_to_ocr = min(total_pages, pages_limit)
             rendered_texts: list[str] = []
 
+            ocr_lang = self.get_ocr_languages()
+
             for page_idx in range(pages_to_ocr):
                 page = doc[page_idx]
-                # Render page at 150 DPI for balance of OCR accuracy and memory efficiency
+                # Render page at 150 DPI first (best on standard dense marksheets/certificates)
                 pix = page.get_pixmap(dpi=150)
                 img = Image.open(io.BytesIO(pix.tobytes("png")))
-                # Grayscale preprocessing
                 gray_img = img.convert("L")
 
                 try:
                     page_ocr = pytesseract.image_to_string(
-                        gray_img, lang="eng", timeout=ocr_timeout
+                        gray_img, lang=ocr_lang, timeout=ocr_timeout
                     )
+                    # Sparse/tiny-print scans (e.g. bank passbooks/cards) benefit from a 240 DPI pass
+                    non_ws_len = len("".join((page_ocr or "").split()))
+                    if non_ws_len < 500:
+                        pix_hi = page.get_pixmap(dpi=240)
+                        img_hi = Image.open(io.BytesIO(pix_hi.tobytes("png"))).convert("L")
+                        max_dimension = 4000
+                        if img_hi.width > max_dimension or img_hi.height > max_dimension:
+                            img_hi.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
+                        page_ocr_hi = pytesseract.image_to_string(
+                            img_hi, lang=ocr_lang, timeout=ocr_timeout
+                        )
+                        if len("".join((page_ocr_hi or "").split())) >= non_ws_len:
+                            page_ocr = page_ocr_hi
                     if page_ocr and page_ocr.strip():
                         rendered_texts.append(page_ocr.strip())
                 except (RuntimeError, subprocess.TimeoutExpired) as ex:
@@ -362,7 +390,7 @@ class OCRService:
                 gray_img.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
 
             extracted = pytesseract.image_to_string(
-                gray_img, lang="eng", timeout=ocr_timeout
+                gray_img, lang=self.get_ocr_languages(), timeout=ocr_timeout
             )
             clean_text = (extracted or "").strip()
             elapsed_ms = (time.perf_counter() - start_time) * 1000

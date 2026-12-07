@@ -84,6 +84,13 @@ from app.models.scheme_candidate_bundle import (
     SchemeCandidateBundle,
 )
 
+# Batch 4B: coordinated scheme publication versions
+from app.models.scheme_publication_version import (
+    PUBLICATION_MODES,
+    PUBLICATION_STATUSES,
+    SchemePublicationVersion,
+)
+
 # RAG Chatbot chunks
 from app.models.rag import RagDocumentChunk
 
@@ -160,4 +167,8 @@ __all__ = [
     # Batch 4A: scheme candidate linking and unified review bundles
     "SchemeCandidateBundle",
     "UNIFIED_REVIEW_STATUSES",
+    # Batch 4B: coordinated scheme publication versions
+    "SchemePublicationVersion",
+    "PUBLICATION_STATUSES",
+    "PUBLICATION_MODES",
 ]

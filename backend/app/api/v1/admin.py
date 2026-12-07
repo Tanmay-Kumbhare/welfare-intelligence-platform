@@ -229,6 +229,17 @@ from app.services.scheme_candidate_linking_service import (
     SchemeCandidateLinkingError,
     SchemeCandidateLinkingService,
 )
+from app.schemas.scheme_publication import (
+    BundlePublishPreviewRequest,
+    BundlePublishRequest,
+    SchemePublicationPreviewOut,
+    SchemePublicationRollbackRequest,
+    SchemePublicationVersionOut,
+)
+from app.services.scheme_publishing_service import (
+    SchemePublishingError,
+    SchemePublishingService,
+)
 
 router = APIRouter(dependencies=[Depends(require_admin)])
 
@@ -6486,3 +6497,155 @@ async def admin_review_scheme_bundle(
         )
     except SchemeCandidateLinkingError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+# ------------------------------------------------------------------
+# Batch 4B: Controlled Scheme Publishing & Version Management
+# ------------------------------------------------------------------
+
+
+@router.post(
+    "/scheme-review-bundles/{bundle_id}/publish-preview",
+    response_model=SchemePublicationPreviewOut,
+)
+async def admin_preview_scheme_bundle_publication(
+    bundle_id: uuid.UUID,
+    body: BundlePublishPreviewRequest = BundlePublishPreviewRequest(),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Read-only preview of coordinated or selective scheme bundle publication."""
+    service = SchemePublishingService(db)
+    try:
+        preview = await service.preview_publish(bundle_id, body)
+    except SchemePublishingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    await release_read_only_session(db)
+    return preview
+
+
+@router.post(
+    "/scheme-review-bundles/{bundle_id}/publish",
+    response_model=SchemePublicationVersionOut,
+)
+@router.post(
+    "/scheme-review-bundles/{bundle_id}/publish-components",
+    response_model=SchemePublicationVersionOut,
+)
+async def admin_publish_scheme_bundle(
+    bundle_id: uuid.UUID,
+    body: BundlePublishRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Atomically publish approved metadata, required documents, and/or eligibility
+    AST rules from a scheme review bundle into live governed scheme tables.
+    """
+    service = SchemePublishingService(db)
+    try:
+        pub = await service.publish_bundle(bundle_id, body, publisher=admin)
+    except SchemePublishingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    defer_schemes_invalidation(db)
+    defer_all_recommendations_invalidation(db)
+    return await service.serialize_publication(pub)
+
+
+@router.get("/scheme-review-bundles/{bundle_id}/publications", response_model=Paged)
+async def admin_list_bundle_publications(
+    bundle_id: uuid.UUID,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """List immutable publication history and audit events for a review bundle."""
+    page, size = _resolve_paging(page, page_size)
+    service = SchemePublishingService(db)
+    try:
+        items, total = await service.list_bundle_publications(
+            bundle_id, page=page, page_size=size
+        )
+    except SchemePublishingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    await release_read_only_session(db)
+    return Paged(
+        items=items,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get("/schemes/{scheme_id}/publications", response_model=Paged)
+async def admin_list_scheme_publications(
+    scheme_id: uuid.UUID,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """List immutable coordinated publication history and audit events for a scheme."""
+    page, size = _resolve_paging(page, page_size)
+    service = SchemePublishingService(db)
+    try:
+        items, total = await service.list_scheme_publications(
+            scheme_id, page=page, page_size=size
+        )
+    except SchemePublishingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    await release_read_only_session(db)
+    return Paged(
+        items=items,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get(
+    "/schemes/{scheme_id}/publications/{publication_id}",
+    response_model=SchemePublicationVersionOut,
+)
+async def admin_get_scheme_publication(
+    scheme_id: uuid.UUID,
+    publication_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Retrieve a specific immutable coordinated publication version snapshot."""
+    service = SchemePublishingService(db)
+    try:
+        out = await service.get_publication(scheme_id, publication_id)
+    except SchemePublishingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    await release_read_only_session(db)
+    return out
+
+
+@router.post(
+    "/schemes/{scheme_id}/publications/{publication_id}/rollback",
+    response_model=SchemePublicationVersionOut,
+)
+async def admin_rollback_scheme_publication(
+    scheme_id: uuid.UUID,
+    publication_id: uuid.UUID,
+    body: SchemePublicationRollbackRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Safely roll back scheme metadata, required documents, and active eligibility
+    rule version to a previous immutable SchemePublicationVersion snapshot.
+    """
+    service = SchemePublishingService(db)
+    try:
+        pub = await service.rollback_publication(
+            scheme_id, publication_id, body, actor=admin
+        )
+    except SchemePublishingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    defer_schemes_invalidation(db)
+    defer_all_recommendations_invalidation(db)
+    return await service.serialize_publication(pub)

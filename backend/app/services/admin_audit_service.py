@@ -242,6 +242,35 @@ def citizen_verification_state(citizen: Any) -> dict[str, Any] | None:
     )
 
 
+def _safe_fact_attr(fact: Any, name: str) -> Any:
+    """Read an attribute without triggering lazy/expired IO on an AsyncSession."""
+    try:
+        from sqlalchemy import inspect as sa_inspect
+
+        state = sa_inspect(fact)
+        if name in state.unloaded:
+            return None
+    except Exception:
+        pass
+    return getattr(fact, name, None)
+
+
+def profile_fact_state(fact: Any) -> dict[str, Any] | None:
+    if fact is None:
+        return None
+    return _row(
+        fact_id=_uuid_str(_safe_fact_attr(fact, "fact_id")),
+        citizen_id=_uuid_str(_safe_fact_attr(fact, "citizen_id")),
+        fact_code=_safe_fact_attr(fact, "fact_code"),
+        fact_value=_clip(_safe_fact_attr(fact, "fact_value")),
+        data_type=_safe_fact_attr(fact, "data_type"),
+        source=_safe_fact_attr(fact, "source"),
+        verified=_safe_fact_attr(fact, "verified"),
+        verification_status=_safe_fact_attr(fact, "verification_status"),
+        updated_at=_iso(_safe_fact_attr(fact, "updated_at")),
+    )
+
+
 def form_question_state(question: FormQuestion | None) -> dict[str, Any] | None:
     if question is None:
         return None

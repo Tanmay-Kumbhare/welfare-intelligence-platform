@@ -168,6 +168,8 @@ class RuleExtractionSummary(BaseModel):
     model_provider: str | None = None
     model_version: str | None = None
     extracted_count: int
+    sentence_count: int = 0
+    diagnostic_message: str | None = None
     extracted_at: datetime
     candidates: list[RuleCandidateOut] = Field(default_factory=list)
 

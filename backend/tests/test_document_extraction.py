@@ -760,7 +760,8 @@ async def test_extract_document_data_rolls_back_on_fact_integration_failure():
                 response = await extract_document_data(document_id=doc_id, db=db_mock, user=user)
 
     assert response["extraction_status"] == "COMPLETED"
-    assert response["fact_integration"] == {"error": "DB flush error"}
+    assert response["fact_integration"] == {"error": "Profile fact integration failed"}
+    assert "DB flush error" not in str(response["fact_integration"])
     assert db_mock.commit.await_count == 2
     db_mock.rollback.assert_awaited_once()
 

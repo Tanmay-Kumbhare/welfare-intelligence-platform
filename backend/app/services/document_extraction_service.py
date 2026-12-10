@@ -40,6 +40,7 @@ from app.config import get_settings
 from app.database import AsyncSessionLocal
 from app.models.scheme_source import SchemeSourceContent, SchemeSourceDocument
 from app.services.document_service import resolve_safe_storage_path
+from app.services.multilingual_nlp_service import sanitize_extracted_text
 from app.services.rag_service import (
     _extract_image_with_gemini_vision,
     _extract_image_with_groq_vision,
@@ -108,7 +109,6 @@ _BLOCK_HTML_TAGS = frozenset(
         "main",
         "blockquote",
         "pre",
-        "dt",
         "dd",
         "figcaption",
         "address",
@@ -361,6 +361,9 @@ class _StructuredHTMLParser(HTMLParser):
                 self._inline.append(f" {href} ")
             return
 
+        if tag == "dt":
+            self._inline.append(": ")
+            return
         if tag in _HEADING_TAGS or tag in _BLOCK_HTML_TAGS or tag == "li":
             self._flush_inline()
         elif tag in ("ul", "ol"):
@@ -511,7 +514,7 @@ def _extract_page_digital_blocks(page: Any) -> str:
         lines = [_WS_RE.sub(" ", line).strip() for line in block[4].splitlines()]
         cleaned = "\n".join(line for line in lines if line)
         if cleaned:
-            paragraphs.append(cleaned)
+            paragraphs.append(sanitize_extracted_text(cleaned))
     return "\n\n".join(paragraphs).strip()
 
 

@@ -539,3 +539,343 @@ async def test_public_endpoints_accessible_without_auth(db: AsyncSession):
             assert "citizen_id" in data
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_chat_citizen_ownership_and_error_sanitization(db: AsyncSession):
+    """Chat and chat/upload enforce citizen ownership and sanitize internal errors."""
+    from unittest.mock import AsyncMock, patch
+
+    async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
+        yield db
+
+    user_a, _ = await _create_test_user_and_citizen(db, prefix="chat_a", role="CITIZEN")
+    user_b, _ = await _create_test_user_and_citizen(db, prefix="chat_b", role="CITIZEN")
+    admin_info, _ = await _create_test_user_and_citizen(db, prefix="chat_admin", role="ADMIN")
+
+    # Unlinked authenticated user (no citizen profile)
+    from app.auth.password import hash_password
+
+    auth_service = AuthService(db)
+    unlinked_suffix = uuid.uuid4().hex[:8]
+    unlinked_email = f"unlinked_{unlinked_suffix}@example.com"
+    unlinked_pw = "SecurePassword123!"
+    unlinked_user = await auth_service.users.create_user(
+        email=unlinked_email,
+        password_hash=hash_password(unlinked_pw),
+    )
+    await auth_service.users.add_role(unlinked_user.user_id, "CITIZEN")
+    _, unlinked_token, _ = await auth_service.login(unlinked_email, unlinked_pw)
+    await db.flush()
+    unlinked_headers = {"Authorization": f"Bearer {unlinked_token}"}
+
+    mock_reply = {
+        "answer": "Safe public answer",
+        "provider": "mock:llm",
+        "rewritten_query": "scholarship",
+        "sources": [],
+    }
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            with patch(
+                "app.api.v1.chat.generate_chat_response",
+                new=AsyncMock(return_value=mock_reply),
+            ) as mock_gen:
+                # 1. Anonymous public mode (no citizen_id) -> 200
+                r = await client.post("/api/v1/chat", json={"message": "Hello"})
+                assert r.status_code == 200
+                assert mock_gen.await_args.kwargs["citizen_id"] is None
+
+                # 2. Anonymous caller passing citizen_id -> 401
+                r = await client.post(
+                    "/api/v1/chat",
+                    json={"message": "My income?", "citizen_id": str(user_b["citizen_id"])},
+                )
+                assert r.status_code == 401
+
+                # 3. Citizen A requesting Citizen B context -> 403
+                r = await client.post(
+                    "/api/v1/chat",
+                    headers=user_a["headers"],
+                    json={"message": "Show profile", "citizen_id": str(user_b["citizen_id"])},
+                )
+                assert r.status_code == 403
+
+                # 4. Unlinked user without citizen_id -> 200 public mode
+                r = await client.post(
+                    "/api/v1/chat",
+                    headers=unlinked_headers,
+                    json={"message": "Public scheme info"},
+                )
+                assert r.status_code == 200
+                assert mock_gen.await_args.kwargs["citizen_id"] is None
+
+                # 5. Unlinked user with citizen_id -> 403
+                r = await client.post(
+                    "/api/v1/chat",
+                    headers=unlinked_headers,
+                    json={"message": "Steal context", "citizen_id": str(user_b["citizen_id"])},
+                )
+                assert r.status_code == 403
+
+                # 6. Citizen B accessing own citizen_id -> 200
+                r = await client.post(
+                    "/api/v1/chat",
+                    headers=user_b["headers"],
+                    json={"message": "Own schemes", "citizen_id": str(user_b["citizen_id"])},
+                )
+                assert r.status_code == 200
+                assert mock_gen.await_args.kwargs["citizen_id"] == user_b["citizen_id"]
+
+                # 7. Admin accessing Citizen B context -> 200
+                r = await client.post(
+                    "/api/v1/chat",
+                    headers=admin_info["headers"],
+                    json={"message": "Admin check", "citizen_id": str(user_b["citizen_id"])},
+                )
+                assert r.status_code == 200
+                assert mock_gen.await_args.kwargs["citizen_id"] == user_b["citizen_id"]
+
+            # 8. Upload endpoint enforces the same citizen_id checks
+            png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+            with patch(
+                "app.api.v1.chat.extract_text_from_upload",
+                new=AsyncMock(return_value=("Sample text", "/tmp/x.png")),
+            ), patch(
+                "app.api.v1.chat.generate_chat_response",
+                new=AsyncMock(return_value=dict(mock_reply)),
+            ):
+                r = await client.post(
+                    "/api/v1/chat/upload",
+                    files={"file": ("doc.png", png_bytes, "image/png")},
+                    data={"message": "Check", "citizen_id": str(user_b["citizen_id"])},
+                )
+                assert r.status_code == 401
+
+                r = await client.post(
+                    "/api/v1/chat/upload",
+                    headers=user_a["headers"],
+                    files={"file": ("doc.png", png_bytes, "image/png")},
+                    data={"message": "Check", "citizen_id": str(user_b["citizen_id"])},
+                )
+                assert r.status_code == 403
+
+                r = await client.post(
+                    "/api/v1/chat/upload",
+                    headers=admin_info["headers"],
+                    files={"file": ("doc.png", png_bytes, "image/png")},
+                    data={"message": "Check", "citizen_id": str(user_b["citizen_id"])},
+                )
+                assert r.status_code == 200
+
+            # 9. Sanitized 503 error responses (no secrets/internal strings)
+            with patch(
+                "app.api.v1.chat.generate_chat_response",
+                new=AsyncMock(side_effect=RuntimeError("postgresql://secret_leak sk-123456")),
+            ):
+                r = await client.post("/api/v1/chat", json={"message": "Trigger error"})
+                assert r.status_code == 503
+                assert "postgresql://" not in r.text
+                assert "sk-123456" not in r.text
+
+            with patch(
+                "app.api.v1.chat.extract_text_from_upload",
+                new=AsyncMock(side_effect=RuntimeError("/var/private/path/secret.key failure")),
+            ):
+                r = await client.post(
+                    "/api/v1/chat/upload",
+                    headers=user_a["headers"],
+                    files={"file": ("doc.png", png_bytes, "image/png")},
+                    data={"message": "Trigger error"},
+                )
+                assert r.status_code == 503
+                assert "/var/private/path" not in r.text
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_citizen_scoped_document_ownership_and_unique_routes(db: AsyncSession):
+    """Citizen-scoped doc endpoints enforce doc.citizen_id == citizen_id and register unique routes."""
+    from fastapi.routing import APIRoute
+    from app.models.document import CitizenDocument
+
+    # Verify zero duplicate integrate-facts routes or duplicate OpenAPI operation IDs
+    api_routes = [r for r in app.routes if isinstance(r, APIRoute)]
+    integrate_paths = [r.path for r in api_routes if r.path.endswith("/integrate-facts")]
+    assert sorted(integrate_paths) == [
+        "/api/v1/documents/{citizen_id}/{document_id}/integrate-facts",
+        "/api/v1/documents/{document_id}/integrate-facts",
+    ]
+    op_ids = [r.unique_id for r in api_routes]
+    assert len(op_ids) == len(set(op_ids))
+
+    async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
+        yield db
+
+    user_a, _ = await _create_test_user_and_citizen(db, prefix="doc_a", role="CITIZEN")
+    user_b, _ = await _create_test_user_and_citizen(db, prefix="doc_b", role="CITIZEN")
+    admin_info, _ = await _create_test_user_and_citizen(db, prefix="doc_admin", role="ADMIN")
+
+    doc_b = CitizenDocument(
+        document_id=uuid.uuid4(),
+        citizen_id=user_b["citizen_id"],
+        requirement_type="INCOME_CERTIFICATE",
+        original_filename="income_b.pdf",
+        content_type="application/pdf",
+        file_size=512,
+        validation_status="VALID",
+        ocr_status="COMPLETED",
+        extracted_text="Annual Income: Rs. 60,000",
+    )
+    db.add(doc_b)
+    await db.commit()
+    doc_b_id = doc_b.document_id
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # Mismatched path: Citizen A or Admin calling /{citizenA}/{docB}/... -> 404 (no disclosure)
+            for headers in (user_a["headers"], admin_info["headers"]):
+                for method, suffix in (
+                    ("POST", "extract"),
+                    ("GET", "extraction"),
+                    ("POST", "compare"),
+                    ("GET", "comparison"),
+                    ("POST", "integrate-facts"),
+                    ("GET", "ocr"),
+                ):
+                    url = f"/api/v1/documents/{user_a['citizen_id']}/{doc_b_id}/{suffix}"
+                    r = await client.request(method, url, headers=headers)
+                    assert r.status_code == 404, f"Expected 404 for {method} {url}, got {r.status_code}"
+
+            # Owner Citizen B and Admin calling matching /{citizenB}/{docB}/... succeed
+            for headers in (user_b["headers"], admin_info["headers"]):
+                r = await client.get(
+                    f"/api/v1/documents/{user_b['citizen_id']}/{doc_b_id}/ocr",
+                    headers=headers,
+                )
+                assert r.status_code == 200
+                r = await client.post(
+                    f"/api/v1/documents/{user_b['citizen_id']}/{doc_b_id}/extract",
+                    headers=headers,
+                )
+                assert r.status_code == 200
+                r = await client.get(
+                    f"/api/v1/documents/{user_b['citizen_id']}/{doc_b_id}/extraction",
+                    headers=headers,
+                )
+                assert r.status_code == 200
+                r = await client.post(
+                    f"/api/v1/documents/{user_b['citizen_id']}/{doc_b_id}/compare",
+                    headers=headers,
+                )
+                assert r.status_code == 200
+                r = await client.get(
+                    f"/api/v1/documents/{user_b['citizen_id']}/{doc_b_id}/comparison",
+                    headers=headers,
+                )
+                assert r.status_code == 200
+                r = await client.post(
+                    f"/api/v1/documents/{user_b['citizen_id']}/{doc_b_id}/integrate-facts",
+                    headers=headers,
+                )
+                assert r.status_code == 200
+    finally:
+        app.dependency_overrides.clear()
+        from sqlalchemy import delete
+        from app.models.auth import UserAccount
+        await db.rollback()
+        for cid in (user_a["citizen_id"], user_b["citizen_id"], admin_info["citizen_id"]):
+            await db.execute(delete(CitizenMaster).where(CitizenMaster.citizen_id == cid))
+        for uid in (user_a["user_id"], user_b["user_id"], admin_info["user_id"]):
+            await db.execute(delete(UserAccount).where(UserAccount.user_id == uid))
+        await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_ocr_preview_auth_rate_limit_size_and_sanitization(db: AsyncSession, monkeypatch):
+    """POST /documents/ocr-preview requires authentication, enforces rate limits, size checks, and safe errors."""
+    from unittest.mock import AsyncMock, patch
+    from app.api.v1.documents import _reset_ocr_preview_rate_limits
+    from app.config import get_settings
+
+    async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
+        yield db
+
+    user_a, _ = await _create_test_user_and_citizen(db, prefix="ocr_prev", role="CITIZEN")
+    _reset_ocr_preview_rate_limits()
+    monkeypatch.setenv("OCR_PREVIEW_RATE_LIMIT_REQUESTS", "2")
+    monkeypatch.setenv("OCR_PREVIEW_RATE_LIMIT_WINDOW_SECONDS", "60")
+    get_settings.cache_clear()
+
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Unauthenticated caller -> 401
+            r = await client.post(
+                "/api/v1/documents/ocr-preview",
+                files={"file": ("doc.png", png_bytes, "image/png")},
+            )
+            assert r.status_code == 401
+
+            # 2. Oversized file -> 413
+            oversize = b"x" * (get_settings().MAX_DOCUMENT_FILE_SIZE_BYTES + 1)
+            r = await client.post(
+                "/api/v1/documents/ocr-preview",
+                headers=user_a["headers"],
+                files={"file": ("huge.png", oversize, "image/png")},
+            )
+            assert r.status_code == 413
+
+            # 3. Valid authenticated requests succeed up to rate limit, then 429
+            sample_preview = {"detected_doc_type": "aadhaar", "confidence": 0.9, "warnings": [], "profile_fields": {}, "marksheet_data": {}}
+            with patch(
+                "app.api.v1.documents.extract_structured_profile_fields",
+                new=AsyncMock(return_value=sample_preview),
+            ):
+                r1 = await client.post(
+                    "/api/v1/documents/ocr-preview",
+                    headers=user_a["headers"],
+                    files={"file": ("doc.png", png_bytes, "image/png")},
+                )
+                assert r1.status_code == 200
+
+                r2 = await client.post(
+                    "/api/v1/documents/ocr-preview",
+                    headers=user_a["headers"],
+                    files={"file": ("doc.png", png_bytes, "image/png")},
+                )
+                assert r2.status_code == 200
+
+                r3 = await client.post(
+                    "/api/v1/documents/ocr-preview",
+                    headers=user_a["headers"],
+                    files={"file": ("doc.png", png_bytes, "image/png")},
+                )
+                assert r3.status_code == 429
+                assert "Retry-After" in r3.headers
+
+            # 4. Internal exception returns sanitized 503
+            _reset_ocr_preview_rate_limits()
+            with patch(
+                "app.api.v1.documents.extract_structured_profile_fields",
+                new=AsyncMock(side_effect=RuntimeError("GEMINI_KEY=secret-abc internal error")),
+            ):
+                r_err = await client.post(
+                    "/api/v1/documents/ocr-preview",
+                    headers=user_a["headers"],
+                    files={"file": ("doc.png", png_bytes, "image/png")},
+                )
+                assert r_err.status_code == 503
+                assert "secret-abc" not in r_err.text
+    finally:
+        _reset_ocr_preview_rate_limits()
+        get_settings.cache_clear()
+        app.dependency_overrides.clear()

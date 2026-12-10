@@ -67,12 +67,16 @@ from app.services.document_service import (
     sanitize_filename,
     write_physical_file,
 )
+from app.services.multilingual_nlp_service import (
+    detect_document_language,
+    sanitize_extracted_text,
+)
 from app.services.rag_service import _extract_pdf_digital_text
 from app.utils.async_offload import run_io_bound
 
 # Generous but bounded: government portals can be slow, but an admin
 # triggered request must never hang a worker indefinitely.
-FETCH_TIMEOUT_SECONDS = 20.0
+FETCH_TIMEOUT_SECONDS = 25.0
 MAX_CONTENT_BYTES = 5_000_000  # 5 MB raw byte limit per fetched payload
 MAX_CONTENT_CHARS = MAX_CONTENT_BYTES
 MAX_REDIRECTS = 5
@@ -106,9 +110,14 @@ _BLOCKED_HOSTNAMES = frozenset(
 _BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".arpa")
 
 USER_AGENT = (
-    "VidyaSetuIngestionBot/1.0 "
-    "(welfare scheme provenance snapshots; manual admin-triggered fetch)"
+    "Mozilla/5.0 (compatible; VidyaSetuIngestionBot/1.0; "
+    "+https://vidyasetu.gov.in; welfare scheme provenance)"
 )
+DEFAULT_FETCH_HEADERS = {
+    "User-Agent": USER_AGENT,
+    "Accept": "text/html,application/xhtml+xml,application/pdf,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-IN,en;q=0.9,hi;q=0.8,mr;q=0.7",
+}
 
 
 @dataclass
@@ -487,7 +496,7 @@ async def fetch_url(
         follow_redirects=False,
         trust_env=False,
         timeout=FETCH_TIMEOUT_SECONDS,
-        headers={"User-Agent": USER_AGENT},
+        headers=DEFAULT_FETCH_HEADERS,
     ) as client:
         for hop in range(MAX_REDIRECTS + 1):
             current_url = _validate_fetch_url_syntax(current_url)
@@ -799,6 +808,15 @@ async def _persist_pdf_document_and_content(
             extracted_body = ""
 
         has_text = bool(extracted_body and extracted_body.strip())
+        if has_text:
+            extracted_body = sanitize_extracted_text(extracted_body)
+
+        explicit_lang = (language or "en").strip()[:10] or "en"
+        resolved_lang = (
+            detect_document_language(extracted_body, fallback=explicit_lang)
+            if explicit_lang == "en" and has_text
+            else explicit_lang
+        )
 
         version = await _next_document_version(db, source.source_id, document_name)
         document = SchemeSourceDocument(
@@ -808,7 +826,7 @@ async def _persist_pdf_document_and_content(
             document_name=document_name,
             document_url=document_url[:500],
             document_type=document_type,
-            language=language or "en",
+            language=resolved_lang[:10] or "en",
             version=version,
             retrieved_at=now,
             published_at=published_at,
@@ -1132,12 +1150,31 @@ async def run_manual_fetch(
                 continue
         else:
             version = await _next_document_version(db, source.source_id, document_name)
+            explicit_lang = (target.language if target is not None else None) or "en"
+            detected_lang = explicit_lang
+            extracted_html = None
+            if _looks_like_html(fetched.content_type, fetched.content):
+                try:
+                    extracted_html = await extract_structured_html_async(
+                        fetched.content
+                    )
+                    if explicit_lang == "en" and extracted_html:
+                        detected_lang = detect_document_language(
+                            extracted_html, fallback=explicit_lang
+                        )
+                except DocumentExtractionError:
+                    extracted_html = None
+            elif explicit_lang == "en":
+                detected_lang = detect_document_language(
+                    sanitize_extracted_text(fetched.content), fallback=explicit_lang
+                )
+
             document = SchemeSourceDocument(
                 source_id=source.source_id,
                 scheme_id=scheme_id,
                 document_name=document_name,
                 document_url=submitted_url[:500],
-                language=(target.language if target is not None else None) or "en",
+                language=detected_lang[:10] or "en",
                 version=version,
                 retrieved_at=now,
                 content_hash=content_hash,
@@ -1164,24 +1201,18 @@ async def run_manual_fetch(
                     retrieved_at=now,
                 )
             )
-            if _looks_like_html(fetched.content_type, fetched.content):
-                try:
-                    extracted_html = await extract_structured_html_async(
-                        fetched.content
+            if extracted_html:
+                db.add(
+                    SchemeSourceContent(
+                        source_document_id=document.source_document_id,
+                        content_type="EXTRACTED_TEXT",
+                        raw_content=extracted_html,
+                        language=document.language,
+                        processing_status="PROCESSED",
+                        extraction_version=CURRENT_EXTRACTION_VERSION,
+                        retrieved_at=now,
                     )
-                    db.add(
-                        SchemeSourceContent(
-                            source_document_id=document.source_document_id,
-                            content_type="EXTRACTED_TEXT",
-                            raw_content=extracted_html,
-                            language=document.language,
-                            processing_status="PROCESSED",
-                            extraction_version=CURRENT_EXTRACTION_VERSION,
-                            retrieved_at=now,
-                        )
-                    )
-                except DocumentExtractionError:
-                    pass
+                )
 
         item.status = "SUCCEEDED"
         item.http_status = fetched.http_status

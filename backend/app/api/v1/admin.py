@@ -43,6 +43,7 @@ Groups:
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import date, datetime, timezone
 from typing import Any, Optional
@@ -107,6 +108,7 @@ from app.services.admin_audit_service import (
     citizen_verification_state,
     document_state,
     form_question_state,
+    profile_fact_state,
     provenance_state,
     resource_state,
     roles_state,
@@ -151,7 +153,11 @@ from app.services.resource_service import (
     find_domain_warnings,
 )
 from app.services.rule_admin_service import RuleAdminError, RuleAdminService
-from app.services.rule_provenance_service import ProvenanceError, RuleProvenanceService
+from app.services.rule_provenance_service import (
+    ProvenanceError,
+    RuleProvenanceService,
+    is_spa_error_shell,
+)
 from app.services.scheme_admin_service import SchemeAdminError, SchemeAdminService
 from app.services.scheme_source_link_service import (
     SchemeSourceLinkError,
@@ -239,6 +245,17 @@ from app.schemas.scheme_publication import (
 from app.services.scheme_publishing_service import (
     SchemePublishingError,
     SchemePublishingService,
+)
+from app.schemas.fact_review import (
+    AdminFactActionResponse,
+    AdminFactConflictResolveRequest,
+    AdminFactRejectRequest,
+    AdminFactReviewItemOut,
+    AdminFactVerifyRequest,
+)
+from app.services.document_provenance_service import (
+    DocumentProvenanceService,
+    FactReviewError,
 )
 
 router = APIRouter(dependencies=[Depends(require_admin)])
@@ -5226,23 +5243,48 @@ async def admin_extract_rules_from_snapshot(
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Start structured eligibility rule extraction from snapshot text."""
+    logger = logging.getLogger(__name__)
     service = RuleExtractionService(db)
     try:
+        doc, full_text, sentences = await service.get_snapshot_content(source_document_id)
         candidates = await service.extract_rules_from_snapshot(
             source_document_id,
             scheme_id=body.scheme_id,
             force_strategy=body.force_strategy,
             admin_user=admin,
         )
+        method = candidates[0].extraction_method if candidates else (body.force_strategy or "auto")
+        provider = candidates[0].model_provider if candidates else None
+        version = candidates[0].model_version if candidates else None
+
+        out_candidates = await _serialize_rule_candidates_batch(list(candidates), db)
+        await db.commit()
     except ExtractionError as exc:
+        await db.rollback()
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    except Exception as exc:
+        await db.rollback()
+        logger.exception(
+            "Rule extraction failed for source_document_id=%s", source_document_id
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="Rule extraction failed unexpectedly while processing snapshot content.",
+        ) from exc
 
-    doc = await db.get(SchemeSourceDocument, source_document_id)
-    method = candidates[0].extraction_method if candidates else (body.force_strategy or "auto")
-    provider = candidates[0].model_provider if candidates else None
-    version = candidates[0].model_version if candidates else None
+    diagnostic_message: str | None = None
+    if len(out_candidates) == 0:
+        if is_spa_error_shell(full_text, sentences):
+            diagnostic_message = (
+                "This webpage returned a client-rendered JavaScript/error shell with no readable eligibility text "
+                "(common for portals like MyScheme). Please upload the scheme's official PDF or Government Resolution (GR) instead."
+            )
+        else:
+            diagnostic_message = (
+                f"Segmented {len(sentences)} sentence(s) from this snapshot, but no structured eligibility criteria matched. "
+                "Inspect 'Stored Content Variants' below or upload the official scheme PDF / GR."
+            )
 
-    out_candidates = await _serialize_rule_candidates_batch(list(candidates), db)
     return RuleExtractionSummary(
         source_document_id=source_document_id,
         scheme_id=doc.scheme_id if doc else body.scheme_id,
@@ -5250,6 +5292,8 @@ async def admin_extract_rules_from_snapshot(
         model_provider=provider,
         model_version=version,
         extracted_count=len(out_candidates),
+        sentence_count=len(sentences),
+        diagnostic_message=diagnostic_message,
         extracted_at=datetime.now(timezone.utc),
         candidates=out_candidates,
     )
@@ -6649,3 +6693,276 @@ async def admin_rollback_scheme_publication(
     defer_schemes_invalidation(db)
     defer_all_recommendations_invalidation(db)
     return await service.serialize_publication(pub)
+
+
+# ------------------------------------------------------------------
+# Admin Profile Fact Verification & Conflict Resolution (Phase 5B-2)
+# ------------------------------------------------------------------
+
+
+@router.get("/facts/review-queue", response_model=Paged)
+async def admin_list_fact_review_queue(
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    citizen_id: uuid.UUID | None = None,
+    status: str | None = None,
+    has_conflict: bool | None = None,
+    fact_code: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Paginated admin queue of extracted/conflicting citizen profile facts needing review."""
+    page, size = _resolve_paging(page, page_size)
+    service = DocumentProvenanceService(db)
+    try:
+        items, total = await service.admin_list_fact_review_queue(
+            page=page,
+            page_size=size,
+            citizen_id=citizen_id,
+            status=status,
+            has_conflict=has_conflict,
+            fact_code=fact_code,
+        )
+    except FactReviewError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    await release_read_only_session(db)
+    return Paged(
+        items=items,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get("/facts/{fact_id}", response_model=AdminFactReviewItemOut)
+async def admin_get_fact_review_detail(
+    fact_id: uuid.UUID,
+    citizen_id: uuid.UUID | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Inspect a single citizen profile fact with provenance, evidence, and conflict info."""
+    service = DocumentProvenanceService(db)
+    try:
+        detail = await service.admin_get_fact_review_detail(
+            fact_id, expected_citizen_id=citizen_id
+        )
+    except FactReviewError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    await release_read_only_session(db)
+    return detail
+
+
+@router.get("/citizens/{citizen_id}/facts", response_model=list[AdminFactReviewItemOut])
+async def admin_list_citizen_facts(
+    citizen_id: uuid.UUID,
+    conflicts_only: bool = False,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Retrieve open profile facts (or only active conflicts) and provenance for a citizen."""
+    citizen = await db.get(CitizenMaster, citizen_id)
+    if citizen is None:
+        raise HTTPException(status_code=404, detail="Citizen not found")
+    service = DocumentProvenanceService(db)
+    facts = (
+        await service.get_conflicting_facts(citizen_id)
+        if conflicts_only
+        else await service.get_citizen_facts_with_provenance(citizen_id)
+    )
+    await release_read_only_session(db)
+    return facts
+
+
+@router.post("/facts/{fact_id}/verify", response_model=AdminFactActionResponse)
+async def admin_verify_citizen_fact(
+    fact_id: uuid.UUID,
+    body: AdminFactVerifyRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Approve/verify a profile fact, optionally sync canonical singleton fields, and audit atomically."""
+    import logging
+
+    logger = logging.getLogger(__name__)
+    service = DocumentProvenanceService(db)
+    try:
+        fact = await service.admin_verify_fact(
+            fact_id=fact_id,
+            admin_user_id=admin.user_id,
+            approved_value=body.approved_value,
+            reason=body.reason,
+            commit=False,
+            expected_citizen_id=body.expected_citizen_id,
+        )
+        before_state = getattr(fact, "_audit_before", None)
+        canonical_sync: dict[str, Any] | None = None
+        if body.sync_to_profile:
+            canonical_sync = await service.sync_verified_fact_to_profile(fact)
+
+        audit = AdminAuditService(db)
+        await audit.record(
+            actor=admin,
+            action="PROFILE_FACT_VERIFIED",
+            entity_type="PROFILE_FACT",
+            entity_id=fact.fact_id,
+            before=before_state,
+            after=profile_fact_state(fact),
+            context={
+                "citizen_id": str(fact.citizen_id),
+                "reason": body.reason,
+                "sync_to_profile": body.sync_to_profile,
+                "canonical_sync": canonical_sync,
+            },
+        )
+        if canonical_sync and canonical_sync.get("synced"):
+            await audit.record(
+                actor=admin,
+                action="CANONICAL_PROFILE_SYNCED_FROM_FACT",
+                entity_type="CITIZEN",
+                entity_id=fact.citizen_id,
+                before={canonical_sync["domain"]: {canonical_sync["column"]: canonical_sync.get("previous_value")}},
+                after={canonical_sync["domain"]: {canonical_sync["column"]: canonical_sync.get("new_value")}},
+                context={"fact_id": str(fact.fact_id), "fact_code": fact.fact_code},
+            )
+
+        detail = await service.admin_get_fact_review_detail(fact.fact_id)
+        await db.commit()
+    except FactReviewError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except Exception as exc:
+        await db.rollback()
+        logger.exception("Admin fact verification failed for fact_id=%s", fact_id)
+        raise HTTPException(
+            status_code=500, detail="Could not verify profile fact right now."
+        ) from exc
+
+    db.info.pop("_post_commit_admin_stats", None)
+    await service.invalidate_fact_caches(fact.citizen_id)
+    await invalidate_admin_stats()
+    return {"fact": detail, "canonical_sync": canonical_sync}
+
+
+@router.post("/facts/{fact_id}/reject", response_model=AdminFactActionResponse)
+async def admin_reject_citizen_fact(
+    fact_id: uuid.UUID,
+    body: AdminFactRejectRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Reject a candidate profile fact with mandatory reason, preserving provenance & auditing."""
+    import logging
+
+    logger = logging.getLogger(__name__)
+    service = DocumentProvenanceService(db)
+    try:
+        fact = await service.admin_reject_fact(
+            fact_id=fact_id,
+            admin_user_id=admin.user_id,
+            reason=body.reason,
+            commit=False,
+            expected_citizen_id=body.expected_citizen_id,
+            require_reason=True,
+        )
+        before_state = getattr(fact, "_audit_before", None)
+        await AdminAuditService(db).record(
+            actor=admin,
+            action="PROFILE_FACT_REJECTED",
+            entity_type="PROFILE_FACT",
+            entity_id=fact.fact_id,
+            before=before_state,
+            after=profile_fact_state(fact),
+            context={
+                "citizen_id": str(fact.citizen_id),
+                "reason": body.reason,
+            },
+        )
+        detail = await service.admin_get_fact_review_detail(fact.fact_id)
+        await db.commit()
+    except FactReviewError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except Exception as exc:
+        await db.rollback()
+        logger.exception("Admin fact rejection failed for fact_id=%s", fact_id)
+        raise HTTPException(
+            status_code=500, detail="Could not reject profile fact right now."
+        ) from exc
+
+    db.info.pop("_post_commit_admin_stats", None)
+    await service.invalidate_fact_caches(fact.citizen_id)
+    await invalidate_admin_stats()
+    return {"fact": detail, "canonical_sync": None}
+
+
+@router.post("/facts/{fact_id}/resolve-conflict", response_model=AdminFactActionResponse)
+async def admin_resolve_citizen_fact_conflict(
+    fact_id: uuid.UUID,
+    body: AdminFactConflictResolveRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Resolve an active conflict between profile data and extracted document evidence."""
+    import logging
+
+    logger = logging.getLogger(__name__)
+    service = DocumentProvenanceService(db)
+    try:
+        fact = await service.admin_resolve_fact_conflict(
+            fact_id=fact_id,
+            admin_user_id=admin.user_id,
+            decision=body.decision,
+            reason=body.reason,
+            document_id=body.document_id,
+            provenance_id=body.provenance_id,
+            commit=False,
+            expected_citizen_id=body.expected_citizen_id,
+        )
+        before_state = getattr(fact, "_audit_before", None)
+        canonical_sync: dict[str, Any] | None = None
+        if body.sync_to_profile and fact.verification_status == "VERIFIED":
+            canonical_sync = await service.sync_verified_fact_to_profile(fact)
+
+        audit = AdminAuditService(db)
+        await audit.record(
+            actor=admin,
+            action="PROFILE_FACT_CONFLICT_RESOLVED",
+            entity_type="PROFILE_FACT",
+            entity_id=fact.fact_id,
+            before=before_state,
+            after=profile_fact_state(fact),
+            context={
+                "citizen_id": str(fact.citizen_id),
+                "decision": body.decision,
+                "reason": body.reason,
+                "document_id": str(body.document_id) if body.document_id else None,
+                "provenance_id": str(body.provenance_id) if body.provenance_id else None,
+                "canonical_sync": canonical_sync,
+            },
+        )
+        if canonical_sync and canonical_sync.get("synced"):
+            await audit.record(
+                actor=admin,
+                action="CANONICAL_PROFILE_SYNCED_FROM_FACT",
+                entity_type="CITIZEN",
+                entity_id=fact.citizen_id,
+                before={canonical_sync["domain"]: {canonical_sync["column"]: canonical_sync.get("previous_value")}},
+                after={canonical_sync["domain"]: {canonical_sync["column"]: canonical_sync.get("new_value")}},
+                context={"fact_id": str(fact.fact_id), "fact_code": fact.fact_code},
+            )
+
+        detail = await service.admin_get_fact_review_detail(fact.fact_id)
+        await db.commit()
+    except FactReviewError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except Exception as exc:
+        await db.rollback()
+        logger.exception("Admin conflict resolution failed for fact_id=%s", fact_id)
+        raise HTTPException(
+            status_code=500, detail="Could not resolve fact conflict right now."
+        ) from exc
+
+    db.info.pop("_post_commit_admin_stats", None)
+    await service.invalidate_fact_caches(fact.citizen_id)
+    await invalidate_admin_stats()
+    return {"fact": detail, "canonical_sync": canonical_sync}

@@ -684,3 +684,152 @@ def test_rule_candidates_listing_and_sorting_regression():
         app.dependency_overrides.pop(require_admin, None)
         loop.run_until_complete(_cleanup())
         loop.close()
+
+
+# =====================================================================
+# Multilingual NLP (EN / HI / MR), Legacy ISM Decoding & Scheme Linking
+# =====================================================================
+
+
+def test_multilingual_nlp_hindi_and_marathi_extraction():
+    """Extract canonical rules from Hindi and Marathi scheme/GR sentences."""
+    from app.services.multilingual_nlp_service import detect_document_language
+    from app.services.rule_extraction_service import NlpRuleExtractor
+    from app.services.rule_provenance_service import extract_sentences
+
+    hi_doc = (
+        "1. आवेदक उत्तर प्रदेश का स्थायी निवासी होना चाहिए।\n"
+        "2. परिवार की वार्षिक आय ₹२,५०,००० से अधिक नहीं होनी चाहिए।\n"
+        "3. आवेदक की आयु कम से कम 18 वर्ष और अधिकतम 35 वर्ष होनी चाहिए।\n"
+        "4. केवल अनुसूचित जाति वर्ग के छात्र पात्र हैं।\n"
+        "5. आवेदक आयकर दाता नहीं होना चाहिए।"
+    )
+    assert detect_document_language(hi_doc) == "hi"
+    hi_ast = NlpRuleExtractor().extract_from_sentences(extract_sentences(hi_doc))
+    hi_pairs = {(c.parameter_name, c.operator, c.required_value) for c in hi_ast.groups[0].conditions}
+    assert ("state", "==", "UTTAR PRADESH") in hi_pairs
+    assert ("annual_income", "<=", "250000") in hi_pairs
+    assert ("age", ">=", "18") in hi_pairs
+    assert ("age", "<=", "35") in hi_pairs
+    assert ("social_category", "==", "SC") in hi_pairs
+    assert ("is_income_tax_payer", "==", "false") in hi_pairs
+
+    mr_doc = (
+        "1. अर्जदार महाराष्ट्र राज्याचा कायमचा रहिवासी असावा.\n"
+        "2. कुटुंबाचे वार्षिक उत्पन्न एकत्रित (आई-वडिलांचे) रु. 3,50,000/- पेक्षा जास्त नसावे.\n"
+        "3. इयत्ता 8वी मध्ये शिकत असलेले नियमित विद्यार्थी पात्र असतात."
+    )
+    assert detect_document_language(mr_doc) == "mr"
+    mr_ast = NlpRuleExtractor().extract_from_sentences(extract_sentences(mr_doc))
+    mr_pairs = {(c.parameter_name, c.operator, c.required_value) for c in mr_ast.groups[0].conditions}
+    assert ("state", "==", "MAHARASHTRA") in mr_pairs
+    assert ("annual_income", "<=", "350000") in mr_pairs
+    assert ("currently_studying", "==", "true") in mr_pairs
+
+
+def test_legacy_ism_font_decoding_for_marathi_gr():
+    """Decode legacy C-DAC ISM / DV-TTYogesh glyphs into readable Unicode Marathi."""
+    from app.services.multilingual_nlp_service import decode_legacy_ism_text
+
+    legacy_sample = "¨É½þÉ®úÉ¹]Åõ ¶ÉÉºÉxÉ"
+    decoded, changed = decode_legacy_ism_text(legacy_sample)
+    assert changed is True
+    assert "महाराष्ट्र" in decoded
+    assert "शासन" in decoded
+
+    latin_text = "Annual family income should not exceed Rs. 3,50,000."
+    unchanged_text, changed_en = decode_legacy_ism_text(latin_text)
+    assert changed_en is False
+    assert unchanged_text == latin_text
+
+
+def test_html_table_and_colon_heading_segmentation():
+    """Preserve table key/value cells and short colon headings across HTML and PDF sources."""
+    from app.services.rule_extraction_service import NlpRuleExtractor
+    from app.services.rule_provenance_service import extract_sentences
+
+    html_portal = """
+    <html><body>
+      <h2>Eligibility Details</h2>
+      <table>
+        <tr><td>Annual Family Income</td><td>Up to Rs. 2,50,000</td></tr>
+        <tr><td>Domicile</td><td>Resident of Gujarat rural area</td></tr>
+        <tr><td>Target Group</td><td>Small and marginal farmers only</td></tr>
+      </table>
+      <dl>
+        <dt>Age Limit</dt>
+        <dd>18 to 60 years</dd>
+      </dl>
+    </body></html>
+    """
+    sents = extract_sentences(html_portal)
+    ast = NlpRuleExtractor().extract_from_sentences(sents)
+    pairs = {(c.parameter_name, c.operator, c.required_value) for c in ast.groups[0].conditions}
+    assert ("annual_income", "<=", "250000") in pairs
+    assert ("state", "==", "GUJARAT") in pairs
+    assert ("area_type", "==", "RURAL") in pairs
+    assert ("citizen_type", "==", "FARMER") in pairs
+    assert ("age", ">=", "18") in pairs
+    assert ("age", "<=", "60") in pairs
+
+    colon_pdf = "Annual Family Income:\nNot exceeding Rs. 3,00,000/-"
+    pdf_sents = extract_sentences(colon_pdf)
+    pdf_ast = NlpRuleExtractor().extract_from_sentences(pdf_sents)
+    pdf_pairs = {(c.parameter_name, c.operator, c.required_value) for c in pdf_ast.groups[0].conditions}
+    assert ("annual_income", "<=", "300000") in pdf_pairs
+
+
+@pytest.mark.asyncio
+async def test_assign_scheme_id_on_unlinked_snapshot_and_candidate():
+    """Any unlinked source snapshot or candidate can be linked to a scheme before publishing."""
+    from app.models.scheme import SchemeMaster
+    from app.models.scheme_source import SchemeSourceDocument
+
+    db = AsyncMock()
+    doc_id = uuid.uuid4()
+    cand_id = uuid.uuid4()
+    target_scheme_id = uuid.uuid4()
+    other_scheme_id = uuid.uuid4()
+    admin = UserAccount(user_id=uuid.uuid4(), email="admin@example.com")
+
+    cand = SchemeRuleCandidate(
+        candidate_id=cand_id,
+        source_document_id=doc_id,
+        scheme_id=None,
+        parameter_name="annual_income",
+        operator="<=",
+        required_value="250000",
+        source_text="Annual income <= 250000",
+        status="APPROVED",
+    )
+    doc = SchemeSourceDocument(
+        source_document_id=doc_id,
+        scheme_id=None,
+        document_name="Portal Snapshot",
+        document_url="https://example.gov.in/scheme",
+    )
+    scheme = SchemeMaster(scheme_id=target_scheme_id, scheme_name="Test Scheme")
+
+    async def fake_get(model, obj_id):
+        if model is SchemeRuleCandidate and obj_id == cand_id:
+            return cand
+        if model is SchemeMaster and obj_id == target_scheme_id:
+            return scheme
+        if model is SchemeSourceDocument and obj_id == doc_id:
+            return doc
+        return None
+
+    db.get = AsyncMock(side_effect=fake_get)
+    db.flush = AsyncMock()
+    execute_res = MagicMock()
+    execute_res.scalars.return_value.first.return_value = None
+    db.execute = AsyncMock(return_value=execute_res)
+
+    service = RuleExtractionService(db)
+    with patch("app.services.rule_extraction_service.AdminAuditService.record", new_callable=AsyncMock):
+        updated = await service.update_candidate(cand_id, {"scheme_id": target_scheme_id}, admin)
+        assert updated.scheme_id == target_scheme_id
+        assert doc.scheme_id == target_scheme_id
+
+        with pytest.raises(ExtractionError, match="already linked to another scheme"):
+            await service.update_candidate(cand_id, {"scheme_id": other_scheme_id}, admin)

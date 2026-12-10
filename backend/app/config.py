@@ -165,6 +165,8 @@ class Settings(BaseSettings):
     OCR_MAX_CONCURRENCY: int = 2
     OCR_MAX_QUEUE_WAITERS: int = 8
     OCR_QUEUE_WAIT_TIMEOUT_SECONDS: float = 30.0
+    OCR_PREVIEW_RATE_LIMIT_REQUESTS: int = 15
+    OCR_PREVIEW_RATE_LIMIT_WINDOW_SECONDS: int = 60
 
     # ------------------------------------------------------------------
     # RAG Chatbot & LLM Settings

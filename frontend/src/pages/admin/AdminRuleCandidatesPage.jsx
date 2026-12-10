@@ -108,7 +108,7 @@ export default function AdminRuleCandidatesPage() {
           <p className="text-xs italic text-ink font-serif line-clamp-2 bg-accent-tint/20 px-2 py-1 rounded">
             &ldquo;{row.source_text}&rdquo;
           </p>
-          <div className="flex items-center gap-2 mt-1 text-[11px] text-ink-soft">
+          <div className="flex items-center gap-2 mt-1 text-[11px] text-ink-soft flex-wrap">
             <span>Snapshot:</span>
             <Link
               to={`/admin/snapshots/${row.source_document_id}`}
@@ -118,6 +118,12 @@ export default function AdminRuleCandidatesPage() {
             </Link>
             {row.source_section && (
               <span className="font-mono text-[10px]">({row.source_section})</span>
+            )}
+            <span className="text-line">|</span>
+            {row.scheme_name ? (
+              <span className="font-mono text-ink font-medium">{row.scheme_name}</span>
+            ) : (
+              <span className="font-mono text-amber-700">Unassigned scheme</span>
             )}
           </div>
         </div>

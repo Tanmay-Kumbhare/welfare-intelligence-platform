@@ -33,17 +33,50 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Optional, Sequence
 
-from sqlalchemy import desc, or_, select
+from sqlalchemy import String as SaString, asc, desc, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.cache import cache, citizen_facts_key, invalidate_recommendations_for_citizen
+from app.cache import (
+    cache,
+    citizen_facts_key,
+    invalidate_citizen,
+    invalidate_recommendations_for_citizen,
+)
 from app.models.citizen import CitizenMaster
 from app.models.document import CitizenDocument
-from app.models.profile_fact import ProfileFact, ProfileFactProvenance
+from app.models.profile_fact import (
+    FACT_VERIFICATION_STATUSES,
+    ProfileFact,
+    ProfileFactProvenance,
+)
+from app.repositories.profile_repository import ProfileRepository, SINGLETON_DOMAINS
 from app.services.citizen_document_extraction_service import DocumentExtractionService
+from app.services.profile_mapping import (
+    ALLOWED_SOCIAL_CATEGORIES,
+    FACT_CODE_INDEX,
+    REGISTRY,
+    canonical_fact_value,
+    canonical_social_category,
+    coerce_profile_value,
+    normalize_choice,
+    normalize_number,
+)
 
 logger = logging.getLogger(__name__)
+
+
+class FactReviewError(ValueError):
+    """Domain error for admin profile fact verification & conflict resolution."""
+
+    def __init__(self, detail: str, status_code: int = 400) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        self.status_code = status_code
+
+
+_RESOLUTION_ACTIONS = frozenset({"ADMIN_VERIFIED", "ADMIN_REJECTED", "CONFLICT_RESOLVED"})
+_ADMIN_QUEUE_DEFAULT_STATUSES = ("DOCUMENT_EXTRACTED", "PENDING_REVIEW")
 
 # Human-readable labels for profile facts
 FACT_LABELS: dict[str, str] = {
@@ -565,6 +598,160 @@ class DocumentProvenanceService:
             "details": details,
         }
 
+    @staticmethod
+    def _sort_provenance(records: Sequence[ProfileFactProvenance]) -> list[ProfileFactProvenance]:
+        return sorted(
+            records,
+            key=lambda p: (
+                p.created_at or datetime.min.replace(tzinfo=timezone.utc),
+                1 if p.action_performed in _RESOLUTION_ACTIONS else 0,
+            ),
+        )
+
+    @staticmethod
+    def _active_conflict_entries(
+        fact: ProfileFact,
+        sorted_prov: Sequence[ProfileFactProvenance],
+    ) -> list[ProfileFactProvenance]:
+        """Return active unresolved CONFLICT_DETECTED/PENDING_REVIEW provenance records
+        after the most recent admin resolution (ordered newest first)."""
+        entries: list[ProfileFactProvenance] = []
+        for p in reversed(sorted_prov):
+            if p.action_performed in _RESOLUTION_ACTIONS:
+                break
+            if p.action_performed == "CONFLICT_DETECTED" or p.verification_status == "PENDING_REVIEW":
+                if p.new_value and p.new_value != fact.fact_value:
+                    entries.append(p)
+        return entries
+
+    def _serialize_fact_with_provenance(
+        self,
+        fact: ProfileFact,
+        doc_name_map: dict[uuid.UUID, str],
+    ) -> dict[str, Any]:
+        """Serialize a ProfileFact with conflict detection, evidence, and provenance."""
+        sorted_prov = self._sort_provenance(fact.provenance_records)
+        active_conflicts = self._active_conflict_entries(fact, sorted_prov)
+
+        has_conflict = len(active_conflicts) > 0
+        conflicting_val: Optional[str] = None
+        conflicting_doc_id: Optional[str] = None
+        conflicting_doc_name: Optional[str] = None
+        if active_conflicts:
+            newest_conflict = active_conflicts[0]
+            conflicting_val = newest_conflict.new_value
+            conflicting_doc_id = (
+                str(newest_conflict.document_id) if newest_conflict.document_id else None
+            )
+            conflicting_doc_name = (
+                doc_name_map.get(newest_conflict.document_id)
+                or newest_conflict.source_reference
+                or "Document"
+            )
+
+        # Latest document provenance & primary evidence info
+        latest_doc_name: Optional[str] = None
+        latest_doc_id: Optional[str] = None
+        source_doc_id: Optional[str] = None
+        source_doc_name: Optional[str] = None
+        evidence_ref: Optional[str] = None
+        evidence_text: Optional[str] = None
+        for p in reversed(sorted_prov):
+            if p.document_id and latest_doc_id is None:
+                latest_doc_id = str(p.document_id)
+                latest_doc_name = doc_name_map.get(p.document_id) or p.source_reference
+                source_doc_id = latest_doc_id
+                source_doc_name = latest_doc_name
+            if evidence_ref is None and (p.source_reference or p.source_text):
+                evidence_ref = p.source_reference
+                evidence_text = p.source_text
+            if latest_doc_id is not None and evidence_ref is not None:
+                break
+
+        competing_values = [
+            {
+                "provenance_id": str(p.provenance_id),
+                "value": p.new_value,
+                "source_type": p.source_type,
+                "document_id": str(p.document_id) if p.document_id else None,
+                "document_filename": doc_name_map.get(p.document_id),
+                "source_reference": p.source_reference,
+                "source_text": p.source_text,
+                "action_performed": p.action_performed,
+                "verification_status": p.verification_status,
+                "created_at": p.created_at.isoformat() if p.created_at else None,
+            }
+            for p in active_conflicts
+        ]
+
+        provenance_list = [
+            {
+                "provenance_id": str(p.provenance_id),
+                "source_type": p.source_type,
+                "source_reference": p.source_reference,
+                "source_text": p.source_text,
+                "document_id": str(p.document_id) if p.document_id else None,
+                "document_filename": doc_name_map.get(p.document_id),
+                "form_answer_id": str(p.form_answer_id) if p.form_answer_id else None,
+                "verification_status": p.verification_status,
+                "verification_date": p.verification_date.isoformat() if p.verification_date else None,
+                "previous_value": p.previous_value,
+                "new_value": p.new_value,
+                "action_performed": p.action_performed,
+                "acting_user_id": str(p.acting_user_id) if p.acting_user_id else None,
+                "reason": p.reason,
+                "created_at": p.created_at.isoformat() if p.created_at else None,
+            }
+            for p in sorted_prov
+        ]
+
+        return {
+            "fact_id": str(fact.fact_id),
+            "citizen_id": str(fact.citizen_id),
+            "fact_code": fact.fact_code,
+            "fact_label": get_fact_label(fact.fact_code),
+            "fact_value": fact.fact_value,
+            "data_type": fact.data_type,
+            "source": fact.source,
+            "verified": fact.verified,
+            "verification_status": fact.verification_status,
+            "confidence": float(fact.confidence) if fact.confidence is not None else None,
+            "source_document_id": source_doc_id,
+            "source_document_filename": source_doc_name,
+            "evidence_reference": evidence_ref,
+            "evidence_text": evidence_text,
+            "created_at": fact.created_at.isoformat() if fact.created_at else None,
+            "updated_at": fact.updated_at.isoformat() if fact.updated_at else None,
+            "has_conflict": has_conflict,
+            "conflicting_value": conflicting_val,
+            "conflicting_document_id": conflicting_doc_id,
+            "conflicting_document_name": conflicting_doc_name,
+            "competing_values": competing_values,
+            "latest_document_id": latest_doc_id,
+            "latest_document_name": latest_doc_name,
+            "provenance_count": len(provenance_list),
+            "provenance_records": provenance_list,
+        }
+
+    async def _load_document_name_map(
+        self, facts: Sequence[ProfileFact]
+    ) -> dict[uuid.UUID, str]:
+        doc_ids = {
+            p.document_id
+            for f in facts
+            for p in f.provenance_records
+            if p.document_id
+        }
+        doc_name_map: dict[uuid.UUID, str] = {}
+        if doc_ids:
+            q_docs = select(CitizenDocument.document_id, CitizenDocument.original_filename).where(
+                CitizenDocument.document_id.in_(doc_ids)
+            )
+            res_docs = await self.db.execute(q_docs)
+            for row in res_docs.all():
+                doc_name_map[row[0]] = row[1]
+        return doc_name_map
+
     async def get_citizen_facts_with_provenance(
         self,
         citizen_id: uuid.UUID,
@@ -573,7 +760,6 @@ class DocumentProvenanceService:
         Fetch all open profile facts for a citizen along with complete provenance audit records.
         Identifies active conflicts and preserves historical evidence trails.
         """
-        # Fetch facts with their provenance records
         q = (
             select(ProfileFact)
             .where(
@@ -585,111 +771,109 @@ class DocumentProvenanceService:
         )
         res = await self.db.execute(q)
         facts = res.scalars().all()
+        doc_name_map = await self._load_document_name_map(facts)
+        return [self._serialize_fact_with_provenance(fact, doc_name_map) for fact in facts]
 
-        # Collect all referenced document_ids to fetch filenames in bulk
-        doc_ids = set()
-        for f in facts:
-            for p in f.provenance_records:
-                if p.document_id:
-                    doc_ids.add(p.document_id)
+    async def admin_list_fact_review_queue(
+        self,
+        *,
+        page: int = 1,
+        page_size: int = 25,
+        citizen_id: Optional[uuid.UUID] = None,
+        status: Optional[str] = None,
+        has_conflict: Optional[bool] = None,
+        fact_code: Optional[str] = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Paginated admin review queue for citizen profile facts without N+1 queries."""
+        filters: list[Any] = [ProfileFact.effective_until.is_(None)]
+        if citizen_id is not None:
+            filters.append(ProfileFact.citizen_id == citizen_id)
+        if fact_code:
+            filters.append(ProfileFact.fact_code == fact_code.strip().upper())
 
-        doc_name_map: dict[uuid.UUID, str] = {}
-        if doc_ids:
-            q_docs = select(CitizenDocument.document_id, CitizenDocument.original_filename).where(
-                CitizenDocument.document_id.in_(doc_ids)
+        if status is not None and status != "":
+            norm_status = status.strip().upper()
+            if norm_status != "ALL":
+                if norm_status not in FACT_VERIFICATION_STATUSES:
+                    raise FactReviewError(
+                        "status must be ALL or one of: " + ", ".join(FACT_VERIFICATION_STATUSES),
+                        status_code=400,
+                    )
+                filters.append(ProfileFact.verification_status == norm_status)
+        elif has_conflict is None:
+            filters.append(ProfileFact.verification_status.in_(_ADMIN_QUEUE_DEFAULT_STATUSES))
+
+        base_q = (
+            select(ProfileFact)
+            .where(*filters)
+            .options(selectinload(ProfileFact.provenance_records))
+            .order_by(desc(ProfileFact.updated_at), asc(ProfileFact.fact_id))
+        )
+
+        if has_conflict is None:
+            total = (
+                await self.db.execute(
+                    select(func.count()).select_from(ProfileFact).where(*filters)
+                )
+            ).scalar_one()
+            facts = list(
+                (
+                    await self.db.execute(
+                        base_q.offset((page - 1) * page_size).limit(page_size)
+                    )
+                ).scalars().all()
             )
-            res_docs = await self.db.execute(q_docs)
-            for row in res_docs.all():
-                doc_name_map[row[0]] = row[1]
+            doc_name_map = await self._load_document_name_map(facts)
+            items = [self._serialize_fact_with_provenance(f, doc_name_map) for f in facts]
+            return items, int(total or 0)
 
-        output: list[dict[str, Any]] = []
-
-        for fact in facts:
-            # Sort provenance chronologically (tie-break equal timestamps so
-            # admin resolution sorts after earlier/same-timestamp conflicts)
-            sorted_prov = sorted(
-                fact.provenance_records,
-                key=lambda p: (
-                    p.created_at or datetime.min.replace(tzinfo=timezone.utc),
-                    1 if p.action_performed in ("ADMIN_VERIFIED", "ADMIN_REJECTED") else 0,
+        # Conflict-status filter: pre-narrow in SQL when filtering has_conflict=True
+        if has_conflict is True:
+            conflict_prov_exists = exists().where(
+                ProfileFactProvenance.fact_id == ProfileFact.fact_id,
+                or_(
+                    ProfileFactProvenance.action_performed == "CONFLICT_DETECTED",
+                    ProfileFactProvenance.verification_status == "PENDING_REVIEW",
                 ),
             )
+            base_q = base_q.where(
+                or_(
+                    ProfileFact.verification_status == "PENDING_REVIEW",
+                    conflict_prov_exists,
+                )
+            )
+        all_candidates = list((await self.db.execute(base_q)).scalars().all())
+        matched: list[ProfileFact] = []
+        for fact in all_candidates:
+            sorted_prov = self._sort_provenance(fact.provenance_records)
+            is_conflicting = len(self._active_conflict_entries(fact, sorted_prov)) > 0
+            if is_conflicting == has_conflict:
+                matched.append(fact)
 
-            # Check if this fact has an unresolved conflict
-            has_conflict = False
-            conflicting_val: Optional[str] = None
-            conflicting_doc_id: Optional[str] = None
-            conflicting_doc_name: Optional[str] = None
+        total = len(matched)
+        page_slice = matched[(page - 1) * page_size : page * page_size]
+        doc_name_map = await self._load_document_name_map(page_slice)
+        items = [self._serialize_fact_with_provenance(f, doc_name_map) for f in page_slice]
+        return items, total
 
-            # Walk newest -> oldest; stop if an admin resolution occurred before any older conflict
-            for p in reversed(sorted_prov):
-                if p.action_performed in ("ADMIN_VERIFIED", "ADMIN_REJECTED"):
-                    break
-                if p.action_performed == "CONFLICT_DETECTED" or p.verification_status == "PENDING_REVIEW":
-                    if p.new_value and p.new_value != fact.fact_value:
-                        has_conflict = True
-                        conflicting_val = p.new_value
-                        conflicting_doc_id = str(p.document_id) if p.document_id else None
-                        conflicting_doc_name = (
-                            doc_name_map.get(p.document_id)
-                            or p.source_reference
-                            or "Document"
-                        )
-                        break
-
-            # Find latest document provenance info
-            latest_doc_name: Optional[str] = None
-            latest_doc_id: Optional[str] = None
-            for p in reversed(sorted_prov):
-                if p.document_id:
-                    latest_doc_id = str(p.document_id)
-                    latest_doc_name = doc_name_map.get(p.document_id) or p.source_reference
-                    break
-
-            provenance_list = [
-                {
-                    "provenance_id": str(p.provenance_id),
-                    "source_type": p.source_type,
-                    "source_reference": p.source_reference,
-                    "source_text": p.source_text,
-                    "document_id": str(p.document_id) if p.document_id else None,
-                    "document_filename": doc_name_map.get(p.document_id),
-                    "form_answer_id": str(p.form_answer_id) if p.form_answer_id else None,
-                    "verification_status": p.verification_status,
-                    "verification_date": p.verification_date.isoformat() if p.verification_date else None,
-                    "previous_value": p.previous_value,
-                    "new_value": p.new_value,
-                    "action_performed": p.action_performed,
-                    "acting_user_id": str(p.acting_user_id) if p.acting_user_id else None,
-                    "reason": p.reason,
-                    "created_at": p.created_at.isoformat() if p.created_at else None,
-                }
-                for p in sorted_prov
-            ]
-
-            output.append({
-                "fact_id": str(fact.fact_id),
-                "citizen_id": str(fact.citizen_id),
-                "fact_code": fact.fact_code,
-                "fact_label": get_fact_label(fact.fact_code),
-                "fact_value": fact.fact_value,
-                "data_type": fact.data_type,
-                "source": fact.source,
-                "verified": fact.verified,
-                "verification_status": fact.verification_status,
-                "created_at": fact.created_at.isoformat() if fact.created_at else None,
-                "updated_at": fact.updated_at.isoformat() if fact.updated_at else None,
-                "has_conflict": has_conflict,
-                "conflicting_value": conflicting_val,
-                "conflicting_document_id": conflicting_doc_id,
-                "conflicting_document_name": conflicting_doc_name,
-                "latest_document_id": latest_doc_id,
-                "latest_document_name": latest_doc_name,
-                "provenance_count": len(provenance_list),
-                "provenance_records": provenance_list,
-            })
-
-        return output
+    async def admin_get_fact_review_detail(
+        self,
+        fact_id: uuid.UUID,
+        *,
+        expected_citizen_id: Optional[uuid.UUID] = None,
+    ) -> dict[str, Any]:
+        """Fetch a single ProfileFact with full provenance & conflict metadata."""
+        q = (
+            select(ProfileFact)
+            .where(ProfileFact.fact_id == fact_id)
+            .options(selectinload(ProfileFact.provenance_records))
+            .execution_options(populate_existing=True)
+        )
+        fact = (await self.db.execute(q)).scalar_one_or_none()
+        if not fact or (expected_citizen_id is not None and fact.citizen_id != expected_citizen_id):
+            raise FactReviewError(f"Profile fact {fact_id} not found", status_code=404)
+        doc_name_map = await self._load_document_name_map([fact])
+        return self._serialize_fact_with_provenance(fact, doc_name_map)
 
     async def get_conflicting_facts(
         self,
@@ -772,36 +956,235 @@ class DocumentProvenanceService:
     # Admin Verification Readiness (Phase 5 prep)
     # --------------------------------------------------------------------------
 
+    def _validate_and_normalize_fact_value(self, fact: ProfileFact, raw_value: str) -> str:
+        """Validate an admin-supplied or document-accepted value against fact data_type & registry choices."""
+        text_val = raw_value.strip() if isinstance(raw_value, str) else str(raw_value).strip()
+        if not text_val:
+            raise FactReviewError("Fact value cannot be empty", status_code=422)
+
+        dtype = (fact.data_type or "STRING").upper()
+        if dtype == "DATE":
+            norm_date = DocumentExtractionService.normalize_date(text_val)
+            if not norm_date:
+                raise FactReviewError(
+                    f"Invalid date value {raw_value!r}; expected ISO YYYY-MM-DD",
+                    status_code=422,
+                )
+            return norm_date
+
+        if dtype in ("DECIMAL", "INTEGER"):
+            num = normalize_number(text_val)
+            if num is None:
+                raise FactReviewError(
+                    f"Invalid numeric value {raw_value!r} for {dtype}",
+                    status_code=422,
+                )
+            if dtype == "INTEGER" and not float(num).is_integer():
+                raise FactReviewError(
+                    f"Expected integer value for {fact.fact_code}, got {raw_value!r}",
+                    status_code=422,
+                )
+            serialized = canonical_fact_value(dtype, int(num) if dtype == "INTEGER" else num)
+            if serialized is None:
+                raise FactReviewError("Invalid numeric value", status_code=422)
+            return serialized
+
+        if dtype == "BOOLEAN":
+            low = text_val.lower()
+            if low in ("yes", "true", "1"):
+                return "TRUE"
+            if low in ("no", "false", "0"):
+                return "FALSE"
+            raise FactReviewError(
+                f"Invalid boolean value {raw_value!r}",
+                status_code=422,
+            )
+
+        entry_key = FACT_CODE_INDEX.get(fact.fact_code)
+        entry = REGISTRY.get(entry_key) if entry_key else None
+        if fact.fact_code == "SOCIAL_CATEGORY":
+            norm_cat = canonical_social_category(text_val)
+            if not norm_cat or norm_cat not in ALLOWED_SOCIAL_CATEGORIES:
+                raise FactReviewError(
+                    f"Invalid social_category {raw_value!r}",
+                    status_code=422,
+                )
+            return norm_cat
+        if entry and entry.choices:
+            chosen = normalize_choice(text_val, entry.choices)
+            if chosen is None:
+                raise FactReviewError(
+                    f"Value {raw_value!r} is not valid for {fact.fact_code}; allowed: {list(entry.choices)}",
+                    status_code=422,
+                )
+            return chosen
+
+        return text_val
+
+    async def invalidate_fact_caches(self, citizen_id: uuid.UUID) -> None:
+        """Best-effort post-commit eviction of citizen facts, profile, and recommendations."""
+        try:
+            await cache.delete(citizen_facts_key(citizen_id))
+            await invalidate_citizen(citizen_id)
+            await invalidate_recommendations_for_citizen(citizen_id)
+        except Exception:
+            pass
+
+    async def sync_verified_fact_to_profile(
+        self,
+        fact: ProfileFact,
+    ) -> dict[str, Any]:
+        """Synchronize an admin-verified non-identity fact to its canonical singleton column.
+
+        Identity fields (citizen.full_name, date_of_birth, gender, etc.), fact-only codes,
+        and non-verified/conflicting facts are left untouched cleanly.
+        """
+        if not fact.verified or fact.verification_status != "VERIFIED":
+            return {"synced": False, "reason": "Fact is not verified"}
+
+        if fact.effective_until is not None:
+            return {"synced": False, "reason": "Historical retired fact is not synced"}
+
+        prov_res = await self.db.execute(
+            select(ProfileFactProvenance).where(ProfileFactProvenance.fact_id == fact.fact_id)
+        )
+        sorted_prov = self._sort_provenance(list(prov_res.scalars().all()))
+        if self._active_conflict_entries(fact, sorted_prov):
+            return {"synced": False, "reason": "Fact still has an active conflict"}
+
+        entry_key = FACT_CODE_INDEX.get(fact.fact_code)
+        entry = REGISTRY.get(entry_key) if entry_key else None
+        if (
+            entry is None
+            or entry.column is None
+            or entry.domain == "citizen"
+            or entry.domain not in SINGLETON_DOMAINS
+        ):
+            return {
+                "synced": False,
+                "reason": "Identity or fact-only field has no mutable canonical singleton column",
+            }
+
+        raw_for_coercion: Any = fact.fact_value
+        if fact.fact_code == "SOCIAL_CATEGORY" and isinstance(raw_for_coercion, str):
+            raw_for_coercion = canonical_social_category(raw_for_coercion)
+
+        coerced, warning = coerce_profile_value(entry, raw_for_coercion)
+        if warning is not None or coerced is None:
+            return {
+                "synced": False,
+                "domain": entry.domain,
+                "column": entry.column,
+                "reason": warning or "Canonical coercion yielded empty value",
+            }
+
+        if fact.fact_code in ("DISTRICT", "STATE", "VILLAGE_CITY") and isinstance(coerced, str):
+            if coerced.isupper():
+                coerced = coerced.title()
+
+        model_cls = SINGLETON_DOMAINS[entry.domain]
+        col_attr = model_cls.__table__.columns.get(entry.column)
+        if (
+            col_attr is not None
+            and isinstance(col_attr.type, SaString)
+            and col_attr.type.length
+            and isinstance(coerced, str)
+            and len(coerced) > col_attr.type.length
+        ):
+            return {
+                "synced": False,
+                "domain": entry.domain,
+                "column": entry.column,
+                "reason": f"Value exceeds column length {col_attr.type.length}",
+            }
+
+        repo = ProfileRepository(self.db)
+        row = await repo.get_or_create_singleton(entry.domain, fact.citizen_id)
+        prev_canonical = getattr(row, entry.column, None)
+
+        # Normalize comparison between Decimal / float / str
+        already_equal = False
+        if prev_canonical is not None:
+            if isinstance(prev_canonical, Decimal) or isinstance(coerced, (int, float, Decimal)):
+                try:
+                    already_equal = Decimal(str(prev_canonical)) == Decimal(str(coerced))
+                except Exception:
+                    already_equal = prev_canonical == coerced
+            else:
+                already_equal = prev_canonical == coerced
+
+        if already_equal:
+            return {
+                "synced": False,
+                "domain": entry.domain,
+                "column": entry.column,
+                "previous_value": float(prev_canonical) if isinstance(prev_canonical, Decimal) else prev_canonical,
+                "new_value": float(coerced) if isinstance(coerced, Decimal) else coerced,
+                "reason": "Canonical profile column already matches verified value",
+            }
+
+        setattr(row, entry.column, coerced)
+        citizen = await repo.get_citizen(fact.citizen_id)
+        if citizen is not None:
+            citizen.profile_version = (getattr(citizen, "profile_version", 1) or 1) + 1
+        await self.db.flush()
+
+        return {
+            "synced": True,
+            "domain": entry.domain,
+            "column": entry.column,
+            "previous_value": float(prev_canonical) if isinstance(prev_canonical, Decimal) else prev_canonical,
+            "new_value": float(coerced) if isinstance(coerced, Decimal) else coerced,
+            "reason": "Updated canonical singleton column from verified fact",
+        }
+
     async def admin_verify_fact(
         self,
         fact_id: uuid.UUID,
         admin_user_id: uuid.UUID,
         approved_value: Optional[str] = None,
         reason: Optional[str] = None,
+        *,
+        commit: bool = True,
+        expected_citizen_id: Optional[uuid.UUID] = None,
     ) -> ProfileFact:
         """
-        Approve/verify a fact (ready for Phase 5 verification workflow).
-        Updates fact_value if approved_value is provided, sets verified=True,
-        verification_status='VERIFIED', and records an immutable audit record.
+        Approve/verify a fact cleanly with transition validation and immutable provenance.
         """
         q = (
             select(ProfileFact)
             .where(ProfileFact.fact_id == fact_id)
             .options(selectinload(ProfileFact.provenance_records))
+            .execution_options(populate_existing=True)
         )
         res = await self.db.execute(q)
         fact = res.scalar_one_or_none()
-        if not fact:
-            raise ValueError(f"Profile fact {fact_id} not found")
+        if not fact or (expected_citizen_id is not None and fact.citizen_id != expected_citizen_id):
+            raise FactReviewError(f"Profile fact {fact_id} not found", status_code=404)
 
+        if fact.effective_until is not None:
+            raise FactReviewError("Retired historical facts cannot be modified", status_code=409)
+
+        if fact.verification_status == "REJECTED":
+            raise FactReviewError("Rejected facts cannot be verified directly", status_code=409)
+
+        sorted_prov = self._sort_provenance(getattr(fact, "provenance_records", None) or [])
+        has_active_conflict = len(self._active_conflict_entries(fact, sorted_prov)) > 0
+        if fact.verification_status == "VERIFIED" and not has_active_conflict:
+            raise FactReviewError("Profile fact is already verified", status_code=409)
+
+        from app.services.admin_audit_service import profile_fact_state
+
+        setattr(fact, "_audit_before", profile_fact_state(fact))
         prev_val = fact.fact_value
         if approved_value is not None:
-            fact.fact_value = approved_value
+            fact.fact_value = self._validate_and_normalize_fact_value(fact, approved_value)
 
         fact.verified = True
         fact.verification_status = "VERIFIED"
         fact.source = "ADMIN_VERIFIED"
 
+        clean_reason = reason.strip() if isinstance(reason, str) and reason.strip() else "Admin verified fact value"
         now = datetime.now(timezone.utc)
         prov = ProfileFactProvenance(
             fact_id=fact.fact_id,
@@ -813,16 +1196,151 @@ class DocumentProvenanceService:
             new_value=fact.fact_value,
             action_performed="ADMIN_VERIFIED",
             acting_user_id=admin_user_id,
-            reason=reason or "Admin verified fact value",
+            reason=clean_reason,
         )
         self.db.add(prov)
-        await self.db.commit()
+        await self.db.flush()
 
-        try:
-            await cache.delete(citizen_facts_key(fact.citizen_id))
-            await invalidate_recommendations_for_citizen(fact.citizen_id)
-        except Exception:
-            pass
+        if commit:
+            await self.db.commit()
+            await self.invalidate_fact_caches(fact.citizen_id)
+
+        return fact
+
+    async def admin_resolve_fact_conflict(
+        self,
+        fact_id: uuid.UUID,
+        admin_user_id: uuid.UUID,
+        *,
+        decision: str,
+        reason: str,
+        document_id: Optional[uuid.UUID] = None,
+        provenance_id: Optional[uuid.UUID] = None,
+        commit: bool = True,
+        expected_citizen_id: Optional[uuid.UUID] = None,
+    ) -> ProfileFact:
+        """Resolve an active conflict while preserving full historical provenance."""
+        if decision not in ("KEEP_EXISTING", "ACCEPT_DOCUMENT", "REJECT_CANDIDATE"):
+            raise FactReviewError(
+                "decision must be KEEP_EXISTING, ACCEPT_DOCUMENT, or REJECT_CANDIDATE",
+                status_code=422,
+            )
+
+        clean_reason = reason.strip() if isinstance(reason, str) else ""
+        if len(clean_reason) < 3:
+            raise FactReviewError(
+                "A resolution reason of at least 3 characters is required",
+                status_code=422,
+            )
+
+        q = (
+            select(ProfileFact)
+            .where(ProfileFact.fact_id == fact_id)
+            .options(selectinload(ProfileFact.provenance_records))
+            .execution_options(populate_existing=True)
+        )
+        fact = (await self.db.execute(q)).scalar_one_or_none()
+        if not fact or (expected_citizen_id is not None and fact.citizen_id != expected_citizen_id):
+            raise FactReviewError(f"Profile fact {fact_id} not found", status_code=404)
+
+        if fact.effective_until is not None:
+            raise FactReviewError("Retired historical facts cannot be modified", status_code=409)
+
+        sorted_prov = self._sort_provenance(getattr(fact, "provenance_records", None) or [])
+        active_conflicts = self._active_conflict_entries(fact, sorted_prov)
+        if not active_conflicts:
+            raise FactReviewError(
+                "Profile fact does not have an active unresolved conflict",
+                status_code=409,
+            )
+
+        target_conflict = active_conflicts[0]
+        if provenance_id is not None or document_id is not None:
+            matched = [
+                p
+                for p in active_conflicts
+                if (provenance_id is None or p.provenance_id == provenance_id)
+                and (document_id is None or p.document_id == document_id)
+            ]
+            if not matched:
+                raise FactReviewError(
+                    "Specified provenance or document does not match an active conflict on this fact",
+                    status_code=422,
+                )
+            target_conflict = matched[0]
+
+        now = datetime.now(timezone.utc)
+        existing_val = fact.fact_value
+        competing_val = target_conflict.new_value
+
+        from app.services.admin_audit_service import profile_fact_state
+
+        setattr(fact, "_audit_before", profile_fact_state(fact))
+
+        if decision == "KEEP_EXISTING":
+            fact.verified = True
+            fact.verification_status = "VERIFIED"
+            fact.source = "ADMIN_VERIFIED"
+            prov = ProfileFactProvenance(
+                fact_id=fact.fact_id,
+                source_type="ADMIN_VERIFIED",
+                source_reference=target_conflict.source_reference or "ADMIN_CONFLICT_RESOLUTION",
+                document_id=target_conflict.document_id,
+                verification_status="VERIFIED",
+                verification_date=now,
+                previous_value=competing_val,
+                new_value=existing_val,
+                action_performed="CONFLICT_RESOLVED",
+                acting_user_id=admin_user_id,
+                reason=clean_reason,
+            )
+        elif decision == "ACCEPT_DOCUMENT":
+            if competing_val is None or not str(competing_val).strip():
+                raise FactReviewError(
+                    "Selected conflict record has no competing value to adopt",
+                    status_code=422,
+                )
+            normalized_val = self._validate_and_normalize_fact_value(fact, competing_val)
+            fact.fact_value = normalized_val
+            fact.verified = True
+            fact.verification_status = "VERIFIED"
+            fact.source = "ADMIN_VERIFIED"
+            prov = ProfileFactProvenance(
+                fact_id=fact.fact_id,
+                source_type="ADMIN_VERIFIED",
+                source_reference=target_conflict.source_reference or "ADMIN_CONFLICT_RESOLUTION",
+                document_id=target_conflict.document_id,
+                verification_status="VERIFIED",
+                verification_date=now,
+                previous_value=existing_val,
+                new_value=normalized_val,
+                action_performed="CONFLICT_RESOLVED",
+                acting_user_id=admin_user_id,
+                reason=clean_reason,
+            )
+        else:  # REJECT_CANDIDATE
+            fact.verified = False
+            fact.verification_status = "REJECTED"
+            prov = ProfileFactProvenance(
+                fact_id=fact.fact_id,
+                source_type="ADMIN_VERIFIED",
+                source_reference=target_conflict.source_reference or "ADMIN_CONFLICT_RESOLUTION",
+                document_id=target_conflict.document_id,
+                verification_status="REJECTED",
+                verification_date=now,
+                previous_value=competing_val,
+                new_value=existing_val,
+                action_performed="CONFLICT_RESOLVED",
+                acting_user_id=admin_user_id,
+                reason=clean_reason,
+            )
+
+        self.db.add(prov)
+        await self.db.flush()
+
+        if commit:
+            await self.db.commit()
+            await self.invalidate_fact_caches(fact.citizen_id)
 
         return fact
 
@@ -1365,21 +1883,45 @@ class DocumentProvenanceService:
         fact_id: uuid.UUID,
         admin_user_id: uuid.UUID,
         reason: Optional[str] = None,
+        *,
+        commit: bool = True,
+        expected_citizen_id: Optional[uuid.UUID] = None,
+        require_reason: bool = False,
     ) -> ProfileFact:
         """
-        Reject a candidate fact (ready for Phase 5 verification workflow).
-        Marks verification_status='REJECTED' without deleting historical records.
+        Reject a candidate fact without deleting historical records.
+        Marks verification_status='REJECTED' and preserves original fact_value and provenance.
         """
+        clean_reason = reason.strip() if isinstance(reason, str) else ""
+        if require_reason and len(clean_reason) < 3:
+            raise FactReviewError(
+                "A rejection reason of at least 3 characters is required",
+                status_code=422,
+            )
+
         q = (
             select(ProfileFact)
             .where(ProfileFact.fact_id == fact_id)
             .options(selectinload(ProfileFact.provenance_records))
+            .execution_options(populate_existing=True)
         )
         res = await self.db.execute(q)
         fact = res.scalar_one_or_none()
-        if not fact:
-            raise ValueError(f"Profile fact {fact_id} not found")
+        if not fact or (expected_citizen_id is not None and fact.citizen_id != expected_citizen_id):
+            raise FactReviewError(f"Profile fact {fact_id} not found", status_code=404)
 
+        if fact.effective_until is not None:
+            raise FactReviewError("Retired historical facts cannot be modified", status_code=409)
+
+        if fact.verification_status == "REJECTED":
+            raise FactReviewError("Profile fact is already rejected", status_code=409)
+
+        if fact.verification_status == "VERIFIED":
+            raise FactReviewError("Verified facts cannot be rejected directly", status_code=409)
+
+        from app.services.admin_audit_service import profile_fact_state
+
+        setattr(fact, "_audit_before", profile_fact_state(fact))
         fact.verified = False
         fact.verification_status = "REJECTED"
 
@@ -1394,16 +1936,14 @@ class DocumentProvenanceService:
             new_value=fact.fact_value,
             action_performed="ADMIN_REJECTED",
             acting_user_id=admin_user_id,
-            reason=reason or "Admin rejected candidate fact",
+            reason=clean_reason or "Admin rejected candidate fact",
         )
         self.db.add(prov)
-        await self.db.commit()
+        await self.db.flush()
 
-        try:
-            await cache.delete(citizen_facts_key(fact.citizen_id))
-            await invalidate_recommendations_for_citizen(fact.citizen_id)
-        except Exception:
-            pass
+        if commit:
+            await self.db.commit()
+            await self.invalidate_fact_caches(fact.citizen_id)
 
         return fact
 

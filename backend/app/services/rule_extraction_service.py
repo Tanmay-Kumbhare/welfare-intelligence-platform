@@ -45,6 +45,13 @@ from app.schemas.rule_candidate import (
     RuleExtractionAST,
 )
 from app.services.admin_audit_service import AdminAuditService
+from app.services.multilingual_nlp_service import (
+    MULTILINGUAL_STATES,
+    SOCIAL_CATEGORY_PHRASES,
+    decode_legacy_ism_text,
+    normalize_indic_digits,
+    parse_multilingual_number,
+)
 from app.services.rule_admin_service import (
     BooleanRuleParameters,
     ELIGIBILITY_RULE_OPERATORS,
@@ -222,8 +229,10 @@ def verify_evidence_traceability(evidence_span: str, document_text: str) -> bool
     """
     if not evidence_span or not evidence_span.strip():
         return False
-    span_norm = " ".join(evidence_span.lower().split())
-    doc_norm = " ".join(document_text.lower().split())
+    dec_span, _ = decode_legacy_ism_text(evidence_span)
+    dec_doc, _ = decode_legacy_ism_text(document_text)
+    span_norm = " ".join(dec_span.lower().split())
+    doc_norm = " ".join(dec_doc.lower().split())
     if span_norm in doc_norm:
         return True
     # Word-level fuzzy verification (at least 75% consecutive match)
@@ -236,262 +245,542 @@ def verify_evidence_traceability(evidence_span: str, document_text: str) -> bool
 
 class NlpRuleExtractor:
     """
-    Deterministic rule-based NLP extractor.
-    Parses sentences using validated regex patterns for Indian welfare schemes.
-    Guaranteed deterministic, reproducible, and explainable fallback.
+    Deterministic multilingual NLP rule extractor (English / Hindi / Marathi).
+    Parses segmented sentences using validated linguistic cues, negation/ceiling
+    comparators, Indian currency/digit normalization, and multilingual lexicons
+    mapped strictly to frozen ELIGIBILITY_RULE_PARAMETERS.
     """
 
     def extract_from_sentences(
         self, sentences: Sequence[str]
     ) -> RuleExtractionAST:
         conditions: list[CandidateCondition] = []
+        seen_in_sentence: set[tuple[int, str, str, str]] = set()
+
+        def _add(idx: int, cond: CandidateCondition) -> None:
+            sig = (idx, cond.parameter_name, cond.operator, cond.required_value)
+            if sig not in seen_in_sentence:
+                seen_in_sentence.add(sig)
+                conditions.append(cond)
 
         for idx, sentence in enumerate(sentences):
-            text = sentence.strip()
-            if not text:
+            raw_text = sentence.strip()
+            if not raw_text:
+                continue
+            decoded_text, _ = decode_legacy_ism_text(raw_text)
+            text = normalize_indic_digits(decoded_text)
+            lowered = text.lower()
+            if text.endswith("?"):
                 continue
 
-            # 1. Income patterns
-            # e.g., "Annual family income of the applicant should not exceed Rs 2.5 lakh"
-            income_match = re.search(
-                r"(?:annual|family|household)?\s*income\s*(?:of\s*(?:the\s*)?(?:applicant|family|beneficiary|household)\s*)?(?:(?:should|must|shall|does)?\s*not\s*exceed|not\s*more\s*than|up\s*to|maximum\s*(?:of)?|less\s*than|<=?)\s*(?:₹|rs\.?|inr)?\s*([0-9,]+(?:\.\d+)?(?:\s*(?:lakh|lac|crore))?)",
+            # 1. Income patterns (EN / HI / MR)
+            income_val_str: str | None = None
+            en_income = re.search(
+                r"(?:(?:annual|yearly|total|parental|family|household|parents['’]?/?(?:guardians['’]?)?)\s*){1,3}income\b"
+                r"(?:[^.\n]{0,80}?)"
+                r"(?:(?:should|must|shall|does)?\s*not\s*exceed(?:ing)?|not\s*(?:be\s*)?more\s*than|up\s*to|upto|maximum\s*(?:of)?|(?:is\s*)?less\s*than|(?:is\s*)?below|ceiling\s*(?:of)?|limit\s*(?:of|:)?|<=?)"
+                r"\s*(?:₹|rs\.?|inr)?\s*([0-9,]+(?:\.\d+)?(?:\s*(?:lakh|lakhs|lac|lacs|crore|crores|thousand))?)",
                 text,
                 re.IGNORECASE,
             )
-            if income_match:
-                raw_income = income_match.group(1)
-                normalized_val = normalize_income_string(raw_income)
-                conditions.append(
-                    CandidateCondition(
-                        parameter_name="annual_income",
-                        operator="<=",
-                        required_value=normalized_val,
-                        unit="INR",
-                        rule_description=f"Annual family income must not exceed ₹{normalized_val}",
-                        source_span=text,
-                        source_section=f"sentence:{idx}",
-                        confidence=0.95,
-                        failure_stage_code="S0_ELIGIBILITY",
-                    )
+            if not en_income:
+                en_income = re.search(
+                    r"(?:parental|family|annual|household)\s*income[^.\n]{0,40}?(?:₹|rs\.?|inr)\s*([0-9,]+(?:\.\d+)?(?:\s*(?:lakh|lakhs|lac|lacs|crore|crores|thousand))?)\s*(?:/-)?\s*(?:per\s*annum\s*)?(?:or\s*less|or\s*below|maximum|max)",
+                    text,
+                    re.IGNORECASE,
                 )
-
-            # 2. Age patterns
-            # Range: "aged between 18 and 60 years"
-            age_range = re.search(
-                r"(?:age|aged)\s*(?:between)?\s*(\d{1,2})\s*(?:and|to|-)\s*(\d{1,2})\s*years?",
-                text,
-                re.IGNORECASE,
-            )
-            if age_range:
-                min_age, max_age = age_range.group(1), age_range.group(2)
-                conditions.append(
-                    CandidateCondition(
-                        parameter_name="age",
-                        operator=">=",
-                        required_value=str(int(min_age)),
-                        unit="years",
-                        rule_description=f"Age must be at least {min_age} years",
-                        source_span=text,
-                        source_section=f"sentence:{idx}",
-                        confidence=0.95,
-                    )
+            if not en_income:
+                en_income = re.search(
+                    r"(?:(?:annual|yearly|family|household|parental)\s*income(?:\s*limit)?|income\s*limit)\s*[:\-]\s*(?:up\s*to|upto|below|under|max(?:imum)?|<=?)?\s*(?:₹|rs\.?|inr)\s*([0-9,]+(?:\.\d+)?(?:\s*(?:lakh|lakhs|lac|lacs|crore|crores|thousand))?)",
+                    text,
+                    re.IGNORECASE,
                 )
-                conditions.append(
-                    CandidateCondition(
-                        parameter_name="age",
-                        operator="<=",
-                        required_value=str(int(max_age)),
-                        unit="years",
-                        rule_description=f"Age must not exceed {max_age} years",
-                        source_span=text,
-                        source_section=f"sentence:{idx}",
-                        confidence=0.95,
-                    )
-                )
+            if en_income:
+                income_val_str = parse_multilingual_number(en_income.group(1))
             else:
-                # Minimum age: "aged 60 years and above", "at least 18 years"
+                indic_income = re.search(
+                    r"(?:कुटुंबाचे|कौटुंबिक|पालकांचे|आई-?वडिलांचे|परिवार\s*की|पारिवारिक|माता-?पिता\s*की|वार्षिक|कौटुंबिक\s*वार्षिक)?\s*(?:वार्षिक\s*)?(?:उत्पन्न|आय)(?![\u0900-\u097F])"
+                    r"[^\n।]{0,90}?"
+                    r"(?:₹|रु\.?|रुपये|रुपए|rs\.?)?\s*([0-9][0-9,]*(?:\.\d+)?(?:\s*(?:लाख|कोटी|करोड़|करोड|हजार|हज़ार|lakh|lac|crore))?)"
+                    r"\s*(?:/-|रुपये|रुपए|रु\.?)?\s*"
+                    r"(?:पर्यंत|लाखांपर्यंत|पेक्षा\s*(?:जास्त|अधिक)\s*नसावे|पेक्षा\s*कमी|च्या\s*आत|मर्यादा|से\s*(?:अधिक|ज्यादा)\s*(?:न\s*हो|नहीं\s*होनी\s*चाहिए|नहीं\s*होना\s*चाहिए)|से\s*कम|तक|अधिकतम|कमाल)",
+                    text,
+                    re.IGNORECASE,
+                )
+                if not indic_income:
+                    indic_income = re.search(
+                        r"(?:(?:कमाल|अधिकतम|कमाल\s*मर्यादा)\s*(?:वार्षिक\s*)?(?:उत्पन्न|आय)|(?:वार्षिक\s*)?(?:उत्पन्न|आय)\s*(?:मर्यादा|सीमा)\s*[:\-])"
+                        r"[^\n।]{0,45}?(?:₹|रु\.?|रुपये|रुपए|rs\.?)?\s*([0-9][0-9,]*(?:\.\d+)?(?:\s*(?:लाख|कोटी|करोड़|करोड|हजार|हज़ार|lakh|lac|crore))?)",
+                        text,
+                        re.IGNORECASE,
+                    )
+                if indic_income:
+                    income_val_str = parse_multilingual_number(indic_income.group(1))
+
+            if income_val_str and re.fullmatch(r"\d+(?:\.\d+)?", income_val_str):
+                if float(income_val_str) >= 5000:
+                    _add(
+                        idx,
+                        CandidateCondition(
+                            parameter_name="annual_income",
+                            operator="<=",
+                            required_value=income_val_str,
+                            unit="INR",
+                            rule_description=f"Annual family income must not exceed ₹{income_val_str}",
+                            source_span=raw_text,
+                            source_section=f"sentence:{idx}",
+                            confidence=0.95,
+                            failure_stage_code="S0_ELIGIBILITY",
+                        ),
+                    )
+
+            # 2. Age patterns (EN / HI / MR)
+            age_range = re.search(
+                r"(?:(?:age|aged|वयोमर्यादा|वय|आयु|उम्र)\s*(?:limit|सीमा|मर्यादा)?\s*(?::|-)?\s*(?:between|from|पासून)?\s*(\d{1,2})\s*(?:and|to|-|से|ते)\s*(\d{1,2})\s*(?:years?|yrs?|वर्षे|वर्ष|साल)?|"
+                r"(?:between|from)\s*(\d{1,2})\s*(?:and|to|-)\s*(\d{1,2})\s*(?:years?|yrs?)\s*(?:of\s*age)?)",
+                text,
+                re.IGNORECASE,
+            )
+            if age_range and any(k in lowered for k in ("age", "aged", "वय", "आयु", "उम्र", "years", "वर्ष", "साल")):
+                g_pair = (age_range.group(1), age_range.group(2)) if age_range.group(1) else (age_range.group(3), age_range.group(4))
+                min_age, max_age = int(g_pair[0]), int(g_pair[1])
+                if 0 < min_age < max_age <= 100:
+                    _add(
+                        idx,
+                        CandidateCondition(
+                            parameter_name="age",
+                            operator=">=",
+                            required_value=str(min_age),
+                            unit="years",
+                            rule_description=f"Age must be at least {min_age} years",
+                            source_span=raw_text,
+                            source_section=f"sentence:{idx}",
+                            confidence=0.95,
+                        ),
+                    )
+                    _add(
+                        idx,
+                        CandidateCondition(
+                            parameter_name="age",
+                            operator="<=",
+                            required_value=str(max_age),
+                            unit="years",
+                            rule_description=f"Age must not exceed {max_age} years",
+                            source_span=raw_text,
+                            source_section=f"sentence:{idx}",
+                            confidence=0.95,
+                        ),
+                    )
+            else:
                 min_age_match = re.search(
-                    r"(?:senior\s*citizens?\s*(?:aged|age)?\s*(\d{1,2})|aged?\s*(\d{1,2})\s*years?\s*and\s*above|(?:age|aged)\s*(?:of\s*)?(?:minimum|at\s*least|above|greater\s*than\s*or\s*equal\s*to|>=?)\s*(\d{1,2}))",
+                    r"(?:senior\s*citizens?\s*(?:aged|age)?\s*(\d{1,2})|"
+                    r"aged?\s*(\d{1,2})\s*years?\s*(?:and|or)\s*above|"
+                    r"(?:minimum\s*age(?:\s*limit)?|age(?:\s*of)?\s*(?:minimum|at\s*least|above|greater\s*than\s*or\s*equal\s*to|>=?))\s*(?:is\s*)?(\d{1,2})\s*years?|"
+                    r"(?:किमान\s*वय|कमीत\s*कमी\s*वय|न्यूनतम\s*(?:आयु|उम्र)|कम\s*से\s*कम\s*(?:आयु|उम्र))\s*[:\-]?\s*(\d{1,2})\s*(?:वर्षे|वर्ष|साल)|"
+                    r"(?:आयु|उम्र|वय)[^.\n।]{0,18}?(?:कम\s*से\s*कम|न्यूनतम|किमान|कमीत\s*कमी)\s*[:\-]?\s*(\d{1,2})\s*(?:वर्षे|वर्ष|साल)|"
+                    r"(\d{1,2})\s*(?:वर्षे|वर्ष|साल)\s*(?:किंवा\s*त्यापेक्षा\s*(?:जास्त|अधिक)|या\s*उससे\s*अधिक|पूर्ण\s*केलेले))",
                     text,
                     re.IGNORECASE,
                 )
                 if min_age_match:
-                    age_val = min_age_match.group(1) or min_age_match.group(2) or min_age_match.group(3)
-                    conditions.append(
-                        CandidateCondition(
-                            parameter_name="age",
-                            operator=">=",
-                            required_value=str(int(age_val)),
-                            unit="years",
-                            rule_description=f"Age must be at least {age_val} years",
-                            source_span=text,
-                            source_section=f"sentence:{idx}",
-                            confidence=0.95,
+                    age_val = next((g for g in min_age_match.groups() if g), None)
+                    if age_val and 1 <= int(age_val) <= 100:
+                        _add(
+                            idx,
+                            CandidateCondition(
+                                parameter_name="age",
+                                operator=">=",
+                                required_value=str(int(age_val)),
+                                unit="years",
+                                rule_description=f"Age must be at least {int(age_val)} years",
+                                source_span=raw_text,
+                                source_section=f"sentence:{idx}",
+                                confidence=0.94,
+                            ),
                         )
-                    )
 
-                # Maximum age
                 max_age_match = re.search(
-                    r"(?:age|aged)\s*(?:up\s*to|maximum\s*of|below|under|less\s*than|<=?)\s*(\d{1,2})\s*years?",
+                    r"(?:(?:upper\s*|maximum\s*)?age(?:\s*limit)?\s*(?:is\s*)?(?:up\s*to|upto|maximum\s*of|not\s*(?:more|exceeding)\s*(?:than)?|below|under|less\s*than|<=?)\s*(\d{1,2})\s*years?|"
+                    r"(?:कमाल\s*वय|अधिकतम\s*(?:आयु|उम्र)|जास्तीत\s*जास्त\s*वय)\s*[:\-]?\s*(\d{1,2})\s*(?:वर्षे|वर्ष|साल)|"
+                    r"(?:वय|आयु|उम्र)[^.\n।]{0,40}?(?:अधिकतम|जास्तीत\s*जास्त|कमाल)\s*[:\-]?\s*(\d{1,2})\s*(?:वर्षे|वर्ष|साल)|"
+                    r"(?:वय|आयु|उम्र)[^.\n।]{0,20}?(\d{1,2})\s*(?:वर्षांपेक्षा\s*कमी|वर्ष\s*से\s*कम|वर्षे\s*पेक्षा\s*जास्त\s*नसावे))",
                     text,
                     re.IGNORECASE,
                 )
                 if max_age_match:
-                    max_val = max_age_match.group(1)
-                    conditions.append(
-                        CandidateCondition(
-                            parameter_name="age",
-                            operator="<=",
-                            required_value=str(int(max_val)),
-                            unit="years",
-                            rule_description=f"Age must not exceed {max_val} years",
-                            source_span=text,
-                            source_section=f"sentence:{idx}",
-                            confidence=0.95,
+                    max_val = next((g for g in max_age_match.groups() if g), None)
+                    if max_val and 1 <= int(max_val) <= 100:
+                        _add(
+                            idx,
+                            CandidateCondition(
+                                parameter_name="age",
+                                operator="<=",
+                                required_value=str(int(max_val)),
+                                unit="years",
+                                rule_description=f"Age must not exceed {int(max_val)} years",
+                                source_span=raw_text,
+                                source_section=f"sentence:{idx}",
+                                confidence=0.94,
+                            ),
                         )
-                    )
 
-            # 3. State / Domicile
-            # e.g., "Applicant must be a resident of Maharashtra"
-            state_match = re.search(
-                r"(?:applicant|citizen|beneficiary)?\s*(?:must\s*be\s*a\s*)?(?:permanent\s*)?(?:resident|domicile)\s*of\s*([A-Za-z\s]+?)(?:\s*state)?(?:\.|\band\b|,|$)",
-                text,
-                re.IGNORECASE,
+            # 3. State / Domicile (EN / HI / MR)
+            has_domicile_cue = any(
+                cue in lowered
+                for cue in (
+                    "resident", "domicile", "belonging to", "state of", "state:",
+                    "domicile:", "resident of",
+                    "निवासी", "मूल निवासी", "स्थायी निवासी", "रहिवासी", "राहणार",
+                    "अधिवास", "राज्यातील", "राज्याचा", "राज्याचे", "राज्य के", "राज्य की",
+                )
             )
-            if state_match:
-                state_val = state_match.group(1).strip()
-                if state_val.lower() in ("maharashtra", "delhi", "karnataka", "gujarat"):
-                    conditions.append(
-                        CandidateCondition(
-                            parameter_name="state",
-                            operator="==",
-                            required_value=state_val.upper(),
-                            unit=None,
-                            rule_description=f"Must be a resident of {state_val.capitalize()}",
-                            source_span=text,
-                            source_section=f"sentence:{idx}",
-                            confidence=0.95,
-                            failure_stage_code="S2_DOMICILE_MISMATCH",
+            is_header_address = any(
+                hdr in lowered
+                for hdr in ("e-mail", "email", "road", "रोड", "दूरध्वनी", "संदर्भ", "प्रति,", "दिनांक", "pin", "411001", "110003")
+            )
+            if has_domicile_cue and not is_header_address:
+                for canonical_state, display_name, aliases in MULTILINGUAL_STATES:
+                    matched_alias = False
+                    for alias in aliases:
+                        if any("\u0900" <= c <= "\u097F" for c in alias):
+                            if alias in text:
+                                matched_alias = True
+                                break
+                        elif re.search(rf"\b{re.escape(alias)}\b", lowered):
+                            matched_alias = True
+                            break
+                    if matched_alias:
+                        _add(
+                            idx,
+                            CandidateCondition(
+                                parameter_name="state",
+                                operator="==",
+                                required_value=canonical_state,
+                                unit=None,
+                                rule_description=f"Must be a resident/domicile of {display_name}",
+                                source_span=raw_text,
+                                source_section=f"sentence:{idx}",
+                                confidence=0.94,
+                                failure_stage_code="S2_DOMICILE_MISMATCH",
+                            ),
                         )
-                    )
+                        break
 
-            # 4. Income Tax Payer
+            # 4. Income Tax Payer (EN / HI / MR)
             if re.search(
-                r"(?:non[-\s]tax\s*payer|(?:not|should\s*not\s*be|must\s*not\s*be)\s*(?:an?\s*)?income\s*tax\s*payer)",
+                r"(?:non[-\s]tax\s*payer|(?:not|should\s*not\s*be|must\s*not\s*be)\s*(?:an?\s*)?income\s*tax\s*payer|"
+                r"आयकर\s*दाता\s*न(?:हीं\s*हो(?:ना\s*चाहिए)?|\s*हो)|आयकरदाता\s*न(?:हीं\s*हो(?:ना\s*चाहिए)?|सावा|सावे)|आयकर\s*भरणारा\s*नसावा|करदाता\s*न(?:हीं\s*हो|\s*हो))",
                 text,
                 re.IGNORECASE,
             ):
-                conditions.append(
+                _add(
+                    idx,
                     CandidateCondition(
                         parameter_name="is_income_tax_payer",
                         operator="==",
                         required_value="false",
                         unit=None,
                         rule_description="Applicant must not be an income tax payer",
-                        source_span=text,
+                        source_span=raw_text,
                         source_section=f"sentence:{idx}",
                         confidence=0.95,
-                    )
+                    ),
                 )
 
-            # 5. BPL Card Holder
+            # 5. BPL Card Holder (EN / HI / MR)
             if re.search(
-                r"(?:bpl\s*card\s*holder|below\s*poverty\s*line|holder\s*of\s*bpl\s*ration\s*card|(?:hold|have)\s*(?:a\s*)?(?:valid\s*)?bpl\s*card|bpl\s*card)",
+                r"(?:bpl\s*card\s*holder|below\s*poverty\s*line|holder\s*of\s*bpl\s*ration\s*card|(?:hold|have)\s*(?:a\s*)?(?:valid\s*)?bpl\s*card|\bbpl\s*(?:card|family|families|category)\b|"
+                r"बीपीएल\s*(?:कार्ड|राशन\s*कार्ड|परिवार|कुटुंब)|गरीबी\s*रेखा\s*से\s*नीचे|दारिद्र्य\s*रेषेखालील)",
                 text,
                 re.IGNORECASE,
             ):
-                conditions.append(
+                _add(
+                    idx,
                     CandidateCondition(
                         parameter_name="is_bpl_card_holder",
                         operator="==",
                         required_value="true",
                         unit=None,
-                        rule_description="Must be a BPL card holder",
-                        source_span=text,
+                        rule_description="Must be a BPL card holder / below poverty line",
+                        source_span=raw_text,
                         source_section=f"sentence:{idx}",
                         confidence=0.95,
-                    )
+                    ),
                 )
 
-            # 6. Land Holding Size
+            # 6. Land Holding Size (EN / HI / MR)
             land_match = re.search(
-                r"(?:land\s*holding|agricultural\s*land)\s*(?:should\s*not\s*exceed|up\s*to|less\s*than|<=?)\s*([0-9.]+)\s*(?:acres?|hectares?)",
+                r"(?:land\s*holding|agricultural\s*land|cultivable\s*land|कृषि\s*भूमि|शेतजमीन|जमीन\s*धारणा)[^.\n।]{0,45}?(?:should\s*not\s*exceed|not\s*more\s*than|up\s*to|upto|below|less\s*than|<=?|पर्यंत|पेक्षा\s*कमी|पेक्षा\s*जास्त\s*नसावी|से\s*कम|अधिकतम|कमाल)?\s*([0-9]+(?:\.\d+)?)\s*(acres?|hectares?|एकर|एकड़|हेक्टर|हेक्टेयर)",
                 text,
                 re.IGNORECASE,
             )
             if land_match:
                 land_val = land_match.group(1).strip()
-                conditions.append(
+                unit_raw = land_match.group(2).lower()
+                is_hect = any(h in unit_raw for h in ("hectare", "हेक्टर", "हेक्टेयर"))
+                _add(
+                    idx,
                     CandidateCondition(
                         parameter_name="land_holding_size",
                         operator="<=",
                         required_value=land_val,
-                        unit="acres",
-                        rule_description=f"Land holding must not exceed {land_val} acres",
-                        source_span=text,
+                        unit="hectares" if is_hect else "acres",
+                        rule_description=f"Land holding must not exceed {land_val} {'hectares' if is_hect else 'acres'}",
+                        source_span=raw_text,
                         source_section=f"sentence:{idx}",
                         confidence=0.90,
-                    )
+                    ),
                 )
 
-            # 7. Gender
-            gender_match = re.search(
-                r"(?:only\s*for|scheme\s*for|applicable\s*to)\s*(women|female|girls?|widows?)",
+            # 7. Gender (EN / HI / MR)
+            if re.search(
+                r"(?:only\s*for\s*(?:women|female|girls?|widows?)|scheme\s*for\s*(?:women|girls?|widows?)|exclusively\s*for\s*(?:women|girls?)|girl\s*child|female\s*(?:applicant|beneficiary)|"
+                r"केवल\s*(?:महिला|महिलाओं|बालिका|छात्राओं)|फक्त\s*(?:महिला|महिलांसाठी|मुली|मुलींसाठी)|केवळ\s*(?:महिला|मुली)|"
+                r"महिला\s*लाभार्थी|विधवा\s*महिला|गरोदर\s*महिला|गर्भवती\s*महिला)",
                 text,
                 re.IGNORECASE,
-            )
-            if gender_match:
-                conditions.append(
+            ):
+                _add(
+                    idx,
                     CandidateCondition(
                         parameter_name="gender",
                         operator="==",
                         required_value="FEMALE",
                         unit=None,
                         rule_description="Beneficiary must be female",
-                        source_span=text,
+                        source_span=raw_text,
                         source_section=f"sentence:{idx}",
                         confidence=0.90,
-                    )
+                    ),
                 )
 
-            # 8. Caste / Social Category
-            caste_match = re.search(
-                r"(?:belonging\s*to|category\s*:?|caste\s*:?)\s*(SC|ST|OBC|VJNT|SBC|General)",
-                text,
-                re.IGNORECASE,
+            # 8. Caste / Social Category (EN / HI / MR)
+            has_caste_cue = any(
+                cue in lowered
+                for cue in (
+                    "belonging to", "category", "caste", "reservation", "for candidates of",
+                    "प्रवर्ग", "वर्ग", "जाती", "जाति", "जमाती", "जनजाति", "मागास", "पिछड़ा",
+                )
             )
-            if caste_match:
-                caste_val = caste_match.group(1).upper()
-                conditions.append(
+            cats_found: list[str] = []
+            if has_caste_cue:
+                for token in re.findall(r"\b(SC|ST|OBC|VJNT|SBC|EWS|NT|SEBC|General)\b", text, re.IGNORECASE):
+                    norm = token.upper()
+                    if norm not in cats_found:
+                        cats_found.append(norm)
+            for cat_code, phrases in SOCIAL_CATEGORY_PHRASES:
+                if cat_code == "EWS" and "आर्थिक दुर्बल घटक" in text and "प्रवर्ग" not in text and "ews" not in lowered:
+                    continue
+                for ph in phrases:
+                    if ph.lower() in lowered or ph in text:
+                        if cat_code not in cats_found:
+                            cats_found.append(cat_code)
+                        break
+
+            if len(cats_found) == 1:
+                _add(
+                    idx,
                     CandidateCondition(
                         parameter_name="social_category",
                         operator="==",
-                        required_value=caste_val,
+                        required_value=cats_found[0],
                         unit=None,
-                        rule_description=f"Must belong to {caste_val} category",
-                        source_span=text,
+                        rule_description=f"Must belong to {cats_found[0]} category",
+                        source_span=raw_text,
                         source_section=f"sentence:{idx}",
                         confidence=0.90,
-                    )
+                    ),
+                )
+            elif len(cats_found) > 1:
+                _add(
+                    idx,
+                    CandidateCondition(
+                        parameter_name="social_category",
+                        operator="IN",
+                        required_value=",".join(cats_found),
+                        unit=None,
+                        rule_description=f"Social category must be one of {', '.join(cats_found)}",
+                        source_span=raw_text,
+                        source_section=f"sentence:{idx}",
+                        confidence=0.88,
+                    ),
                 )
 
-            # 9. Disability Status
+            # 9. Disability Status (EN / HI / MR)
             if re.search(
-                r"(?:person\s*with\s*disabilities|pwd|divyang|disability\s*(?:certificate|status)?)",
+                r"(?:persons?\s*with\s*disabilities|\bpwd\b|\bdivyang\b|disability\s*(?:certificate|status|of\s*\d+%)|"
+                r"दिव्यांग|विकलांग|अपंग|अंपगत्व)",
                 text,
                 re.IGNORECASE,
             ):
-                conditions.append(
-                    CandidateCondition(
-                        parameter_name="disability_status",
-                        operator="==",
-                        required_value="YES",
-                        unit=None,
-                        rule_description="Beneficiary must be a person with disability",
-                        source_span=text,
-                        source_section=f"sentence:{idx}",
-                        confidence=0.90,
+                if not any(
+                    proc in lowered
+                    for proc in ("अर्ज भरत असताना", "uid card", "udid", "काळजी घ्यावी", "कागदपत्रे", "document")
+                ):
+                    _add(
+                        idx,
+                        CandidateCondition(
+                            parameter_name="disability_status",
+                            operator="==",
+                            required_value="YES",
+                            unit=None,
+                            rule_description="Beneficiary must be a person with disability",
+                            source_span=raw_text,
+                            source_section=f"sentence:{idx}",
+                            confidence=0.90,
+                        ),
                     )
+
+            # 10. Academic Percentage & Studying Status (EN / HI / MR)
+            pct_match = re.search(
+                r"(?:minimum|at\s*least|secured|scored|>=?|किमान|कमीत\s*कमी|न्यूनतम|कम\s*से\s*कम)\s*(\d{2}(?:\.\d+)?)\s*(?:%|percent|per\s*cent|टक्के|प्रतिशत)",
+                text,
+                re.IGNORECASE,
+            )
+            if not pct_match:
+                pct_match = re.search(
+                    r"(\d{2}(?:\.\d+)?)\s*(?:%|टक्के|प्रतिशत)\s*(?:गुण|अंक|marks)[^.\n।]{0,25}?(?:आवश्यक|अनिवार्य|पात्र|असावेत|चाहिए|required|minimum|above|अधिक)",
+                    text,
+                    re.IGNORECASE,
+                )
+            if pct_match:
+                pct_val = pct_match.group(1)
+                if 1 <= float(pct_val) <= 100:
+                    if any(k in lowered for k in ("12th", "class xii", "class 12", "hsc", "higher secondary", "intermediate", "बारावी", "बारहवीं")):
+                        param, label = "twelfth_percentage", "Class 12th marks"
+                    elif any(k in lowered for k in ("graduate", "graduation", "degree", "bachelor", "पदवी", "स्नातक")):
+                        param, label = "graduation_percentage", "Graduation marks"
+                    else:
+                        param, label = "tenth_percentage", "Qualifying exam marks"
+                    _add(
+                        idx,
+                        CandidateCondition(
+                            parameter_name=param,
+                            operator=">=",
+                            required_value=pct_val,
+                            unit="%",
+                            rule_description=f"{label} must be at least {pct_val}%",
+                            source_span=raw_text,
+                            source_section=f"sentence:{idx}",
+                            confidence=0.88,
+                        ),
+                    )
+
+            if re.search(
+                r"(?:regular\s+student|currently\s+studying|studying\s+in\s+(?:class|standard|std\.?|college|university|school)|enrolled\s+in\s+(?:a\s+)?(?:government|govt\.?|aided|recognized)\s+(?:school|college|institution)|"
+                r"इयत्ता\s*\d{1,2}\s*(?:वी|वा|व्या)?\s*(?:मध्ये|मध्‍ये)?\s*(?:शिकत|शिक्षण\s*घेत)\s*असलेले|नियमित\s*विद्यार्थी|"
+                r"कक्षा\s*\d{1,2}\s*(?:वीं)?\s*में\s*(?:अध्ययनरत|पढ़\s*रहे)|नियमित\s*छात्र)",
+                text,
+                re.IGNORECASE,
+            ):
+                _add(
+                    idx,
+                    CandidateCondition(
+                        parameter_name="currently_studying",
+                        operator="==",
+                        required_value="true",
+                        unit=None,
+                        rule_description="Applicant must be currently studying as a regular student",
+                        source_span=raw_text,
+                        source_section=f"sentence:{idx}",
+                        confidence=0.88,
+                    ),
+                )
+
+            # 11. Citizen Persona, Employment & Area Type Cues (EN / HI / MR)
+            if re.search(
+                r"(?:\b(?:small\s*(?:and|or)\s*marginal\s*farmers?|registered\s*farmer|landholding\s*farmers?)\b|"
+                r"अल्पभूधारक\s*शेतकरी|पात्र\s*शेतकरी|शेतकरी\s*असावा|"
+                r"लघु\s*(?:एवं|और)\s*सीमांत\s*किसान|पात्र\s*किसान|किसान\s*होना\s*चाहिए)",
+                text,
+                re.IGNORECASE,
+            ):
+                _add(
+                    idx,
+                    CandidateCondition(
+                        parameter_name="citizen_type",
+                        operator="==",
+                        required_value="FARMER",
+                        unit=None,
+                        rule_description="Applicant must be a farmer",
+                        source_span=raw_text,
+                        source_section=f"sentence:{idx}",
+                        confidence=0.85,
+                    ),
+                )
+            elif re.search(
+                r"(?:\bsenior\s*citizens?\b|old\s*age\s*pension|वृद्धापकाळ|ज्येष्ठ\s*नागरिक|वरिष्ठ\s*नागरिक|वृद्धजन)",
+                text,
+                re.IGNORECASE,
+            ):
+                _add(
+                    idx,
+                    CandidateCondition(
+                        parameter_name="citizen_type",
+                        operator="==",
+                        required_value="SENIOR_CITIZEN",
+                        unit=None,
+                        rule_description="Applicant must be a senior citizen",
+                        source_span=raw_text,
+                        source_section=f"sentence:{idx}",
+                        confidence=0.85,
+                    ),
+                )
+
+            if re.search(
+                r"(?:\bunemployed\s*(?:youth|educated|candidate|applicant)?\b|सुशिक्षित\s*बेरोजगार|बेरोजगार\s*(?:युवा|युवक|उमेदवार|अर्जदार|आवेदक))",
+                text,
+                re.IGNORECASE,
+            ):
+                _add(
+                    idx,
+                    CandidateCondition(
+                        parameter_name="employment_status",
+                        operator="==",
+                        required_value="UNEMPLOYED",
+                        unit=None,
+                        rule_description="Applicant must be unemployed",
+                        source_span=raw_text,
+                        source_section=f"sentence:{idx}",
+                        confidence=0.85,
+                    ),
+                )
+
+            if re.search(
+                r"(?:\brural\s*(?:area|areas|household|households|resident|residents|beneficiaries)\b|ग्रामीण\s*(?:भाग|क्षेत्र|परिवार|कुटुंब))",
+                text,
+                re.IGNORECASE,
+            ):
+                _add(
+                    idx,
+                    CandidateCondition(
+                        parameter_name="area_type",
+                        operator="==",
+                        required_value="RURAL",
+                        unit=None,
+                        rule_description="Applicable to rural residents/households",
+                        source_span=raw_text,
+                        source_section=f"sentence:{idx}",
+                        confidence=0.85,
+                    ),
+                )
+            elif re.search(
+                r"(?:\burban\s*(?:area|areas|poor|household|households|resident|residents)\b|शहरी\s*(?:क्षेत्र|भाग|गरीब)|नागरी\s*भाग)",
+                text,
+                re.IGNORECASE,
+            ):
+                _add(
+                    idx,
+                    CandidateCondition(
+                        parameter_name="area_type",
+                        operator="==",
+                        required_value="URBAN",
+                        unit=None,
+                        rule_description="Applicable to urban residents/households",
+                        source_span=raw_text,
+                        source_section=f"sentence:{idx}",
+                        confidence=0.85,
+                    ),
                 )
 
         group = CandidateGroup(
@@ -522,7 +811,13 @@ class RuleExtractionService:
         if doc is None:
             raise ExtractionError("Snapshot document not found", 404)
 
-        # Get RAW content
+        # Retrieve segmented sentences first (decodes legacy ISM glyphs & handles extract-v2 / RAW)
+        try:
+            sentences = await sentences_for_document(self.db, source_document_id)
+        except ProvenanceError as exc:
+            raise ExtractionError(str(exc), 400) from exc
+
+        # Re-read RAW after potential upgrade and decode any remaining legacy glyphs
         raw_res = await self.db.execute(
             select(SchemeSourceContent).where(
                 SchemeSourceContent.source_document_id == source_document_id,
@@ -531,14 +826,12 @@ class RuleExtractionService:
         )
         raw_content = raw_res.scalars().first()
         raw_text = raw_content.raw_content if raw_content and raw_content.raw_content else ""
+        if raw_text:
+            raw_text, _ = decode_legacy_ism_text(raw_text)
 
-        # Retrieve segmented sentences (creating EXTRACTED_TEXT if not present)
-        try:
-            sentences = await sentences_for_document(self.db, source_document_id)
-        except ProvenanceError as exc:
-            raise ExtractionError(str(exc), 400) from exc
-        if not raw_text and sentences:
-            raw_text = "\n".join(sentences)
+        if sentences:
+            joined_sents = "\n".join(sentences)
+            raw_text = f"{raw_text}\n{joined_sents}" if raw_text else joined_sents
 
         if not raw_text:
             raise ExtractionError("Snapshot has no raw content stored to extract rules from", 400)
@@ -629,12 +922,17 @@ class RuleExtractionService:
         """
         doc, full_text, sentences = await self.get_snapshot_content(source_document_id)
 
-        # Scheme isolation check
+        # Scheme isolation & assignment check
         effective_scheme_id = doc.scheme_id or scheme_id
         if doc.scheme_id and scheme_id and doc.scheme_id != scheme_id:
             raise ExtractionError(
                 f"Cross-scheme extraction forbidden: snapshot is linked to scheme {doc.scheme_id}, not {scheme_id}"
             )
+        if doc.scheme_id is None and scheme_id is not None:
+            target_scheme = await self.db.get(SchemeMaster, scheme_id)
+            if target_scheme is None:
+                raise ExtractionError("Target scheme not found", 404)
+            doc.scheme_id = scheme_id
 
         ast: RuleExtractionAST | None = None
         method_used = "NLP_RULE_BASED"
@@ -712,6 +1010,8 @@ class RuleExtractionService:
             )
             existing = existing_by_sig.get(sig)
             if existing is not None:
+                if existing.scheme_id is None and effective_scheme_id is not None:
+                    existing.scheme_id = effective_scheme_id
                 # If already reviewed (APPROVED/REJECTED), do not overwrite review state
                 if existing.status in ("APPROVED", "REJECTED", "CHANGES_REQUESTED"):
                     created_or_updated.append(existing)
@@ -1318,10 +1618,18 @@ class RuleExtractionService:
         }
 
         if "scheme_id" in data and data["scheme_id"] is not None:
+            if candidate.scheme_id and candidate.scheme_id != data["scheme_id"]:
+                raise ExtractionError(
+                    "Candidate is already linked to another scheme", 409
+                )
             target_scheme = await self.db.get(SchemeMaster, data["scheme_id"])
             if target_scheme is None:
                 raise ExtractionError("Target scheme not found", 404)
             candidate.scheme_id = data["scheme_id"]
+            if candidate.source_document_id:
+                doc = await self.db.get(SchemeSourceDocument, candidate.source_document_id)
+                if doc is not None and doc.scheme_id is None:
+                    doc.scheme_id = data["scheme_id"]
 
         # If full rule_tree is supplied, delegate to update_candidate_tree (preserving any scheme_id link above)
         if "rule_tree" in data and data["rule_tree"] is not None:

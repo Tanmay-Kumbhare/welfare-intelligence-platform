@@ -8,6 +8,7 @@ import Select from "../../components/ui/Select";
 import { ErrorState, LoadingState } from "../../components/ui/StatusStates";
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
 import RuleTreeEditor from "../../components/admin/RuleTreeEditor";
+import RuleDiffModal from "../../components/admin/RuleDiffModal";
 import { extractApiErrorMessage } from "../../utils/apiError";
 import { adminService, api } from "../../services/api";
 import {
@@ -41,7 +42,11 @@ export default function AdminSnapshotPage() {
   const [extracting, setExtracting] = useState(false);
   const [extractError, setExtractError] = useState("");
   const [extractSuccess, setExtractSuccess] = useState("");
+  const [extractDiagnostic, setExtractDiagnostic] = useState("");
   const [extractStrategy, setExtractStrategy] = useState("auto");
+  const [schemes, setSchemes] = useState([]);
+  const [selectedSchemeId, setSelectedSchemeId] = useState("");
+  const [diffCandidate, setDiffCandidate] = useState(null);
 
   // Review & Edit state
   const [activeReviewCandidate, setActiveReviewCandidate] = useState(null);
@@ -85,6 +90,18 @@ export default function AdminSnapshotPage() {
   useEffect(() => {
     loadSnapshot();
     loadCandidates();
+    if (typeof api?.get === "function") {
+      api
+        .get("/admin/schemes", { params: { page_size: 100 } })
+        .then((res) => {
+          if (Array.isArray(res?.data?.items)) {
+            setSchemes(
+              res.data.items.filter((s) => s && s.scheme_id && s.scheme_name)
+            );
+          }
+        })
+        .catch(() => {});
+    }
   }, [loadSnapshot, loadCandidates]);
 
   const loadContent = async () => {
@@ -106,15 +123,25 @@ export default function AdminSnapshotPage() {
     setExtracting(true);
     setExtractError("");
     setExtractSuccess("");
+    setExtractDiagnostic("");
     try {
+      const targetSchemeId = snapshot?.scheme_id || selectedSchemeId || null;
       const response = await adminService.extractRulesFromSnapshot(id, {
         force_strategy: extractStrategy,
-        scheme_id: snapshot?.scheme_id,
+        scheme_id: targetSchemeId,
       });
       const summary = response.data;
-      setExtractSuccess(
-        `Successfully extracted ${summary.extracted_count} rule candidate(s) using ${summary.extraction_method} (${summary.model_provider || "deterministic"} / ${summary.model_version || "v1"}).`
-      );
+      if (summary.extracted_count > 0) {
+        setExtractSuccess(
+          `Successfully extracted ${summary.extracted_count} rule candidate(s) using ${summary.extraction_method} (${summary.model_provider || "deterministic"} / ${summary.model_version || "v1"}).`
+        );
+      } else {
+        setExtractDiagnostic(
+          summary.diagnostic_message ||
+            `Parsed ${summary.sentence_count ?? 0} sentence(s), but 0 eligibility conditions matched.`
+        );
+      }
+      loadSnapshot();
       loadCandidates();
     } catch (err) {
       setExtractError(extractApiErrorMessage(err, "Rule extraction failed."));
@@ -329,16 +356,32 @@ export default function AdminSnapshotPage() {
               Extract structured eligibility conditions, logical groupings, and verifiable source evidence from this snapshot.
             </p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            {!snapshot?.scheme_id && schemes.length > 0 && (
+              <select
+                aria-label="Target Scheme"
+                className="text-xs border border-line rounded-sm px-2.5 py-1.5 bg-paper max-w-[220px]"
+                value={selectedSchemeId}
+                onChange={(e) => setSelectedSchemeId(e.target.value)}
+                disabled={extracting}
+              >
+                <option value="">Target Scheme (optional)…</option>
+                {schemes.map((s, idx) => (
+                  <option key={s.scheme_id || `scheme-${idx}`} value={s.scheme_id}>
+                    {s.scheme_name}
+                  </option>
+                ))}
+              </select>
+            )}
             <select
               className="text-xs border border-line rounded-sm px-2.5 py-1.5 bg-paper"
               value={extractStrategy}
               onChange={(e) => setExtractStrategy(e.target.value)}
               disabled={extracting}
             >
-              <option value="auto">Strategy: Auto (LLM + NLP Fallback)</option>
+              <option value="auto">Strategy: Auto (Multilingual NLP + LLM)</option>
+              <option value="nlp">Strategy: Deterministic NLP (EN / HI / MR)</option>
               <option value="llm">Strategy: LLM Primary</option>
-              <option value="nlp">Strategy: Deterministic NLP Only</option>
             </select>
             <Button
               size="sm"
@@ -360,6 +403,20 @@ export default function AdminSnapshotPage() {
         {extractSuccess && (
           <div className="mb-4 p-3 bg-ok-tint border border-ok-ink/20 rounded-sm text-xs text-ok-ink">
             {extractSuccess}
+          </div>
+        )}
+
+        {extractDiagnostic && (
+          <div className="mb-4 p-3 bg-amber-50 border border-amber-300 rounded-sm text-xs text-amber-900 flex items-center justify-between gap-3 flex-wrap">
+            <span>{extractDiagnostic}</span>
+            {snapshot?.source_id && (
+              <Link
+                to={`/admin/sources/${snapshot.source_id}?upload=1`}
+                className="font-semibold underline text-accent-ink whitespace-nowrap"
+              >
+                Upload Official PDF / GR →
+              </Link>
+            )}
           </div>
         )}
 
@@ -485,7 +542,17 @@ export default function AdminSnapshotPage() {
                       Edit Rule
                     </Button>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex gap-2 flex-wrap">
+                    {c.status === "APPROVED" && (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        className="bg-ok-ink hover:bg-emerald-700 text-white"
+                        onClick={() => setDiffCandidate(c)}
+                      >
+                        Diff &amp; Publish
+                      </Button>
+                    )}
                     {c.status !== "APPROVED" && (
                       <Button
                         size="sm"
@@ -745,6 +812,22 @@ export default function AdminSnapshotPage() {
             loadCandidates();
           }}
           onClose={() => setActiveTreeCandidate(null)}
+        />
+      )}
+
+      {/* Candidate Diff & Publish Modal */}
+      {diffCandidate && (
+        <RuleDiffModal
+          candidate={diffCandidate}
+          onPublished={(version) => {
+            setDiffCandidate(null);
+            setExtractSuccess(
+              `Published Scheme Rule Version v${version.version_number} (ACTIVE). Eligibility engine updated.`
+            );
+            loadSnapshot();
+            loadCandidates();
+          }}
+          onClose={() => setDiffCandidate(null)}
         />
       )}
     </div>

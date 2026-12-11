@@ -86,6 +86,7 @@ async function reachLastFormSection() {
 
 beforeEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
   api.authService.me.mockReset().mockResolvedValue({
     data: { user_id: "user-001", citizen_id: CITIZEN.citizen_id },
   });
@@ -554,5 +555,69 @@ describe("CheckEligibilityPage — document status feedback", () => {
     const select = await screen.findByLabelText(/what is your marital status\?/i);
     await waitFor(() => expect(select).toHaveValue("SINGLE"));
     expect(screen.queryByText(/prefilled .* answer/i)).not.toBeInTheDocument();
+  });
+
+  it("displays concrete unmet eligibility conditions for excluded schemes instead of a generic summary", async () => {
+    api.recommendationService.getForCitizen.mockResolvedValue({
+      data: {
+        eligible_schemes: [],
+        ineligible_schemes: [
+          {
+            scheme: {
+              scheme_id: "sch-obc-1",
+              scheme_name: "Post-Matric Scholarship to OBC Students",
+              department_name: "Backward Bahujan Welfare",
+              status: "ACTIVE",
+            },
+            match_score: 69,
+            reason: "Does not meet criteria: social_category",
+            failed_rules: ["Applicant social category must be OBC"],
+            evaluation_details: {
+              groups: [
+                {
+                  group_name: "Category Check",
+                  intra_group_operator: "AND",
+                  rules: [
+                    {
+                      parameter: "social_category",
+                      operator: "==",
+                      required: "OBC",
+                      actual: "GEN",
+                      passed: false,
+                      is_missing: false,
+                      description: "Reserved for OBC applicants",
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    });
+
+    renderPage(["/check-eligibility"]);
+    await userEvent.click(await screen.findByRole("button", { name: /check my eligibility/i }));
+    await userEvent.click(await screen.findByRole("button", { name: /why other schemes didn't match/i }));
+
+    expect(screen.getByText(/Eligibility conditions not met/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Social category/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("OBC").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("General").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText(/One or more stored eligibility conditions were not met/i)).not.toBeInTheDocument();
+  });
+
+  it("restores previous eligibility results across page navigation (remount)", async () => {
+    api.recommendationService.getForCitizen.mockResolvedValue({ data: SAMPLE_RECOMMENDATION });
+
+    const firstRender = renderPage(["/check-eligibility"]);
+    await userEvent.click(await screen.findByRole("button", { name: /check my eligibility/i }));
+    expect(await screen.findByRole("heading", { name: /eligible for you/i })).toBeInTheDocument();
+
+    firstRender.unmount();
+
+    renderPage(["/check-eligibility"]);
+    expect(await screen.findByRole("heading", { name: /eligible for you/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /re-check eligibility/i })).toBeInTheDocument();
   });
 });

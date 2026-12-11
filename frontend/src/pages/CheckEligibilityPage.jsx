@@ -35,7 +35,8 @@ import {
   storedAnswersByQuestionId,
   percentage,
 } from "../components/forms/formLogic";
-import { categoryLabel, documentLabel, valueLabel } from "../utils/ruleFormat";
+import { categoryLabel, describeActualValue, describeRequiredValue, documentLabel, parameterLabel, valueLabel } from "../utils/ruleFormat";
+import RuleEvaluationDetails from "../components/eligibility/RuleEvaluationDetails";
 import { useLanguage } from "../i18n/LanguageContext";
 import { useTranslatedForm, useTranslatedSchemes } from "../i18n/useTranslatedData";
 
@@ -44,6 +45,93 @@ const FormProgress = lazy(() => import("../components/forms/FormProgress"));
 const ReviewStep = lazy(() => import("../components/forms/ReviewStep"));
 
 const FORM_CODE = "GENERAL_CITIZEN_PROFILE";
+const ELIG_CACHE_PREFIX = "vidyasetu.elig_results.";
+const FORM_STEP_CACHE_PREFIX = "vidyasetu.elig_step.";
+
+function readSessionJson(key) {
+  try {
+    if (typeof window === "undefined" || !window.sessionStorage) return null;
+    const raw = window.sessionStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionJson(key, value) {
+  try {
+    if (typeof window === "undefined" || !window.sessionStorage) return;
+    window.sessionStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+function removeSessionKey(key) {
+  try {
+    if (typeof window === "undefined" || !window.sessionStorage) return;
+    window.sessionStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function extractUnmetConditions(item, t) {
+  const conditions = [];
+  const seen = new Set();
+  const groups = item?.evaluation_details?.groups;
+
+  if (Array.isArray(groups)) {
+    for (const group of groups) {
+      for (const rule of group?.rules || []) {
+        if (rule?.passed) continue;
+        const formatted = {
+          parameter_name: rule.parameter,
+          operator: rule.operator,
+          required: rule.required,
+          actual: rule.actual,
+        };
+        const label = parameterLabel(rule.parameter, t);
+        const reqText = describeRequiredValue(formatted);
+        const isMissing = Boolean(rule.is_missing);
+        const actText =
+          isMissing && (rule.actual === null || rule.actual === undefined || rule.actual === "")
+            ? t("common.not_provided", "Not provided")
+            : describeActualValue(formatted);
+        const dedupeKey = `${label}|${reqText}|${actText}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        conditions.push({
+          key: `${group.group_name || "g"}-${rule.parameter}-${conditions.length}`,
+          label,
+          reqText,
+          actText,
+          description: rule.description || "",
+        });
+      }
+    }
+  }
+
+  if (conditions.length === 0 && Array.isArray(item?.failed_rules)) {
+    for (const desc of item.failed_rules) {
+      if (typeof desc === "string" && desc.trim() && !seen.has(desc.trim())) {
+        seen.add(desc.trim());
+        conditions.push({ key: `fr-${conditions.length}`, text: desc.trim() });
+      }
+    }
+  }
+
+  if (conditions.length === 0 && Array.isArray(item?.failed_mandatory_rules)) {
+    for (const desc of item.failed_mandatory_rules) {
+      if (typeof desc === "string" && desc.trim() && !seen.has(desc.trim())) {
+        seen.add(desc.trim());
+        conditions.push({ key: `fmr-${conditions.length}`, text: desc.trim() });
+      }
+    }
+  }
+
+  return conditions;
+}
 
 function formatTimestamp(ts, t) {
   if (!ts) return t ? t("elig.just_now", "Just now") : "Just now";
@@ -189,6 +277,7 @@ export default function CheckEligibilityPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const modeParam = searchParams.get("mode"); // 'form' to view questionnaire mode
+  const schemeParam = searchParams.get("scheme_id") || "";
   const auth = useAuth();
   const resolveCurrentUser = auth?.resolveCurrentUser;
 
@@ -308,11 +397,29 @@ export default function CheckEligibilityPage() {
       if (formDef) setForm(formDef);
 
       if (modeParam === "form") {
+        const savedStep = readSessionJson(`${FORM_STEP_CACHE_PREFIX}${citizenId}`);
+        if (savedStep && typeof savedStep.currentStep === "number") {
+          setCurrentStep(Math.max(0, savedStep.currentStep));
+          setIsReviewStep(Boolean(savedStep.isReviewStep));
+        }
         setPhase("form");
       } else if (resolvedCitizen.profile_status !== "COMPLETE") {
         setPhase("incomplete-profile");
       } else {
-        setPhase("ready");
+        const cached = readSessionJson(`${ELIG_CACHE_PREFIX}${citizenId}`);
+        if (cached?.resultsData) {
+          setResultsData(cached.resultsData);
+          const targetedInExcluded = Boolean(
+            schemeParam &&
+              (cached.resultsData.ineligible_schemes || []).some(
+                (it) => String(it?.scheme?.scheme_id) === String(schemeParam)
+              )
+          );
+          setShowNonMatching(targetedInExcluded || Boolean(cached.showNonMatching));
+          setPhase("results");
+        } else {
+          setPhase("ready");
+        }
       }
     };
 
@@ -323,16 +430,40 @@ export default function CheckEligibilityPage() {
     return () => {
       cancelled = true;
     };
-  }, [resolveCurrentUser, loadKey, modeParam]);
+  }, [resolveCurrentUser, loadKey, modeParam, schemeParam]);
 
   // Reflect reactive logout/expiry cleanly without re-fetching
   useEffect(() => {
     if (auth?.status === "guest") {
+      if (citizen?.citizen_id) {
+        removeSessionKey(`${ELIG_CACHE_PREFIX}${citizen.citizen_id}`);
+        removeSessionKey(`${FORM_STEP_CACHE_PREFIX}${citizen.citizen_id}`);
+      }
       setCitizen(null);
       setResultsData(null);
+      setShowNonMatching(false);
       setPhase("unauthenticated");
     }
-  }, [auth?.status]);
+  }, [auth?.status, citizen?.citizen_id]);
+
+  // Persist current results & toggle state per citizen across page switches
+  useEffect(() => {
+    if (!citizen?.citizen_id || !resultsData) return;
+    writeSessionJson(`${ELIG_CACHE_PREFIX}${citizen.citizen_id}`, {
+      resultsData,
+      showNonMatching,
+      updatedAt: Date.now(),
+    });
+  }, [citizen?.citizen_id, resultsData, showNonMatching]);
+
+  // Persist form step per citizen so switching pages in questionnaire mode keeps position
+  useEffect(() => {
+    if (phase !== "form" || !citizen?.citizen_id) return;
+    writeSessionJson(`${FORM_STEP_CACHE_PREFIX}${citizen.citizen_id}`, {
+      currentStep,
+      isReviewStep,
+    });
+  }, [phase, citizen?.citizen_id, currentStep, isReviewStep]);
 
   // 2. Perform Scheme Eligibility Evaluation on user action or after questionnaire normalization
   const runEligibilityCheck = useCallback(async (activeCitizen = null) => {
@@ -369,6 +500,15 @@ export default function CheckEligibilityPage() {
 
       // Step B: Fetch formatted recommendations & required documents
       const recRes = await recommendationService.getForCitizen(targetCitizen.citizen_id);
+      const targetedInExcluded = Boolean(
+        schemeParam &&
+          (recRes.data?.ineligible_schemes || []).some(
+            (it) => String(it?.scheme?.scheme_id) === String(schemeParam)
+          )
+      );
+      if (targetedInExcluded) {
+        setShowNonMatching(true);
+      }
       setResultsData(recRes.data);
       setPhase("results");
     } catch (err) {
@@ -486,22 +626,30 @@ export default function CheckEligibilityPage() {
     () => new Map((translatedResultSchemes || []).map((s) => [String(s.scheme_id), s])),
     [translatedResultSchemes]
   );
-  const eligibleSchemes = useMemo(
-    () =>
-      rawEligibleSchemes.map((item) => ({
-        ...item,
-        scheme: translatedSchemeById.get(String(item.scheme?.scheme_id)) || item.scheme,
-      })),
-    [rawEligibleSchemes, translatedSchemeById]
-  );
-  const ineligibleSchemes = useMemo(
-    () =>
-      rawIneligibleSchemes.map((item) => ({
-        ...item,
-        scheme: translatedSchemeById.get(String(item.scheme?.scheme_id)) || item.scheme,
-      })),
-    [rawIneligibleSchemes, translatedSchemeById]
-  );
+  const eligibleSchemes = useMemo(() => {
+    const mapped = rawEligibleSchemes.map((item) => ({
+      ...item,
+      scheme: translatedSchemeById.get(String(item.scheme?.scheme_id)) || item.scheme,
+    }));
+    if (!schemeParam) return mapped;
+    return [...mapped].sort((a, b) => {
+      const aMatch = String(a.scheme?.scheme_id) === String(schemeParam) ? -1 : 0;
+      const bMatch = String(b.scheme?.scheme_id) === String(schemeParam) ? -1 : 0;
+      return aMatch - bMatch;
+    });
+  }, [rawEligibleSchemes, translatedSchemeById, schemeParam]);
+  const ineligibleSchemes = useMemo(() => {
+    const mapped = rawIneligibleSchemes.map((item) => ({
+      ...item,
+      scheme: translatedSchemeById.get(String(item.scheme?.scheme_id)) || item.scheme,
+    }));
+    if (!schemeParam) return mapped;
+    return [...mapped].sort((a, b) => {
+      const aMatch = String(a.scheme?.scheme_id) === String(schemeParam) ? -1 : 0;
+      const bMatch = String(b.scheme?.scheme_id) === String(schemeParam) ? -1 : 0;
+      return aMatch - bMatch;
+    });
+  }, [rawIneligibleSchemes, translatedSchemeById, schemeParam]);
 
   const answerQuestion = useCallback((question, value) => {
     setAnswers((current) => {
@@ -1067,11 +1215,18 @@ export default function CheckEligibilityPage() {
                       item.match_score !== null && item.match_score !== undefined
                         ? Math.round(Number(item.match_score))
                         : null;
+                    const unmetConditions = extractUnmetConditions(item, t);
+                    const isFocused = Boolean(
+                      schemeParam && String(item.scheme?.scheme_id) === String(schemeParam)
+                    );
                     return (
-                      <Card key={item.scheme.scheme_id} className="p-4 bg-surface/60">
+                      <Card
+                        key={item.scheme.scheme_id}
+                        className={`p-4 bg-surface/60 ${isFocused ? "ring-2 ring-brand/50" : ""}`}
+                      >
                         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
                           <div>
-                            <div className="flex items-center gap-2 mb-0.5">
+                            <div className="flex flex-wrap items-center gap-2 mb-0.5">
                               <h4 className="text-sm font-semibold text-ink">{item.scheme.scheme_name}</h4>
                               {numScore !== null && (
                                 <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-surface-soft text-ink-soft border border-line">
@@ -1081,13 +1236,71 @@ export default function CheckEligibilityPage() {
                             </div>
                             <span className="text-xs text-ink-soft">{item.scheme.department_name}</span>
                           </div>
-                          <Button to={`/schemes/${item.scheme.scheme_id}`} variant="ghost" size="sm">
-                            {t("home.view_details", "View Details")}
-                          </Button>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {citizen?.citizen_id && (
+                              <Button
+                                to={`/why-excluded/${citizen.citizen_id}/${item.scheme.scheme_id}`}
+                                variant="ghost"
+                                size="sm"
+                              >
+                                {t("results.why_excluded", "Why excluded?")}
+                              </Button>
+                            )}
+                            <Button to={`/schemes/${item.scheme.scheme_id}`} variant="ghost" size="sm">
+                              {t("home.view_details", "View Details")}
+                            </Button>
+                          </div>
                         </div>
-                        <p className="text-xs text-excl-ink font-medium mt-2 mb-0">
-                          {t("elig.reason_label", "Reason:")} {eligibilityReasonLabel(item.reason, t) || t("elig.default_excl_reason", "Eligibility conditions were not satisfied.")}
-                        </p>
+
+                        {unmetConditions.length > 0 ? (
+                          <div className="mt-2.5 space-y-1.5">
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-excl-ink mb-0">
+                              {t("elig.unmet_conditions", "Eligibility conditions not met:")}
+                            </p>
+                            <ul className="space-y-1 text-xs text-ink mb-0 pl-0 list-none">
+                              {unmetConditions.map((cond) => (
+                                <li
+                                  key={cond.key}
+                                  className="flex flex-wrap items-baseline gap-1.5 bg-surface-soft/80 px-2.5 py-1.5 rounded border border-line/70"
+                                >
+                                  <span className="font-semibold text-excl-ink">
+                                    {cond.label || cond.text}
+                                  </span>
+                                  {cond.label && (
+                                    <span className="text-ink-soft">
+                                      — {t("results.requirement", "Requirement")}:{" "}
+                                      <strong className="text-ink font-mono">{cond.reqText}</strong>
+                                      {" · "}
+                                      {t("results.your_value", "Your value")}:{" "}
+                                      <strong className="text-ink font-mono">{cond.actText}</strong>
+                                    </span>
+                                  )}
+                                  {cond.description && (
+                                    <span className="text-ink-soft block w-full text-[11px]">
+                                      {cond.description}
+                                    </span>
+                                  )}
+                                </li>
+                              ))}
+                            </ul>
+                            {item.evaluation_details?.groups?.length > 0 && (
+                              <details className="pt-1">
+                                <summary className="cursor-pointer text-[11px] font-medium text-ink-soft hover:text-ink">
+                                  {t("results.show_failed_rules", "Show failed eligibility rules")}
+                                </summary>
+                                <div className="mt-2">
+                                  <RuleEvaluationDetails details={item.evaluation_details} failedOnly />
+                                </div>
+                              </details>
+                            )}
+                          </div>
+                        ) : (
+                          <p className="text-xs text-excl-ink font-medium mt-2 mb-0">
+                            {t("elig.reason_label", "Reason:")}{" "}
+                            {eligibilityReasonLabel(item.reason, t) ||
+                              t("elig.default_excl_reason", "Eligibility conditions were not satisfied.")}
+                          </p>
+                        )}
                       </Card>
                     );
                   })}

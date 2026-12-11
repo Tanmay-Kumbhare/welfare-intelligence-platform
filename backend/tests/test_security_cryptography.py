@@ -302,3 +302,104 @@ async def test_session_cookie_extraction_works_without_bearer_header():
         )
         assert resolved.email == "cookie.user@example.com"
         inst.get_authenticated_user.assert_awaited_once_with("raw-cookie-token-123")
+
+
+@pytest.mark.asyncio
+async def test_extract_structured_profile_fields_marksheet_and_llm_fallback():
+    """Verify citizen marksheet extraction works cleanly and falls back deterministically when LLM is offline."""
+    import pymupdf
+    from app.services import rag_service
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text(
+        (50, 50),
+        "MAHARASHTRA STATE BOARD OF SECONDARY AND HIGHER SECONDARY EDUCATION\n"
+        "HIGHER SECONDARY CERTIFICATE EXAMINATION 2024\n"
+        "01ENGLISH | ENG | 100 | 078 | SEVENTY EIGHT\n"
+        "02MARATHI | MAR | 100 | 082 | EIGHTY TWO\n"
+        "40MATHEMATICS | ENG | 100 | 090 | NINETY\n"
+        "Percentage: 83.33%\n"
+        "Result: PASS\n",
+    )
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    with patch(
+        "app.services.rag_service.call_llm_with_fallback",
+        side_effect=RuntimeError("LLM unavailable in CI"),
+    ):
+        result = await rag_service.extract_structured_profile_fields(
+            file_bytes=pdf_bytes,
+            filename="hsc_marksheet.pdf",
+            content_type="application/pdf",
+            doc_type="marksheet_12",
+        )
+
+    assert result["provider"] == "local+fallback"
+    assert result["profile_fields"]["education_level"] == "12th Pass"
+    assert result["marksheet_data"]["percentage"] == 83.33
+    assert result["marksheet_data"]["overall_result"] == "PASS"
+    assert result["marksheet_data"]["total_marks"] == 250
+    assert result["marksheet_data"]["max_marks"] == 300
+    assert len(result["marksheet_data"]["subjects"]) == 3
+
+
+@pytest.mark.asyncio
+async def test_extract_structured_profile_fields_aadhaar_masks_local_and_redacts_llm():
+    """Verify LLM prompts receive [REDACTED_AADHAAR] while local document_fields retains masked last-4."""
+    import pymupdf
+    from app.services import rag_service
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text(
+        (50, 50),
+        "Government of India\n"
+        "Name: Aarav Sharma\n"
+        "DOB: 14/08/2004\n"
+        "Gender: Male\n"
+        "1234 5678 9012\n",
+    )
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    seen_prompts: list[str] = []
+
+    async def fake_llm(prompt: str, system_instruction: str, max_tokens: int = 700):
+        seen_prompts.append(prompt)
+        return (
+            json.dumps(
+                {
+                    "detected_doc_type": "aadhaar",
+                    "confidence": 0.95,
+                    "warnings": [],
+                    "profile_fields": {"first_name": "Aarav", "last_name": "Sharma"},
+                    "marksheet_data": {},
+                }
+            ),
+            "mock:gemini",
+        )
+
+    with patch("app.services.rag_service.call_llm_with_fallback", side_effect=fake_llm):
+        result = await rag_service.extract_structured_profile_fields(
+            file_bytes=pdf_bytes,
+            filename="aadhaar.pdf",
+            content_type="application/pdf",
+            doc_type="aadhaar",
+        )
+
+    assert len(seen_prompts) == 1
+    assert "1234 5678 9012" not in seen_prompts[0]
+    assert "9012" not in seen_prompts[0]
+    assert "[REDACTED_AADHAAR]" in seen_prompts[0]
+    assert result["document_fields"]["document_number"] == "XXXX XXXX 9012"
+
+
+@pytest.mark.asyncio
+async def test_rag_empty_query_and_empty_embeddings_edge_cases():
+    from app.services import rag_service
+
+    assert rag_service.embed_texts([]) == []
+    assert await rag_service.retrieve_chunks(db=None, query="   ", top_k=5) == []
+    assert await rag_service.retrieve_chunks(db=None, query="scholarship", top_k=0) == []

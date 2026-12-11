@@ -39,7 +39,7 @@ from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-SUPPORTED_IMAGE_EXTS = {".png", ".jpg", ".jpeg"}
+SUPPORTED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 SUPPORTED_DOC_EXTS = {".pdf"}.union(SUPPORTED_IMAGE_EXTS)
 
 

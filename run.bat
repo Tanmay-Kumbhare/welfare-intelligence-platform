@@ -40,17 +40,23 @@ if not exist "%BACKEND_DIR%\.env" (
     )
 )
 
-:: 1. Ensure backend virtual environment and dependencies
-if not exist "%BACKEND_DIR%\venv\Scripts\python.exe" (
+:: 1. Ensure backend virtual environment and dependencies (supports venv or .venv)
+set "BACKEND_VENV=%BACKEND_DIR%\venv"
+if not exist "%BACKEND_VENV%\Scripts\python.exe" (
+    if exist "%BACKEND_DIR%\.venv\Scripts\python.exe" (
+        set "BACKEND_VENV=%BACKEND_DIR%\.venv"
+    )
+)
+if not exist "%BACKEND_VENV%\Scripts\python.exe" (
     echo Creating Python virtual environment in backend\venv...
-    python -m venv "%BACKEND_DIR%\venv"
+    python -m venv "%BACKEND_VENV%"
     if errorlevel 1 (
         echo [ERROR] Failed to create virtual environment.
         pause
         exit /b 1
     )
     echo Installing backend dependencies...
-    "%BACKEND_DIR%\venv\Scripts\pip.exe" install -r "%BACKEND_DIR%\requirements.txt"
+    "%BACKEND_VENV%\Scripts\pip.exe" install -r "%BACKEND_DIR%\requirements.txt"
     if errorlevel 1 (
         echo [ERROR] Failed to install backend dependencies.
         pause
@@ -74,7 +80,7 @@ if not exist "%FRONTEND_DIR%\node_modules" (
 
 :: 3. Start Backend using virtual environment
 echo Starting Backend Server (FastAPI / Uvicorn on port 8000)...
-start "VidyaSetu - Backend" /D "%BACKEND_DIR%" cmd /k "call "%BACKEND_DIR%\venv\Scripts\activate.bat" && python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload"
+start "VidyaSetu - Backend" /D "%BACKEND_DIR%" cmd /k "call "%BACKEND_VENV%\Scripts\activate.bat" && python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload"
 
 :: 4. Start Frontend
 echo Starting Frontend Server (Vite on port 5173)...

@@ -1,0 +1,148 @@
+name: VidyaSetu CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  frontend:
+    name: Frontend Tests & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Vitest suite
+        run: npx vitest run
+
+      - name: Build production bundle
+        run: npm run build
+
+  backend:
+    name: Backend Migrations & Pytest
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_password
+          POSTGRES_DB: vidyasetu_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      APP_ENV: test
+      TESTING: "1"
+      DATABASE_URL: postgresql+asyncpg://postgres:ci_password@localhost:5432/postgres
+      TEST_DATABASE_URL: postgresql+asyncpg://postgres:ci_password@localhost:5432/vidyasetu_test
+      REDIS_URL: redis://localhost:6379/0
+      TEST_REDIS_URL: redis://localhost:6379/15
+      AUTH_SECRET_KEY: ci-auth-secret-key-for-testing-only-32bytes
+      DOCUMENT_ENCRYPTION_KEY: QRzFL1tocZmaLOU8P93Sn60uXuC50F2hR-bZj0V7J8M
+      DATA_ENCRYPTION_KEY: e1CZwsgx8VSB844HdDhMgWRGaczztrluegNtBNYCF-E
+      TRANSLATION_ENABLED: "true"
+      TRANSLATION_PROVIDER: noop
+      HF_HUB_DISABLE_XET: "1"
+      PYTHONPATH: .
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install system OCR and OpenCV libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0 tesseract-ocr
+
+      - name: Install Python dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+
+      - name: Run Alembic migrations & seed test DB
+        env:
+          DATABASE_URL: postgresql+asyncpg://postgres:ci_password@localhost:5432/vidyasetu_test
+        run: |
+          alembic upgrade head
+          PYTHONPATH=. python scripts/seed.py
+          PYTHONPATH=. python scripts/seed_forms.py
+
+      - name: Verify FastAPI app & Alembic single head
+        run: |
+          alembic heads
+          python -c "from app.main import app; print('Loaded:', app.title, len(app.routes))"
+
+      - name: Run backend test suite
+        run: |
+          pytest -q \
+            tests/test_security_cryptography.py \
+            tests/test_translation.py \
+            tests/test_document_extraction.py \
+            tests/test_document_service.py \
+            tests/test_ocr_service.py \
+            tests/test_rule_extraction.py \
+            tests/test_rule_publishing.py \
+            tests/test_profile_facts_provenance.py \
+            tests/test_ast_eligibility.py \
+            tests/test_recursive_ast_evaluation.py \
+            tests/test_match_score.py \
+            tests/test_gap_analysis.py \
+            tests/test_alternative_schemes.py \
+            tests/test_simulation.py \
+            tests/test_profile_audit.py \
+            tests/test_rule_diff.py \
+            tests/test_rule_tree_editor.py \
+            tests/test_document_readiness.py \
+            tests/test_explore_schemes.py \
+            tests/test_p2c4a_async_isolation.py \
+            tests/test_p2c4b_db_lifecycle.py \
+            tests/test_p2c4c_cache_and_http.py \
+            tests/test_p2c4d_rag_retrieval.py \
+            tests/test_phase4b_batch1_p0.py \
+            tests/test_migration_0017_indexes.py \
+            tests/test_workstream_a_eligibility_fixes.py \
+            tests/test_workstream_b_admin_ingestion_e2e.py \
+            tests/test_admin_fact_verification.py \
+            tests/test_batch1a_ingestion_security.py \
+            tests/test_batch1b_pdf_and_manual_ingestion.py \
+            tests/test_batch2a_document_extraction.py \
+            tests/test_batch2b_language_translation.py \
+            tests/test_batch3a_metadata_extraction.py \
+            tests/test_batch3b_eligibility_ast_extraction.py \
+            tests/test_batch3c_validation_hardening.py \
+            tests/test_batch4a_candidate_linking.py \
+            tests/test_batch4b_scheme_publishing.py

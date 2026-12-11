@@ -17,7 +17,7 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.auth.crypto import redact_pii_for_llm
+from app.auth.crypto import mask_aadhaar_in_text, redact_pii_for_llm
 from app.config import get_settings
 from app.database import release_managed_session
 from app.models.assessment import EligibilityAssessment
@@ -515,7 +515,7 @@ async def retrieve_chunks(
     scheme_id: Optional[uuid.UUID] = None,
 ) -> List[Dict[str, Any]]:
     """Hybrid search: single-round-trip pgvector cosine + tsvector RRF fusion."""
-    if top_k <= 0:
+    if top_k <= 0 or not query or not query.strip():
         return []
 
     normalized_scheme_id: Optional[uuid.UUID] = None
@@ -905,13 +905,20 @@ async def extract_text_from_upload(
     filename: str,
     content_type: str,
     citizen_id: Optional[uuid.UUID] = None,
+    *,
+    mask_pii: bool = True,
 ) -> tuple[str, str]:
     """
     Extract text cleanly IN MEMORY (PyMuPDF + local 2D RapidOCR, falling back to
     Vision only when local extraction yields low confidence / sparse text).
     Sensitive uploaded files are NEVER written unencrypted to chat_uploads on disk.
+    When `mask_pii=True` (chat upload), all PII is redacted via `redact_pii_for_llm`.
+    When `mask_pii=False` (local profile autofill parsing), raw Aadhaar is masked
+    via `mask_aadhaar_in_text` so deterministic parsers retain last-4 digits while
+    LLM prompts remain redacted separately.
     """
     settings = get_settings()
+    sanitize = redact_pii_for_llm if mask_pii else (lambda v: mask_aadhaar_in_text(v) or "")
     async with ocr_workload_gate.acquire(
         limit=settings.OCR_MAX_CONCURRENCY,
         max_waiters=settings.OCR_MAX_QUEUE_WAITERS,
@@ -941,7 +948,7 @@ async def extract_text_from_upload(
                         ocr_parts.append(vis_txt)
                 if ocr_parts:
                     combined = "\n".join(ocr_parts).strip()
-            return redact_pii_for_llm(combined), ""
+            return sanitize(combined), ""
 
         # Image file: run local 2D row-aligned RapidOCR first to avoid leaking clear scans externally.
         mime = content_type if content_type.startswith("image/") else "image/jpeg"
@@ -957,12 +964,12 @@ async def extract_text_from_upload(
                 f"[Vision Transcription]\n{vision_text}\n\n"
                 f"[OCR Row Check (avg confidence: {rapid_conf:.2f})]\n{rapid_text}"
             )
-            return redact_pii_for_llm(combined), ""
+            return sanitize(combined), ""
 
         best = (vision_text or rapid_text).strip()
         if best and rapid_conf and rapid_conf < 0.70 and not vision_text:
             best = f"[Low OCR Confidence: {rapid_conf:.2f} - verify numbers carefully]\n{best}"
-        return redact_pii_for_llm(best), ""
+        return sanitize(best), ""
 
 
 async def generate_chat_response(
@@ -1124,6 +1131,7 @@ async def extract_structured_profile_fields(
         filename=filename,
         content_type=content_type,
         citizen_id=None,
+        mask_pii=False,
     )
     if not extracted_text:
         raise ValueError("Could not extract readable text from the uploaded document.")
@@ -1145,7 +1153,7 @@ async def extract_structured_profile_fields(
         """Use the local document parser for marksheet totals and subject rows."""
         if "marksheet" not in kind.lower():
             return {}
-        from app.services.document_extraction_service import DocumentExtractionService
+        from app.services.citizen_document_extraction_service import DocumentExtractionService
 
         requirement = "10TH_MARKSHEET" if "10" in kind else "12TH_MARKSHEET"
         extracted = DocumentExtractionService().extract_structured_data(
@@ -1237,7 +1245,11 @@ async def extract_structured_profile_fields(
         "}"
     )
 
-    raw, provider = await call_llm_with_fallback(prompt, system_instruction, max_tokens=1500)
+    try:
+        raw, provider = await call_llm_with_fallback(prompt, system_instruction, max_tokens=1500)
+    except Exception as exc:
+        logger.warning("Structured OCR LLM extraction unavailable, using deterministic fallback: %s", exc)
+        raw, provider = "", "local"
     # Strip markdown code fences if present
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE | re.MULTILINE).strip()
     match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
@@ -1265,7 +1277,7 @@ async def extract_structured_profile_fields(
             if "aadhaar" in detected_type or "aadhar" in detected_type or doc_type.lower() in {"aadhaar", "aadhar"}:
                 # Aadhaar digits are an identity document number, never a mobile number.
                 profile_fields["mobile"] = None
-                from app.services.document_extraction_service import DocumentExtractionService
+                from app.services.citizen_document_extraction_service import DocumentExtractionService
                 parsed["document_fields"] = {
                     "document_number": DocumentExtractionService.extract_aadhaar_number(extracted_text)
                 }
@@ -1273,12 +1285,12 @@ async def extract_structured_profile_fields(
                 # Never accept a model-inferred phone value unless OCR has a nearby phone label.
                 profile_fields["mobile"] = labelled_mobile_from_text(extracted_text)
             if "income" in detected_type or "income" in doc_type.lower():
-                from app.services.document_extraction_service import DocumentExtractionService
+                from app.services.citizen_document_extraction_service import DocumentExtractionService
                 deterministic_income = DocumentExtractionService.extract_annual_income(extracted_text)
                 if deterministic_income is not None:
                     profile_fields["annual_income"] = deterministic_income
             if "caste" in detected_type or "caste" in doc_type.lower():
-                from app.services.document_extraction_service import DocumentExtractionService
+                from app.services.citizen_document_extraction_service import DocumentExtractionService
                 caste_fields = DocumentExtractionService.extract_caste_details(extracted_text)
                 if caste_fields.get("social_category"):
                     profile_fields["social_category"] = caste_fields["social_category"]
@@ -1303,7 +1315,7 @@ async def extract_structured_profile_fields(
     pin_match = re.search(r"\b([1-9]\d{5})\b", extracted_text)
     addr_match = re.search(r"(?:Address|पता)\s*[:\-–]?\s*([^\n]{8,140})", extracted_text, re.IGNORECASE)
 
-    from app.services.document_extraction_service import DocumentExtractionService
+    from app.services.citizen_document_extraction_service import DocumentExtractionService
     deterministic_income = DocumentExtractionService.extract_annual_income(extracted_text)
     if "caste" in doc_type.lower():
         caste_fields = DocumentExtractionService.extract_caste_details(extracted_text)

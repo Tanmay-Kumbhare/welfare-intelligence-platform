@@ -518,3 +518,34 @@ async def test_16_upload_and_retrieval_regression(tmp_path):
 
     # CRITICAL PRIVACY INVARIANT: extracted_text MUST NOT be in ordinary requirement response
     assert "extracted_text" not in doc_payload
+
+
+def test_webp_image_supported_via_rapidocr_and_masks_aadhaar(tmp_path):
+    """Verify .webp images work via RapidOCR fallback and mask Aadhaar numbers."""
+    webp_path = tmp_path / "card.webp"
+    img = Image.new("RGB", (200, 80), color=(255, 255, 255))
+    img.save(webp_path, format="WEBP")
+
+    ocr_service = OCRService()
+    with patch.object(ocr_service, "is_tesseract_installed", return_value=False):
+        with patch(
+            "app.services.ocr_service._extract_with_local_rapidocr",
+            return_value=("Name: Meera\n1234 5678 9012", 0.91),
+        ):
+            result = ocr_service.process_document_file(webp_path, content_type="image/webp")
+
+    assert result.status == "COMPLETED"
+    assert result.engine_used == "rapidocr_onnxruntime"
+    assert "1234 5678 9012" not in result.extracted_text
+    assert "XXXX XXXX 9012" in result.extracted_text
+
+
+def test_empty_pdf_bytes_returns_failed(tmp_path):
+    ocr_service = OCRService()
+    result = ocr_service.process_document_file(
+        tmp_path / "empty.pdf",
+        content_type="application/pdf",
+        file_bytes=b"",
+    )
+    assert result.status == "FAILED"
+    assert "empty" in result.error_message.lower()

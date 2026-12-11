@@ -335,11 +335,11 @@ def test_thread_safe_cold_and_warm_model_init_and_inference(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_rag_retrieve_chunks_and_upload_fallback_order(tmp_path, monkeypatch):
-    """RAG retrieval offloads embeddings cleanly; extract_text_from_upload preserves PDF & image fallback order."""
+    """RAG retrieval offloads embeddings cleanly; extract_text_from_upload runs in-memory & preserves privacy-first OCR/Vision fallback order."""
     monkeypatch.setenv("DOCUMENT_STORAGE_DIR", str(tmp_path))
     get_settings.cache_clear()
     try:
-        # 1. Digital PDF bypasses Vision/RapidOCR
+        # 1. Digital PDF bypasses Vision/RapidOCR and never writes unencrypted bytes to disk
         digital_pdf = _make_pdf_bytes(
             "Government scholarship digital guidelines.\n"
             + ("Verified applicant eligibility criteria.\n" * 3)
@@ -353,25 +353,42 @@ async def test_rag_retrieve_chunks_and_upload_fallback_order(tmp_path, monkeypat
                 digital_pdf, "digital.pdf", "application/pdf"
             )
             assert "Government scholarship" in txt
-            assert saved.endswith("digital.pdf")
+            assert saved == ""
             m_groq.assert_not_called()
             m_gem.assert_not_called()
             m_rapid.assert_not_called()
 
-        # 2. Scanned PDF falls back Groq Vision -> Gemini Vision -> RapidOCR in exact order
+        # 2a. Scanned PDF tries local RapidOCR first; high-confidence clear scan skips cloud Vision
         scanned_pdf = _make_pdf_bytes(None)
+        clear_ocr = "Verified income certificate annual family income Rs 120000"
+        with (
+            patch.object(rag_service, "_extract_image_with_groq_vision", new=AsyncMock()) as m_groq,
+            patch.object(rag_service, "_extract_image_with_gemini_vision", new=AsyncMock()) as m_gem,
+            patch.object(rag_service, "_extract_with_rapidocr", return_value=(clear_ocr, 0.91)) as m_rapid,
+        ):
+            txt, saved = await rag_service.extract_text_from_upload(
+                scanned_pdf, "clear_scan.pdf", "application/pdf"
+            )
+            assert txt == clear_ocr
+            assert saved == ""
+            assert m_rapid.call_count == 1
+            m_groq.assert_not_called()
+            m_gem.assert_not_called()
+
+        # 2b. Scanned PDF with sparse local RapidOCR falls back Groq Vision -> Gemini Vision
         with (
             patch.object(rag_service, "_extract_image_with_groq_vision", new=AsyncMock(return_value="")) as m_groq,
             patch.object(rag_service, "_extract_image_with_gemini_vision", new=AsyncMock(return_value="")) as m_gem,
             patch.object(rag_service, "_extract_with_rapidocr", return_value=("SCANNED OCR TEXT", 0.88)) as m_rapid,
         ):
-            txt, _ = await rag_service.extract_text_from_upload(
+            txt, saved = await rag_service.extract_text_from_upload(
                 scanned_pdf, "scan.pdf", "application/pdf"
             )
             assert txt == "SCANNED OCR TEXT"
+            assert saved == ""
+            assert m_rapid.call_count == 1
             assert m_groq.call_count == 1
             assert m_gem.call_count == 1
-            assert m_rapid.call_count == 1
 
         # 3. Image pairs Vision + RapidOCR and formats Low OCR Confidence when Vision empty & conf < 0.70
         png = _make_png_bytes()

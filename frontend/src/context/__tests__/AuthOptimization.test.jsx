@@ -535,4 +535,29 @@ describe("Phase 4C P1D-A — AuthContext & Request Optimization", () => {
       expect(screen.getByRole("button", { name: /re-evaluate all/i })).not.toBeDisabled()
     );
   });
+
+  it("re-hydrates HttpOnly cookie session on page reload when session marker exists without in-memory token", async () => {
+    // Simulate a reloaded browser tab: HttpOnly cookie exists server-side and non-secret
+    // session marker is in localStorage, while in-memory bearer token is null.
+    window.localStorage.setItem("vidyasetu.session_active", "1");
+    expect(getToken()).toBeNull();
+
+    authService.me.mockResolvedValue({
+      data: { user_id: "u-cookie", email: "cookie@example.com", citizen_id: "cit-cookie" },
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/dashboard"]}>
+        <AuthProvider>
+          <AuthGate>
+            <div>Authenticated Cookie Child</div>
+          </AuthGate>
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText("Authenticated Cookie Child")).toBeInTheDocument();
+    expect(authService.me).toHaveBeenCalledTimes(1);
+    expect(getStoredCitizenId()).toBe("cit-cookie");
+  });
 });

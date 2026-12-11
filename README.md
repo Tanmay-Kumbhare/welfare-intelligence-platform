@@ -15,7 +15,7 @@ An AI-based welfare scheme eligibility and citizen benefit matching engine. Citi
 ```
 welfare-intelligence-platform/
 ├── backend/
-│   ├── alembic/versions/      # 17 additive migrations (0001 -> 0017)
+│   ├── alembic/versions/      # 28 additive migrations (0001 -> 0028_security_rls_policies)
 │   ├── app/
 │   │   ├── api/v1/            # REST endpoints (auth, citizens, schemes, forms, chat...)
 │   │   ├── auth/              # password hashing, OAuth, sessions
@@ -69,7 +69,7 @@ welfare-intelligence-platform/
 - `DIGILOCKER_CLIENT_ID`, `DIGILOCKER_CLIENT_SECRET`: (Optional) DigiLocker OAuth credentials.
 
 ### Frontend (`frontend/.env`)
-- `VITE_API_URL`: Backend API endpoint (e.g. `http://localhost:8000/api/v1`).
+- `VITE_API_URL`: Leave **unset** in local dev so Vite proxies `/api` -> `http://localhost:8000` (same-origin for HttpOnly refresh cookies). Set to the deployed backend API URL (e.g. `https://<api>.onrender.com/api/v1`) only in cross-origin production builds.
 
 ---
 
@@ -214,7 +214,7 @@ Useful commands:
 
 ```bash
 alembic current        # which revision the DB is at
-alembic heads          # should show exactly ONE head: 0007_oauth_and_linking
+alembic heads          # should show exactly ONE head: 0028_security_rls_policies
 alembic downgrade -1   # roll back one step (dev only)
 ```
 
@@ -248,7 +248,7 @@ There is no need to install psycopg2.
 
 **`Multiple head revisions are present`**
 Two migrations share the same `down_revision`. `alembic heads` should show only
-`0007_oauth_and_linking`. If a teammate pulled a renamed migration while your DB was
+`0028_security_rls_policies`. If a teammate pulled a renamed migration while your DB was
 stamped with the old ID, realign with:
 ```bash
 alembic stamp 0006          # point at the revision your schema actually has
@@ -279,8 +279,15 @@ history.
 
 ---
 
+## Deployment & CI/CD
+
+- **CI Pipeline (`.github/workflows/ci.yml`)**: Runs frontend unit tests (`npx vitest run`) + production build (`npm run build`), plus backend Alembic migrations (`alembic upgrade head`), seed scripts, and pytest suites against `pgvector/pgvector:pg16` + `redis:7-alpine`.
+- **Render + Vercel**: See [`render.yaml`](render.yaml) (Docker backend with PyMuPDF + Tesseract OCR + RapidOCR + FastEmbed `BAAI/bge-small-en-v1.5`, `AUTH_COOKIE_SAMESITE=none`, `AUTH_COOKIE_SECURE=true`) and [`frontend/vercel.json`](frontend/vercel.json). Note that on Render/Vercel cross-origin deployments, `CORS_ORIGINS` must list the exact frontend origin and `VITE_API_URL` must point to the deployed backend `/api/v1` URL.
+
+---
+
 ## Team & workflow
 
 - `main` is the stable branch; feature branches merge via PR.
-- Before pushing: `npm run build` (frontend) and `python -m pytest tests/test_auth_system.py -q` (backend) must pass.
+- Before pushing: `npx vitest run && npm run build` (frontend) and `pytest` (backend) must pass, and CI in `.github/workflows/ci.yml` must remain green.
 - Never commit `.env`, `venv/`, `.venv/`, or `node_modules/`.

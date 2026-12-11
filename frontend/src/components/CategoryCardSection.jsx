@@ -149,12 +149,12 @@ export default function CategoryCardSection({ schemes, schemesWithRules }) {
                 src={cat.image}
                 alt={catTitle}
                 loading="lazy"
-                className="absolute inset-0 h-full w-full object-cover object-[center_25%] group-hover:scale-105 transition-transform duration-300 ease-out brightness-[0.85]"
+                className="absolute inset-0 h-full w-full object-cover object-center group-hover:scale-105 transition-transform duration-300 ease-out"
               />
 
-              {/* Gradient overlay for readability */}
+              {/* Bottom gradient overlay for text readability while keeping illustrations bright */}
               <div
-                className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent"
+                className="absolute inset-0 bg-gradient-to-t from-[#0B2C52]/95 via-[#0B2C52]/45 via-45% to-transparent"
                 aria-hidden="true"
               />
 

@@ -56,8 +56,18 @@ export default function CitizenTypeSelector({ schemesWithRules, lensesOnly = fal
             className="text-start bg-paper-raised border border-line rounded-xl p-4 shadow-[0_1px_3px_rgba(15,30,54,0.04)] hover:border-[#B4691E] hover:-translate-y-0.5 hover:shadow-sm transition-all focus-visible:outline-none group flex flex-col"
           >
             <div className="flex items-center justify-between gap-2 mb-2">
-              <span className="inline-flex items-center justify-center h-9 w-9 rounded-lg bg-[#0B2C52]/8 text-[#0B2C52]">
-                <Icon className="h-5 w-5" />
+              <span className="inline-flex items-center justify-center h-9 w-9 rounded-lg bg-[#0B2C52]/8 text-[#0B2C52] overflow-hidden">
+                {type.value === "gender" ? (
+                  <img
+                    src="/womens-spotlight.webp"
+                    alt=""
+                    aria-hidden="true"
+                    loading="lazy"
+                    className="h-9 w-9 object-cover object-top"
+                  />
+                ) : (
+                  <Icon className="h-5 w-5" />
+                )}
               </span>
               <ArrowRight
                 className="h-4 w-4 text-ink-soft opacity-60 group-hover:opacity-100 group-hover:text-[#B4691E] group-hover:translate-x-0.5 rtl:rotate-180 transition-all"

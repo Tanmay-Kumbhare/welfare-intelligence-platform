@@ -62,7 +62,5 @@ rewriting, regressing, or inventing parts of it.
   tests in `backend/tests/`, seeds in `backend/seed_data/`.
 - Frontend: `frontend/src/pages/CheckEligibilityPage.jsx` (dynamic form),
   `frontend/src/components/forms/`, API client `frontend/src/services/api.js`.
-- DB state helpers: `backend/scripts/verify_db_state.py`,
-  `backend/scripts/verify_api_live.py`.
 - Local backend venv: `backend/.venv/Scripts/python.exe` (Windows);
   run pytest from `backend/`.

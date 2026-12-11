@@ -6,11 +6,14 @@ import { getStoredCitizenId } from "../../utils/citizenStorage";
 import { Maximize2, Minimize2, Volume2, Square } from "lucide-react";
 
 function highlightSpokenWord(text, activeWord) {
-  const word = String(activeWord || "").trim();
-  if (!word) return text;
-  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return String(text).split(new RegExp(`(${escaped})`, "ig")).map((part, idx) =>
-    part.toLocaleLowerCase() === word.toLocaleLowerCase()
+  const terms = String(activeWord || "").trim().split(/\s+/u).filter(Boolean);
+  if (!terms.length) return text;
+  const escapedTerms = terms
+    .sort((left, right) => right.length - left.length)
+    .map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const activeTerms = new Set(terms.map((term) => term.toLocaleLowerCase()));
+  return String(text).split(new RegExp(`(${escapedTerms.join("|")})`, "giu")).map((part, idx) =>
+    activeTerms.has(part.toLocaleLowerCase())
       ? <mark key={`spoken-${idx}`} className="rounded bg-amber-200 text-amber-950 px-0.5">{part}</mark>
       : part
   );
@@ -34,6 +37,45 @@ const WELCOME_MESSAGES = {
 
 function getWelcomeMessage(language) {
   return WELCOME_MESSAGES[language] || WELCOME_MESSAGES.en;
+}
+
+function splitSpeechIntoChunks(text, maxLength = 180) {
+  const source = String(text || "").trim();
+  if (!source) return [];
+  const sentences = typeof Intl.Segmenter === "function"
+    ? [...new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(source)].map((part) => part.segment)
+    : source.match(/[^.!?।॥]+[.!?।॥]?/gu) || [source];
+  const chunks = [];
+  let current = "";
+  const flush = () => {
+    if (current.trim()) chunks.push(current.trim());
+    current = "";
+  };
+
+  for (const sentence of sentences) {
+    const value = sentence.trim();
+    if (!value) continue;
+    if (value.length <= maxLength && `${current} ${value}`.trim().length <= maxLength) {
+      current = `${current} ${value}`.trim();
+      continue;
+    }
+    flush();
+    if (value.length <= maxLength) {
+      current = value;
+      continue;
+    }
+    let piece = "";
+    for (const word of value.split(/\s+/u)) {
+      if (piece && `${piece} ${word}`.length > maxLength) {
+        chunks.push(piece);
+        piece = "";
+      }
+      piece = `${piece} ${word}`.trim();
+    }
+    current = piece;
+  }
+  flush();
+  return chunks;
 }
 
 const CHAT_HISTORY_KEY = "vidyasetu.chat.history.v1";
@@ -310,6 +352,7 @@ export default function ChatWidget() {
   const [listening, setListening] = useState(false);
   const [speakingIndex, setSpeakingIndex] = useState(null);
   const [speakingWord, setSpeakingWord] = useState("");
+  const [speakingPhrase, setSpeakingPhrase] = useState("");
   const [messages, setMessages] = useState(() => loadChatHistory(language));
   const [panelRect, setPanelRect] = useState(loadPanelRect);
   const endRef = useRef(null);
@@ -319,6 +362,7 @@ export default function ChatWidget() {
   const widgetRef = useRef(null);
   const panelRef = useRef(null);
   const resizeRef = useRef(null);
+  const speechRunRef = useRef(0);
 
   useEffect(() => {
     try {
@@ -401,6 +445,7 @@ export default function ChatWidget() {
   useEffect(() => {
     return () => {
       recognitionRef.current?.stop();
+      speechRunRef.current += 1;
       window.speechSynthesis?.cancel();
     };
   }, []);
@@ -409,9 +454,11 @@ export default function ChatWidget() {
     if (!open) return undefined;
     const handleOutsidePointer = (event) => {
       if (!widgetRef.current?.contains(event.target) && !previewItem) {
+        speechRunRef.current += 1;
         window.speechSynthesis?.cancel();
         setSpeakingIndex(null);
         setSpeakingWord("");
+        setSpeakingPhrase("");
         setOpen(false);
       }
     };
@@ -419,36 +466,95 @@ export default function ChatWidget() {
     return () => document.removeEventListener("pointerdown", handleOutsidePointer);
   }, [open, previewItem]);
 
-  const toggleSpeech = (message, messageIndex) => {
+  const toggleSpeech = async (message, messageIndex) => {
     if (!window.speechSynthesis || typeof window.SpeechSynthesisUtterance !== "function") {
       return;
     }
     if (speakingIndex === messageIndex) {
+      speechRunRef.current += 1;
       window.speechSynthesis.cancel();
       setSpeakingIndex(null);
       setSpeakingWord("");
+      setSpeakingPhrase("");
       return;
     }
+    const runId = speechRunRef.current + 1;
+    speechRunRef.current = runId;
     window.speechSynthesis.cancel();
     setSpeakingWord("");
+    setSpeakingPhrase("");
     const speechText = String(message || "")
         .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1")
         .replace(/[#*_`>|]/g, " ")
         .replace(/\s+/g, " ")
         .trim();
-    const utterance = new window.SpeechSynthesisUtterance(speechText);
-    const voiceLanguage = { en: "en-IN", hi: "hi-IN", mr: "mr-IN", bn: "bn-IN", ta: "ta-IN", te: "te-IN", gu: "gu-IN", kn: "kn-IN", ml: "ml-IN", pa: "pa-IN", or: "or-IN", ur: "ur-IN" };
-    utterance.lang = voiceLanguage[language] || language || navigator.language || "en-IN";
-    utterance.onstart = () => setSpeakingIndex(messageIndex);
-    utterance.onboundary = (event) => {
-      if (event.name !== "word") return;
-      const start = speechText.lastIndexOf(" ", event.charIndex) + 1;
-      const word = speechText.slice(start).match(/^[\p{L}\p{N}_'-]+/u)?.[0] || "";
-      setSpeakingWord(word);
+    const languageTag = {
+      en: "en-IN", hi: "hi-IN", mr: "mr-IN", gu: "gu-IN", bn: "bn-IN",
+      as: "as-IN", kn: "kn-IN", ml: "ml-IN", or: "or-IN", pa: "pa-IN",
+      ta: "ta-IN", te: "te-IN", ur: "ur-IN",
+    }[language] || `${language}-IN`;
+    const voiceBase = languageTag.split("-")[0].toLowerCase();
+    const findVoice = (voices) => voices.find((item) => item.lang?.toLowerCase() === languageTag.toLowerCase())
+      || voices.find((item) => item.lang?.split("-")[0].toLowerCase() === voiceBase);
+    let voice = findVoice(window.speechSynthesis.getVoices());
+    if (!voice && typeof window.speechSynthesis.addEventListener === "function") {
+      await new Promise((resolve) => {
+        let timer;
+        const finish = () => {
+          window.clearTimeout(timer);
+          window.speechSynthesis.removeEventListener("voiceschanged", finish);
+          resolve();
+        };
+        window.speechSynthesis.addEventListener("voiceschanged", finish, { once: true });
+        timer = window.setTimeout(finish, 600);
+      });
+      if (speechRunRef.current !== runId) return;
+      voice = findVoice(window.speechSynthesis.getVoices());
+    }
+    const chunks = splitSpeechIntoChunks(speechText);
+    if (!chunks.length) return;
+
+    const speakChunk = (chunkIndex) => {
+      if (speechRunRef.current !== runId) return;
+      const chunk = chunks[chunkIndex];
+      const utterance = new window.SpeechSynthesisUtterance(chunk);
+      utterance.lang = languageTag;
+      if (voice) utterance.voice = voice;
+      utterance.onstart = () => {
+        setSpeakingIndex(messageIndex);
+        setSpeakingWord("");
+        setSpeakingPhrase(chunk);
+      };
+      utterance.onboundary = (event) => {
+        if (event.name !== "word" || !Number.isFinite(event.charIndex)) return;
+        const word = chunk.slice(event.charIndex).match(/^[\p{L}\p{N}_'-]+/u)?.[0];
+        if (word) setSpeakingWord(word);
+      };
+      utterance.onend = () => {
+        if (speechRunRef.current !== runId) return;
+        if (chunkIndex + 1 < chunks.length) {
+          window.setTimeout(() => speakChunk(chunkIndex + 1), 60);
+        } else {
+          setSpeakingIndex(null);
+          setSpeakingWord("");
+          setSpeakingPhrase("");
+        }
+      };
+      utterance.onerror = (event) => {
+        if (speechRunRef.current !== runId || ["canceled", "interrupted"].includes(event.error)) return;
+        if (chunkIndex + 1 < chunks.length) {
+          window.setTimeout(() => speakChunk(chunkIndex + 1), 120);
+        } else {
+          setSpeakingIndex(null);
+          setSpeakingWord("");
+          setSpeakingPhrase("");
+        }
+      };
+      window.speechSynthesis.speak(utterance);
     };
-    utterance.onend = () => { setSpeakingIndex(null); setSpeakingWord(""); };
-    utterance.onerror = () => { setSpeakingIndex(null); setSpeakingWord(""); };
-    window.speechSynthesis.speak(utterance);
+
+    setSpeakingIndex(messageIndex);
+    speakChunk(0);
   };
 
   useEffect(() => {
@@ -656,9 +762,11 @@ export default function ChatWidget() {
               <button
                 type="button"
                 onClick={() => {
+                  speechRunRef.current += 1;
                   window.speechSynthesis?.cancel();
                   setSpeakingIndex(null);
                   setSpeakingWord("");
+                  setSpeakingPhrase("");
                   setOpen(false);
                 }}
                 className="text-amber-100 hover:text-white text-lg leading-none px-1"
@@ -704,7 +812,10 @@ export default function ChatWidget() {
                   <div>
                     {m.role === "user"
                       ? m.content
-                      : renderFormattedMessage(m.content, speakingIndex === idx ? speakingWord : "")}
+                      : renderFormattedMessage(
+                          m.content,
+                          speakingIndex === idx ? (speakingWord || speakingPhrase) : ""
+                        )}
                   </div>
                   {m.role === "assistant" && m.content && (
                     <button

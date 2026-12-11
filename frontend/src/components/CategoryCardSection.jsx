@@ -123,8 +123,7 @@ export default function CategoryCardSection({ schemes, schemesWithRules }) {
         </div>
       </div>
 
-      <div className="w-screen relative left-1/2 -translate-x-1/2">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-0">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {CATEGORIES.map((cat) => {
           const Icon = cat.icon;
           const count = getSchemeCount(cat);
@@ -143,7 +142,7 @@ export default function CategoryCardSection({ schemes, schemesWithRules }) {
                   navigate(cat.targetUrl);
                 }
               }}
-              className="group relative overflow-hidden rounded-none border-0 bg-ink text-white cursor-pointer transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent aspect-[16/10] flex flex-col justify-end p-5 sm:p-6"
+              className="group relative overflow-hidden rounded-xl border border-line shadow-[0_1px_3px_rgba(15,30,54,0.08)] bg-ink text-white cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent aspect-[16/10] flex flex-col justify-end p-5"
             >
               {/* Background Image with lazy loading */}
               <img
@@ -185,7 +184,6 @@ export default function CategoryCardSection({ schemes, schemesWithRules }) {
           );
         })}
         </div>
-      </div>
     </section>
   );
 }

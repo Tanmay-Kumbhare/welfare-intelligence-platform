@@ -24,9 +24,12 @@ const CITIZEN_TYPES = [
   { kind: "profile", value: "GENERAL", labelKey: "ctype.general", blurbKey: "ctype.general_blurb", label: "General Citizen", icon: User, blurb: "Income & category-based schemes" },
 ];
 
-export default function CitizenTypeSelector({ schemesWithRules }) {
+export default function CitizenTypeSelector({ schemesWithRules, lensesOnly = false }) {
   const { t } = useLanguage();
   const navigate = useNavigate();
+  const visibleTypes = lensesOnly
+    ? CITIZEN_TYPES.filter((type) => type.kind === "lens")
+    : CITIZEN_TYPES;
 
   const handleSelect = (type) => {
     if (type.kind === "profile") {
@@ -37,8 +40,8 @@ export default function CitizenTypeSelector({ schemesWithRules }) {
   };
 
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-      {CITIZEN_TYPES.map((type) => {
+    <div className={lensesOnly ? "grid grid-cols-2 lg:grid-cols-4 gap-3" : "grid grid-cols-2 sm:grid-cols-3 gap-3"}>
+      {visibleTypes.map((type) => {
         const Icon = type.icon;
         const count = schemesWithRules
           ? type.kind === "profile"

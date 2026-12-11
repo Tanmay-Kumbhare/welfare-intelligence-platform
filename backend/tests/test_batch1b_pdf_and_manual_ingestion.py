@@ -184,7 +184,7 @@ def test_raw_resource_url_dedup_update_and_legacy_fallback(
 
     fetched_urls: list[str] = []
 
-    async def fake_fetch(url: str):
+    async def fake_fetch(url: str, **_kwargs):
         fetched_urls.append(url)
         return ingestion_service.FetchResult(
             content=f"<html>body for {url}</html>",
@@ -317,7 +317,7 @@ def test_url_fetched_pdf_persists_file_checksum_and_extracted_text(
     url_digital = f"https://pdf-{marker}.maharashtra.gov.in/docs/GR-Digital.pdf"
     url_scanned = f"https://pdf-{marker}.maharashtra.gov.in/docs/GR-Scanned.pdf"
 
-    async def fake_fetch(url: str):
+    async def fake_fetch(url: str, **_kwargs):
         payload = real_pdf if url == url_digital else scanned_stub_pdf
         return ingestion_service.FetchResult(
             content="",

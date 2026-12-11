@@ -4112,7 +4112,6 @@ async def admin_submit_manual_official_text(
         after={
             **(source_document_state(document) or {}),
             "ingestion_mode": document.ingestion_mode,
-            "discovery_candidate_id": str(candidate.candidate_id),
         },
     )
 
@@ -4133,7 +4132,7 @@ async def admin_submit_manual_official_text(
         "processing_status": document.processing_status,
         "char_length": len(body.raw_text.strip()),
         "retrieved_at": document.retrieved_at,
-        "discovery_candidate_id": candidate.candidate_id,
+        "discovery_candidate_id": None,
     }
 
 

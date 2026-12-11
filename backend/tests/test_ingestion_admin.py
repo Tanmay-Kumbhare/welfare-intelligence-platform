@@ -751,7 +751,7 @@ def test_manual_fetch_creates_items_evidence_counters_and_audit(
     _run(setup())
     source_id = state["source_id"]
 
-    async def fake_fetch(url):
+    async def fake_fetch(url, **_kwargs):
         if url == url_bad:
             raise ingestion_service.IngestionError(
                 "Source responded with HTTP 503",

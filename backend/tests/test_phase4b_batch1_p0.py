@@ -372,14 +372,14 @@ async def test_auth_me_and_citizen_ownership_query_counts_and_security():
 
             event.listen(app_engine.sync_engine, "before_cursor_execute", _capture)
             try:
-                # 1. GET /auth/me: 1 session+user query + 1 lean citizen ownership query (no roles/subprofile/education joins)
+                # 1. GET /auth/me: session+user, role lookup, and lean citizen ownership query (no subprofile/education joins)
                 sql_log.clear()
                 r_me = await client.get("/api/v1/auth/me", headers=headers_a)
                 assert r_me.status_code == 200
                 assert r_me.json()["citizen_id"] == str(cit_a_id)
                 assert len(sql_log) <= 3, f"/auth/me ran {len(sql_log)} queries: {sql_log}"
                 joined_sql = " ".join(sql_log).lower()
-                assert "tbl_user_role" not in joined_sql
+                assert "tbl_user_role" in joined_sql
                 assert "tbl_education_record" not in joined_sql
                 assert "tbl_demographic_profile" not in joined_sql
 

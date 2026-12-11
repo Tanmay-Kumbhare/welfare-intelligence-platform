@@ -83,7 +83,7 @@ function splitSpeechIntoChunks(text, maxLength = 180) {
 
 const CHAT_HISTORY_KEY = "vidyasetu.chat.history.v1";
 const CHAT_PANEL_KEY = "vidyasetu.chat.panel.v1";
-const SPEECH_RATE = 1.2;
+const SPEECH_RATE = 1;
 
 function loadChatHistory(language) {
   const welcome = [{ role: "assistant", content: getWelcomeMessage(language), sources: [], isWelcome: true }];
@@ -463,6 +463,14 @@ export default function ChatWidget() {
       setSpeechStatus(error.message || "Could not prepare the speech model.");
     });
   }, [language, ensureIndicSpeechWorker]);
+
+  // Warm the speech model while the user is using the chat, instead of making
+  // the first speaker-button press wait for model initialization/download.
+  useEffect(() => {
+    if (!open) return;
+    const supported = ["en", "hi", "mr", "gu", "bn", "kn", "ml", "or", "pa", "ta", "te"];
+    if (supported.includes(language)) ensureIndicSpeechWorker().catch(() => {});
+  }, [open, language, ensureIndicSpeechWorker]);
 
   useEffect(() => {
     try {

@@ -1,14 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40" fill="none">
-  <!-- Base Shield / Foundation -->
-  <rect x="0" y="0" width="40" height="40" rx="8" fill="#16233d"/>
-  <!-- Golden Bridge Arch -->
-  <path d="M6 28 C12 18, 28 18, 34 28" stroke="#b5772a" stroke-width="3" stroke-linecap="round" fill="none"/>
-  <path d="M10 28 C15 22, 25 22, 30 28" stroke="#f0e1cb" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="2 2" fill="none"/>
-  <!-- Rising Sun / Knowledge Rays -->
-  <circle cx="20" cy="18" r="4.5" fill="#b5772a"/>
-  <path d="M20 7 L20 10 M12 12 L14 14 M28 12 L26 14" stroke="#f0e1cb" stroke-width="1.75" stroke-linecap="round"/>
-  <!-- Pillar Foundations -->
-  <rect x="7" y="27" width="3" height="6" rx="1" fill="#b5772a"/>
-  <rect x="30" y="27" width="3" height="6" rx="1" fill="#b5772a"/>
-  <rect x="18.5" y="27" width="3" height="6" rx="1" fill="#b5772a"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" fill="none">
+  <rect width="48" height="48" rx="10" fill="#FFFFFF"/>
+  <g transform="translate(2.5, 4.5) scale(0.57)">
+    <circle cx="17" cy="14" r="3.9" fill="#F58220"/>
+    <path d="M8.5 28.5 C10 21.5, 14 19, 17.5 19 C20.5 19, 23 20.5, 24.5 23.2 C20.5 24, 14.5 26, 8.5 28.5 Z" fill="#F58220"/>
+    <circle cx="59" cy="14" r="3.9" fill="#138808"/>
+    <path d="M67.5 28.5 C66 21.5, 62 19, 58.5 19 C55.5 19, 53 20.5, 51.5 23.2 C55.5 24, 61.5 26, 67.5 28.5 Z" fill="#138808"/>
+    <circle cx="38" cy="10" r="5.3" fill="#0B2C52"/>
+    <path d="M23.5 25 C26.5 18.2, 32 16, 38 16 C44 16, 49.5 18.2, 52.5 25 C47.5 23.5, 42.8 22.8, 38 22.8 C33.2 22.8, 28.5 23.5, 23.5 25 Z" fill="#0B2C52"/>
+    <path d="M3 37.5 C18 22.5, 58 22.5, 73 37.5 C57.5 27.5, 18.5 27.5, 3 37.5 Z" fill="#0B2C52"/>
+    <rect x="16" y="31" width="3.2" height="11.5" rx="0.6" fill="#0B2C52"/>
+    <rect x="28.5" y="28.5" width="3.4" height="11.5" rx="0.6" fill="#0B2C52"/>
+    <rect x="44" y="28.5" width="3.4" height="11.5" rx="0.6" fill="#0B2C52"/>
+    <rect x="56.5" y="31" width="3.2" height="8.5" rx="0.6" fill="#0B2C52"/>
+    <path d="M11 49.5 C27 40.5, 47 37.5, 68 38.2 C48 40.2, 30 43.8, 13.5 51.2 Z" fill="#F58220"/>
+    <path d="M24 51.5 C38 45, 52 42, 65 42 C53 44.2, 40.5 47.4, 27 52.8 Z" fill="#138808"/>
+  </g>
 </svg>

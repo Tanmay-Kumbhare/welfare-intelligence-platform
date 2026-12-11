@@ -166,7 +166,7 @@ export default function Header() {
           <img
             src="/vidyasetu-logo.svg"
             alt="VidyaSetu - Welfare Intelligence Platform"
-            className="h-8 sm:h-9 w-auto object-contain"
+            className="h-9 sm:h-10 w-auto object-contain"
           />
         </NavLink>
 

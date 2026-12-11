@@ -9,7 +9,6 @@ import {
   AlertCircle,
   Clock,
   HelpCircle,
-  CheckCircle,
   FileText,
   ChevronDown,
   ChevronUp,
@@ -185,21 +184,9 @@ export default function ProfileAuditAlert({ citizenId, className = "" }) {
   const { summary, issues = [] } = data;
   const isHealthy = summary.is_healthy && (summary.total_issues === 0 || issues.length === 0);
 
-  // If completely healthy, show a clean, reassuring notice
+  // A healthy audit is the normal state; only surface it when there is something to review.
   if (isHealthy) {
-    return (
-      <Card className={`mb-6 border-ok/30 bg-ok-tint/10 ${className}`}>
-        <div className="flex items-start gap-3">
-          <CheckCircle className="h-5 w-5 text-ok flex-shrink-0 mt-0.5" />
-          <div>
-            <h3 className="font-medium text-ink text-sm">{t("audit.healthy_title")}</h3>
-            <p className="text-xs text-ink-soft mt-1">
-              {summary.summary_message || t("audit.healthy_default")}
-            </p>
-          </div>
-        </div>
-      </Card>
-    );
+    return null;
   }
 
   // Group issues by category for clear presentation

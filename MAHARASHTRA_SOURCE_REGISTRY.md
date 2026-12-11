@@ -1,9 +1,9 @@
-# Maharashtra Source Registry — Design Inventory (Phase 3B Pre-Work)
+# Maharashtra Source Registry — Historical Design Inventory
 
-> **Status:** Design-only documentation. No ingestion pipeline, scrapers, migrations, or application code are implemented by this document.
+> **Historical design inventory, dated 2026-10-03.** It records a proposed source list and pre-implementation workflow. Source ingestion and review capabilities have since been added; this file is not an active implementation plan or verified current registry. Re-check every URL and source record in the admin application before use.
 > **Scope:** Proposed `tbl_scheme_source` / `tbl_scheme_source_resource` seed inventory for Government of Maharashtra welfare schemes.
 > **Verification:** Every URL below was verified via live web search on **2026-10-03**. No URLs are invented; anything unverified is explicitly marked `UNVERIFIED` and excluded from the registry until confirmed.
-> **Related docs:** `PHASE_3B_TO_3F_IMPLEMENTATION_SPEC.md` (schema spec), `PHASE_3A_SCHEME_ARCHITECTURE_AUDIT.md` (audit), `PROJECT_STATE.md` (implementation state).
+> **Current status:** See [PROJECT_STATE.md](PROJECT_STATE.md) and the current backend/admin implementation. The older phase specification and architecture audit referenced in the original inventory are not in this repository.
 
 ---
 

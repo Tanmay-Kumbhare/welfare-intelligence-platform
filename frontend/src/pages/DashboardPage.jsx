@@ -141,29 +141,48 @@ export default function DashboardPage() {
   const previewSchemeMap = new Map((translatedPreviewSchemes || []).map((s) => [s.scheme_id, s]));
   const docProgressPct = reqDocs > 0 ? Math.round((validDocs / reqDocs) * 100) : 0;
   const profileStepScore = (isProfileComplete ? 50 : 25) + (recommendations ? 25 : 0) + Math.round((docProgressPct / 100) * 25);
+  const eligibleCount = recommendations?.eligible_count ?? recommendations?.eligible_schemes?.length ?? 0;
+  const needsInfoCount = recommendations?.information_needed_count ?? recommendations?.information_needed_schemes?.length ?? 0;
+  const ineligibleCount = recommendations?.ineligible_count ?? recommendations?.ineligible_schemes?.length ?? 0;
 
   return (
     <div className="max-w-6xl mx-auto">
-      <header className="mb-6 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 border-b border-line pb-5">
+      <header className="mb-5 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-5 rounded-xl bg-[#0B2C52] text-white px-5 py-6 sm:px-7 sm:py-7 shadow-sm">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-semibold mb-1">
+          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-amber-200 mb-2">{t("dash.dashboard_label", "Your welfare overview")}</p>
+          <h1 className="text-2xl sm:text-3xl font-semibold text-white mb-1">
             {t("dash.welcome_back", { name: citizen.full_name || t("dash.citizen_fallback") })}
           </h1>
-          <p className="text-sm text-ink-soft">{t("dash.summary_sub")}</p>
+          <p className="text-sm text-white/80 mb-0">{t("dash.summary_sub")}</p>
         </div>
-        <div className="w-full sm:w-64 shrink-0 bg-surface-soft border border-line rounded-sm p-3">
-          <div className="flex items-center justify-between text-xs font-medium text-ink mb-1.5">
+        <div className="w-full sm:w-64 shrink-0 bg-white/10 border border-white/20 rounded-lg p-3.5">
+          <div className="flex items-center justify-between text-xs font-medium text-white mb-2">
             <span>{t("dash.overall_completion")}</span>
-            <span className="font-mono text-accent-ink">{profileStepScore}%</span>
+            <span className="font-mono text-amber-200">{profileStepScore}%</span>
           </div>
-          <div className="w-full h-2 bg-line/60 rounded-full overflow-hidden">
+          <div className="w-full h-2 bg-white/20 rounded-full overflow-hidden">
             <div
-              className="h-full bg-accent transition-all duration-300"
+              className="h-full bg-amber-300 transition-all duration-300"
               style={{ width: `${profileStepScore}%` }}
             />
           </div>
         </div>
       </header>
+
+      <section aria-label={t("dash.summary_sub")} className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
+        {[
+          { label: t("dash.eligible_schemes_metric", "Eligible schemes"), value: eligibleCount, tone: "text-ok-ink", hint: t("dash.eligible", "Eligible") },
+          { label: t("dash.needs_information_metric", "Need more information"), value: needsInfoCount, tone: "text-accent-ink", hint: t("dash.chart_insufficient", "More details needed") },
+          { label: t("dash.not_eligible_metric", "Not eligible"), value: ineligibleCount, tone: "text-ink", hint: t("dash.chart_ineligible", "Not eligible") },
+          { label: t("dash.documents_pending_metric", "Documents to review"), value: notUploaded + invalidDocs + reviewDocs, tone: "text-accent-ink", hint: t("dash.document_status", "Document status") },
+        ].map((metric) => (
+          <Card key={metric.label} className="border-line bg-paper-raised p-4 sm:p-5">
+            <p className="text-xs sm:text-sm text-ink-soft mb-2">{metric.label}</p>
+            <p className={`text-3xl font-semibold tabular-nums mb-1 ${metric.tone}`}>{metric.value}</p>
+            <p className="text-xs text-ink-soft mb-0">{metric.hint}</p>
+          </Card>
+        ))}
+      </section>
 
       {/* Quick Actions & Category Navigation */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
@@ -195,19 +214,6 @@ export default function DashboardPage() {
           <Settings className="h-4 w-4 text-accent-ink shrink-0" aria-hidden="true" />
           <span className="truncate">{t("nav.profile")}</span>
         </Link>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2 mb-6">
-        <span className="text-xs font-medium text-ink-soft me-1">{t("explore.category_label")}:</span>
-        {["EDUCATION", "AGRICULTURE", "HEALTHCARE", "HOUSING", "PENSION", "EMPLOYMENT"].map((cat) => (
-          <Link
-            key={cat}
-            to={`/explore?category=${cat}`}
-            className="text-xs px-2.5 py-1 rounded-full border border-line bg-paper-raised text-ink hover:border-accent hover:bg-accent-tint/50 transition-colors"
-          >
-            {t(`explore.cat.${cat}`, cat)}
-          </Link>
-        ))}
       </div>
 
       {/* Profile Conflict and Stale Fact Audit Alert */}

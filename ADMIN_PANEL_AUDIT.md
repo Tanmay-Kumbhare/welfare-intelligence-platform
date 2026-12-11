@@ -1,4 +1,11 @@
-# VidyaSetu — Current Admin Panel Audit (Ground Truth)
+# VidyaSetu — Historical Admin Panel Audit
+
+> **Historical snapshot, not current ground truth.** Audited on 2026-10-19
+> against branch `feat/admin-ingestion` at `9dbd2cf`. Later work added source
+> ingestion/review, candidate extraction and publishing workflows. Statements
+> below such as “not implemented” and its roadmap describe only that audit date.
+> For the current baseline, inspect `backend/app/api/v1/admin.py`, the admin
+> frontend, and [PROJECT_STATE.md](PROJECT_STATE.md).
 
 **Audited:** 2026-10-19 · **Branch:** `feat/admin-ingestion` · **HEAD:** `9dbd2cf` (docs: document source registry and ingestion foundation)
 **Scope:** read-only inspection of the admin panel as it exists in code, plus one read-only SQL count against the dev database.
@@ -558,7 +565,7 @@ All 53 routes in `backend/app/api/v1/admin.py`; `router = APIRouter(dependencies
 | `tbl_user_account` / ADMIN | 22 / 5 |
 | citizens / submissions / assessments | 253 / 201 / 420 |
 
-Seed inputs: `backend/seed_data/schemes.json` (7) + `schemes_extended.json` (13), merged idempotently by `backend/scripts/seed.py`. `PROJECT_STATE.md` still says "7 seeded schemes" — stale. Sources were partly seeded via the live API per `SOURCE_SEEDING_AUDIT_NOTE.md`.
+Seed inputs observed during this 2026-10-19 audit: `backend/seed_data/schemes.json` (7) + `schemes_extended.json` (13), merged idempotently by `backend/scripts/seed.py`. Source rows were partly entered through the API during that audit. The seed count is retained here as historical context; see `PROJECT_STATE.md` for the corrected current note. The separate source-seeding audit mentioned in the original note is not present in this repository.
 
 ---
 
@@ -672,7 +679,7 @@ Seed inputs: `backend/seed_data/schemes.json` (7) + `schemes_extended.json` (13)
 
 **Partially implemented:** rule provenance (no unlink, no document choice, no semantic check); ingestion (one URL, synchronous, snapshots only); verification (date only, no evidence/actor/history); users (roles only); dashboard (counts only).
 
-**Planned/documented, not implemented:** scheduled crawling, candidate extraction with human validation, publish workflow, immutable versions pinned to evaluations, published-rule DSL, tri-state eligibility, live-source-backed recommendations (`PROJECT_STATE.md` §12; `PHASE_3B_TO_3F_IMPLEMENTATION_SPEC.md`).
+**Deferred at the time of this audit:** scheduled crawling, candidate extraction with human validation, publishing workflow, immutable versions pinned to evaluations, published-rule DSL, tri-state eligibility, and live-source-backed recommendations. These are historical audit findings and some were implemented later; consult the current code and `PROJECT_STATE.md` §§9–15.
 
 ---
 

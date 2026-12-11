@@ -1,10 +1,10 @@
 # PROJECT_STATE.md — Welfare Intelligence Platform (VidyaSetu)
 
-**Status:** Integrated `origin/feat/integrated-documents` (Phase 3B–3D ingestion,
-structured extraction, multilingual NLP, AST rule/metadata candidates, review
-bundles, coordinated scheme publishing, and citizen document provenance) with
-security/RLS (`0028_security_rls_policies`), AES-256-GCM encryption, HttpOnly
-cookie persistence, offline i18n locale bundles, and RAG/OCR hardening on `main`.
+**Status:** This document records implementation and dated checkpoints. For the
+current shared baseline, use the checked-out branch and inspect the code. The
+application includes manual source ingestion and review, deterministic
+eligibility, citizen document upload/OCR, profile facts, RAG, and frontend
+localization. This file is not a release or verification guarantee.
 **Last updated:** 2026-12-11.
 
 This is the **authoritative implementation-state document**. Every future coding
@@ -44,8 +44,9 @@ React 19 + Vite + Tailwind v4 frontend.
 - Schemes: `tbl_scheme_master`, rule groups (`tbl_scheme_rule_group`),
   rules (`tbl_scheme_eligibility_rule`), documents
   (`tbl_scheme_document_master`), assessments (`tbl_eligibility_assessment`).
-- 7 seeded development schemes (`backend/seed_data/schemes.json`). These are
-  **seed data**, not government-ingested records.
+- 20 development seed scheme records across `schemes.json` (7) and
+  `schemes_extended.json` (13). These are **seed data**, not automatically
+  verified or government-ingested records.
 - Deterministic eligibility engine (`app/services/eligibility_engine.py`) with
   explainable per-rule evaluation details.
 - Recommendation service and results page (ranking over eligibility outcomes).
@@ -183,15 +184,17 @@ Structural DB round-trip reduction (tested, not latency-measured):
 - Assessment persistence: 7 sequential upserts → 1 batch upsert.
 - Route structure: ~16 SQL executions → 4.
 
-## 9. KNOWN LIMITATIONS
+## 9. KNOWN LIMITATIONS (current notes; verify against code when changing behavior)
 
 - **Authentication**: Email/Password, Google OAuth, and DigiLocker OAuth are
   implemented with unified UserAccount identity and SHA-256 session token hashing.
   Live OAuth requires provider client credentials configured in backend/.env.
-- **No live scheme ingestion.** All 7 schemes are seed data. Source tables
-  exist but nothing populates them yet.
-- **Document upload is not implemented** — the form's document questions are
-  availability flags only.
+- **No scheduled government-site crawler or external portal submission.**
+  Admins can manually ingest source material for review; this does not make
+  seed catalogue entries officially verified.
+- **Citizen document upload and OCR are implemented.** Uploads are scoped to
+  the authenticated citizen and use protected storage. OCR/extraction results
+  are assistance for review, not proof of document authenticity or eligibility.
 - Profile-audit freshness thresholds are operational heuristics, not official
   or statutory document-validity periods.
 - **Frozen v1 form** contains legacy questions that modern seed validation
@@ -231,17 +234,17 @@ branches (student / self-employed / unemployed / employed+farmer /
 retired+PwD / branch switch / required-enforcement / type-validation /
 ownership): 214 checks passed, 0 failed.
 
-## 11. Phase 3A — architecture findings (IMPLEMENTED as docs)
+## 11. Historical architecture notes
 
-`PHASE_3A_SCHEME_ARCHITECTURE_AUDIT.md` inventories the existing scheme/source/
-rule/document models and identifies the exact gaps for ingestion. Key
-findings: raw source content must be preserved verbatim; scheme master must
-hold only canonical curated fields; rule provenance must link every rule to
-its evidence; the engine must stay deterministic.
+The original Phase 3A audit file is not present in this repository. Its durable
+design principles are retained here: preserve source evidence, keep canonical
+scheme metadata curated, trace rules to evidence, and keep the eligibility
+engine deterministic.
 
-## 12. Phase 3B–3F — foundation and remaining work
+## 12. Source ingestion and recommendation capabilities
 
-`PHASE_3B_TO_3F_IMPLEMENTATION_SPEC.md` is the approved blueprint. Summary:
+The original Phase 3B–3F specification is not present in this repository and
+is not an active roadmap. Current code includes:
 
 - **3B — ingestion:** source registry, scheduled/manual fetch, raw snapshots,
   content extraction plumbing. No rule changes without review.
@@ -267,8 +270,8 @@ its evidence; the engine must stay deterministic.
   (`0023_rule_candidate_ast`), unified scheme candidate review bundles
   (`0024_scheme_candidate_linking`), and coordinated immutable scheme
   publication/rollback versions (`0025_scheme_publication_versions`).
-- **3E — fact registry + deterministic DSL:** rule DSL over the profile-fact
-  registry; engine consumes published DSL, remains explainable.
+- **Rule evaluation:** deterministic eligibility evaluation with explainable
+  outcomes, including insufficient-information status where inputs are missing.
 - **3F — recommendation intelligence:** ranking/explanation layer, separate
   from eligibility. Deterministic rule-match scoring, recommendation ranking,
   gap analysis, alternative-scheme suggestions, what-if simulation, and
@@ -276,21 +279,18 @@ its evidence; the engine must stay deterministic.
   stored eligibility outcomes; simulation is in-memory, and ranking remains a
   presentation layer.
 
-**Explicitly NOT IMPLEMENTED anywhere:** automated/scheduled background crawling
-(manual ingestion only), tri-state eligibility persisted via published-rule DSL
-only (tri-state eligibility evaluation and insights are active), and live
-external government portal submission.
+Automated/scheduled background crawling and live external government portal
+submission are not implemented. Source ingestion is a manual, admin-reviewed
+workflow. Tri-state eligibility outcomes and recommendation insights exist in
+the implementation; do not describe them as absent.
 
-## 13. Next step after this checkpoint
+## 13. Working from the current baseline
 
-1. Chunk 1 DB-backed regression verification is complete; the results and
-   the recurring environmental flake are recorded in §16.3. Long-suite runs
-   against Supabase sometimes drop pooled connections mid-test; any future
-   failing test must first be re-run solo before assuming a code defect.
-2. Chunk 2 (Chunk 2: existing admin list hardening — server-side pagination,
-   search, filters, sorting, list UX and dashboard accuracy) is recorded in §16.
-3. Continue **Phase 3B only** per `PHASE_3B_TO_3F_IMPLEMENTATION_SPEC.md` §4,
-   validating source snapshots and ingestion behavior before moving on.
+This section replaces the former Phase 3B-only instruction, which referred to
+an absent specification and was stale. Select the next task from current user
+requirements, inspect the relevant implementation, and update this status
+record when a durable capability or limitation changes. Checkpoint sections
+below are historical records, not a current task queue.
 
 ## 14. API surface (current)
 
@@ -330,6 +330,10 @@ require new additive Alembic migrations with working `upgrade()` and
 
 ---
 ## 16. CHECKPOINT — CHUNK 2: EXISTING ADMIN FEATURES HARDENING & LIST UX
+
+> Historical checkpoint from 2026-10-20. Its implementation status, test
+> results, and deferred-work lists describe that checkpoint, not the current
+> checkout. See §§9–15 for current notes.
 
 **Date:** 2026-10-20 · **Branch:** `feat/admin-ingestion` · **Status:** implemented and verified on the local checkout (nothing committed).
 

@@ -191,7 +191,7 @@ export default function AccessibilityToolbar() {
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-1 flex items-center justify-between gap-2 min-h-[32px]">
         <a
           href="#main-content"
-          className="sr-only lg:focus:not-sr-only items-center text-xs text-white/90 hover:text-white underline-offset-2 hover:underline focus:bg-accent focus:text-white focus:px-2 focus:py-0.5 focus:rounded-sm focus-visible:outline-2 focus-visible:outline-amber-300"
+          className="hidden lg:inline-flex items-center text-xs text-white/90 hover:text-white underline-offset-2 hover:underline focus:bg-accent focus:text-white focus:px-2 focus:py-0.5 focus:rounded-sm focus-visible:outline-2 focus-visible:outline-amber-300"
         >
           {t("a11y.skip_to_content", "Skip to main content")}
         </a>

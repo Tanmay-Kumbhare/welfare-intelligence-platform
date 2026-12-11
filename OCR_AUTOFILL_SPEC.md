@@ -1,5 +1,12 @@
 # OCR Document Auto-Fill Specification
 
+> **Design specification with implemented portions.** This document began as
+> a proposal; citizen document upload/OCR and profile OCR preview now exist in
+> the application. Treat API details here as design history and verify current
+> behavior in `backend/app/api/v1/documents.py`, its services, and
+> `frontend/src/components/profile/DocumentAutofillPanel.jsx` before relying on
+> a contract.
+
 This document defines the end-to-end architecture, API contract, structured extraction schemas, marksheet calculation rules, and edge-case handling for **stateless OCR document auto-fill** on the Profile Wizard (`/profile`).
 
 ---

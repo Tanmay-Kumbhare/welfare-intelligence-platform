@@ -3,8 +3,73 @@ import { useLanguage } from "../../i18n/LanguageContext";
 import { chatService } from "../../services/api";
 import { getUser } from "../../services/auth";
 import { getStoredCitizenId } from "../../utils/citizenStorage";
+import { Maximize2, Minimize2, Volume2, Square } from "lucide-react";
 
-function renderInlineTokens(text) {
+function highlightSpokenWord(text, activeWord) {
+  const word = String(activeWord || "").trim();
+  if (!word) return text;
+  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return String(text).split(new RegExp(`(${escaped})`, "ig")).map((part, idx) =>
+    part.toLocaleLowerCase() === word.toLocaleLowerCase()
+      ? <mark key={`spoken-${idx}`} className="rounded bg-amber-200 text-amber-950 px-0.5">{part}</mark>
+      : part
+  );
+}
+
+const WELCOME_MESSAGES = {
+  en: "Hello! I’m VidyaSetu AI. I can help you explore welfare schemes, understand eligibility, prepare required documents, and make sense of your results. What would you like help with?",
+  hi: "नमस्ते! मैं विद्यसेतु एआई हूँ। मैं सरकारी योजनाएँ खोजने, पात्रता समझने, ज़रूरी दस्तावेज़ जानने और आपके परिणाम समझने में मदद कर सकता हूँ। बताइए, आपको किस बारे में मदद चाहिए?",
+  mr: "नमस्कार! मी विद्यसेतू एआय आहे. सरकारी योजना शोधणे, पात्रता समजून घेणे, आवश्यक कागदपत्रे जाणून घेणे आणि निकाल समजावून सांगणे यासाठी मी मदत करू शकतो. तुम्हाला कशाबद्दल मदत हवी आहे?",
+  gu: "નમસ્તે! હું વિદ્યાસેતુ AI છું. સરકારી યોજનાઓ શોધવા, પાત્રતા સમજવા, જરૂરી દસ્તાવેજો જાણવા અને તમારા પરિણામો સમજવામાં હું મદદ કરી શકું છું. તમને શેમાં મદદ જોઈએ છે?",
+  bn: "নমস্কার! আমি বিদ্যাসেতু AI। সরকারি প্রকল্প খুঁজতে, যোগ্যতা বুঝতে, প্রয়োজনীয় নথি জানতে এবং আপনার ফলাফল বুঝতে আমি সাহায্য করতে পারি। কীভাবে সাহায্য করব?",
+  as: "নমস্কাৰ! মই বিদ্যাসেতু AI। চৰকাৰী আঁচনি বিচাৰি উলিওৱা, যোগ্যতা বুজা, প্ৰয়োজনীয় নথি জনা আৰু আপোনাৰ ফলাফল বুজাত মই সহায় কৰিব পাৰোঁ। আপোনাক কেনেদৰে সহায় কৰিম?",
+  kn: "ನಮಸ್ಕಾರ! ನಾನು ವಿದ್ಯಾಸೇತು AI. ಸರ್ಕಾರಿ ಯೋಜನೆಗಳನ್ನು ಹುಡುಕಲು, ಅರ್ಹತೆಯನ್ನು ಅರ್ಥಮಾಡಿಕೊಳ್ಳಲು, ಅಗತ್ಯ ದಾಖಲೆಗಳನ್ನು ತಿಳಿಯಲು ಮತ್ತು ನಿಮ್ಮ ಫಲಿತಾಂಶಗಳನ್ನು ಅರ್ಥಮಾಡಿಕೊಳ್ಳಲು ಸಹಾಯ ಮಾಡುತ್ತೇನೆ. ನಿಮಗೆ ಯಾವ ಸಹಾಯ ಬೇಕು?",
+  ml: "നമസ്കാരം! ഞാൻ വിദ്യാസേതു AI ആണ്. സർക്കാർ പദ്ധതികൾ കണ്ടെത്താനും അർഹത മനസ്സിലാക്കാനും ആവശ്യമായ രേഖകൾ അറിയാനും നിങ്ങളുടെ ഫലങ്ങൾ മനസ്സിലാക്കാനും ഞാൻ സഹായിക്കാം. എന്ത് സഹായമാണ് വേണ്ടത്?",
+  or: "ନମସ୍କାର! ମୁଁ ବିଦ୍ୟାସେତୁ AI। ସରକାରୀ ଯୋଜନା ଖୋଜିବା, ଯୋଗ୍ୟତା ବୁଝିବା, ଆବଶ୍ୟକ ଦଲିଲ ଜାଣିବା ଏବଂ ଆପଣଙ୍କ ଫଳାଫଳ ବୁଝିବାରେ ମୁଁ ସାହାଯ୍ୟ କରିପାରିବି। କିପରି ସାହାଯ୍ୟ କରିବି?",
+  pa: "ਸਤ ਸ੍ਰੀ ਅਕਾਲ! ਮੈਂ ਵਿਦਿਆਸੇਤੂ AI ਹਾਂ। ਸਰਕਾਰੀ ਯੋਜਨਾਵਾਂ ਲੱਭਣ, ਯੋਗਤਾ ਸਮਝਣ, ਲੋੜੀਂਦੇ ਦਸਤਾਵੇਜ਼ ਜਾਣਨ ਅਤੇ ਤੁਹਾਡੇ ਨਤੀਜੇ ਸਮਝਣ ਵਿੱਚ ਮੈਂ ਮਦਦ ਕਰ ਸਕਦਾ ਹਾਂ। ਤੁਹਾਨੂੰ ਕਿਸ ਗੱਲ ਵਿੱਚ ਮਦਦ ਚਾਹੀਦੀ ਹੈ?",
+  ta: "வணக்கம்! நான் வித்யாசேது AI. அரசு திட்டங்களைக் கண்டறியவும், தகுதியைப் புரிந்துகொள்ளவும், தேவையான ஆவணங்களை அறியவும், உங்கள் முடிவுகளைப் புரிந்துகொள்ளவும் உதவுகிறேன். உங்களுக்கு என்ன உதவி வேண்டும்?",
+  te: "నమస్కారం! నేను విద్యాసేతు AI. ప్రభుత్వ పథకాలను కనుగొనడం, అర్హతను అర్థం చేసుకోవడం, అవసరమైన పత్రాలను తెలుసుకోవడం, మీ ఫలితాలను వివరించడంలో సహాయపడతాను. మీకు ఏ సహాయం కావాలి?",
+  ur: "السلام علیکم! میں ودیا سیتو AI ہوں۔ سرکاری اسکیمیں تلاش کرنے، اہلیت سمجھنے، ضروری دستاویزات جاننے اور اپنے نتائج سمجھنے میں میں آپ کی مدد کر سکتا ہوں۔ آپ کو کس بارے میں مدد چاہیے؟",
+};
+
+function getWelcomeMessage(language) {
+  return WELCOME_MESSAGES[language] || WELCOME_MESSAGES.en;
+}
+
+const CHAT_HISTORY_KEY = "vidyasetu.chat.history.v1";
+const CHAT_PANEL_KEY = "vidyasetu.chat.panel.v1";
+
+function loadChatHistory(language) {
+  const welcome = [{ role: "assistant", content: getWelcomeMessage(language), sources: [], isWelcome: true }];
+  try {
+    const stored = JSON.parse(window.sessionStorage.getItem(CHAT_HISTORY_KEY) || "null");
+    if (!Array.isArray(stored)) return welcome;
+    const messages = stored
+      .filter((message) => ["user", "assistant"].includes(message?.role) && typeof message.content === "string")
+      .slice(-60)
+      .map((message) => ({
+        role: message.role,
+        content: message.content,
+        sources: Array.isArray(message.sources) ? message.sources : [],
+        ...(message.isWelcome ? { isWelcome: true } : {}),
+      }));
+    return messages.length ? messages : welcome;
+  } catch {
+    return welcome;
+  }
+}
+
+function loadPanelRect() {
+  try {
+    const rect = JSON.parse(window.sessionStorage.getItem(CHAT_PANEL_KEY) || "null");
+    if (Number.isFinite(rect?.width) && Number.isFinite(rect?.height)) return rect;
+  } catch {
+    // Ignore unavailable or malformed session storage.
+  }
+  return null;
+}
+
+function renderInlineTokens(text, activeWord = "") {
   // Handle <br>, [label](url), **bold**, __bold__, *italic*, and `code`
   const tokenRegex =
     /(<br\s*\/?>|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*]+\*\*|__[^_]+__|\*[^*\n]+\*|`[^`\n]+`)/gi;
@@ -27,7 +92,7 @@ function renderInlineTokens(text) {
           rel="noopener noreferrer"
           className="underline font-medium text-amber-800 hover:text-amber-950 break-words"
         >
-          {linkMatch[1]}
+          {highlightSpokenWord(linkMatch[1], activeWord)}
         </a>
       );
     }
@@ -36,7 +101,7 @@ function renderInlineTokens(text) {
     if (boldMatch) {
       return (
         <strong key={idx} className="font-semibold text-stone-900">
-          {boldMatch[1] || boldMatch[2]}
+          {highlightSpokenWord(boldMatch[1] || boldMatch[2], activeWord)}
         </strong>
       );
     }
@@ -45,7 +110,7 @@ function renderInlineTokens(text) {
     if (italicMatch) {
       return (
         <em key={idx} className="italic text-stone-700">
-          {italicMatch[1]}
+          {highlightSpokenWord(italicMatch[1], activeWord)}
         </em>
       );
     }
@@ -57,12 +122,12 @@ function renderInlineTokens(text) {
           key={idx}
           className="bg-stone-100 text-stone-800 px-1 py-0.5 rounded text-[12px] font-mono"
         >
-          {codeMatch[1]}
+          {highlightSpokenWord(codeMatch[1], activeWord)}
         </code>
       );
     }
 
-    return <span key={idx}>{part}</span>;
+    return <span key={idx}>{highlightSpokenWord(part, activeWord)}</span>;
   });
 }
 
@@ -81,7 +146,7 @@ function isTableLine(line) {
   return trimmed.startsWith("|") && trimmed.includes("|", 1);
 }
 
-function renderFormattedMessage(text) {
+function renderFormattedMessage(text, activeWord = "") {
   const lines = String(text || "").split("\n");
   const blocks = [];
   let i = 0;
@@ -130,7 +195,7 @@ function renderFormattedMessage(text) {
                     key={hIdx}
                     className="px-2.5 py-2 font-semibold whitespace-nowrap"
                   >
-                    {renderInlineTokens(h)}
+                  {renderInlineTokens(h, activeWord)}
                   </th>
                 ))}
               </tr>
@@ -140,7 +205,7 @@ function renderFormattedMessage(text) {
                 <tr key={rIdx} className={rIdx % 2 === 1 ? "bg-stone-50/70" : ""}>
                   {headers.map((_, cIdx) => (
                     <td key={cIdx} className="px-2.5 py-2 align-top text-stone-700">
-                      {renderInlineTokens(row[cIdx] ?? "")}
+                      {renderInlineTokens(row[cIdx] ?? "", activeWord)}
                     </td>
                   ))}
                 </tr>
@@ -160,7 +225,7 @@ function renderFormattedMessage(text) {
           key={`h-${i}`}
           className="font-semibold text-stone-900 pt-1.5 text-[14px]"
         >
-          {renderInlineTokens(headingMatch[1])}
+          {renderInlineTokens(headingMatch[1], activeWord)}
         </div>
       );
       i += 1;
@@ -175,7 +240,7 @@ function renderFormattedMessage(text) {
           <span className="font-semibold text-amber-900 shrink-0 min-w-[1.1rem]">
             {numMatch[1]}.
           </span>
-          <span className="flex-1">{renderInlineTokens(numMatch[2])}</span>
+          <span className="flex-1">{renderInlineTokens(numMatch[2], activeWord)}</span>
         </div>
       );
       i += 1;
@@ -188,7 +253,7 @@ function renderFormattedMessage(text) {
       blocks.push(
         <div key={`ul-${i}`} className="flex items-start gap-2 pl-1">
           <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-amber-700 shrink-0" />
-          <span className="flex-1">{renderInlineTokens(bulletMatch[1])}</span>
+          <span className="flex-1">{renderInlineTokens(bulletMatch[1], activeWord)}</span>
         </div>
       );
       i += 1;
@@ -196,7 +261,7 @@ function renderFormattedMessage(text) {
     }
 
     // Regular paragraph line
-    blocks.push(<div key={`p-${i}`}>{renderInlineTokens(line)}</div>);
+    blocks.push(<div key={`p-${i}`}>{renderInlineTokens(line, activeWord)}</div>);
     i += 1;
   }
 
@@ -235,7 +300,7 @@ function VidyaSetuAiIcon({ className = "h-5 w-5" }) {
 }
 
 export default function ChatWidget() {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [input, setInput] = useState("");
@@ -243,18 +308,89 @@ export default function ChatWidget() {
   const [previewItem, setPreviewItem] = useState(null);
   const [loading, setLoading] = useState(false);
   const [listening, setListening] = useState(false);
-  const [messages, setMessages] = useState([
-    {
-      role: "assistant",
-      content:
-        "Hi! I'm VidyaSetu AI. Ask me in English, Hindi, or Marathi—or attach a PDF/image (Aadhaar, marksheet, certificate) to get matched.",
-      sources: [],
-    },
-  ]);
+  const [speakingIndex, setSpeakingIndex] = useState(null);
+  const [speakingWord, setSpeakingWord] = useState("");
+  const [messages, setMessages] = useState(() => loadChatHistory(language));
+  const [panelRect, setPanelRect] = useState(loadPanelRect);
   const endRef = useRef(null);
   const fileInputRef = useRef(null);
   const recognitionRef = useRef(null);
   const baseInputRef = useRef("");
+  const widgetRef = useRef(null);
+  const panelRef = useRef(null);
+  const resizeRef = useRef(null);
+
+  useEffect(() => {
+    try {
+      const persisted = messages.slice(-40).map(({ role, content, sources, isWelcome }) => ({
+        role,
+        content: String(content || "").slice(0, 20000),
+        sources: Array.isArray(sources) ? sources.slice(0, 8) : [],
+        isWelcome,
+      }));
+      window.sessionStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify(persisted));
+    } catch {
+      // Keep the current conversation usable when browser storage is unavailable.
+    }
+  }, [messages]);
+
+  useEffect(() => {
+    try {
+      if (panelRect) window.sessionStorage.setItem(CHAT_PANEL_KEY, JSON.stringify(panelRect));
+      else window.sessionStorage.removeItem(CHAT_PANEL_KEY);
+    } catch {
+      // Keep resizing usable when browser storage is unavailable.
+    }
+  }, [panelRect]);
+
+  useEffect(() => {
+    const handlePointerMove = (event) => {
+      const start = resizeRef.current;
+      if (!start) return;
+      const dx = event.clientX - start.x;
+      const dy = event.clientY - start.y;
+      const maxWidth = Math.max(300, Math.min(1100, window.innerWidth - 24));
+      const maxHeight = Math.max(360, Math.min(1000, window.innerHeight - 24));
+      const width = Math.min(maxWidth, Math.max(300, start.width + (start.direction.includes("w") ? -dx : start.direction.includes("e") ? dx : 0)));
+      const height = Math.min(maxHeight, Math.max(360, start.height + (start.direction.includes("n") ? -dy : start.direction.includes("s") ? dy : 0)));
+      setPanelRect({
+        width,
+        height,
+        right: start.direction.includes("e") ? Math.max(12, start.right - (width - start.width)) : start.right,
+        bottom: start.direction.includes("s") ? Math.max(12, start.bottom - (height - start.height)) : start.bottom,
+      });
+    };
+    const handlePointerUp = () => { resizeRef.current = null; };
+    document.addEventListener("pointermove", handlePointerMove);
+    document.addEventListener("pointerup", handlePointerUp);
+    return () => {
+      document.removeEventListener("pointermove", handlePointerMove);
+      document.removeEventListener("pointerup", handlePointerUp);
+    };
+  }, []);
+
+  const beginResize = (event, direction) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = panelRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    resizeRef.current = {
+      direction,
+      x: event.clientX,
+      y: event.clientY,
+      width: rect.width,
+      height: rect.height,
+      right: window.innerWidth - rect.right,
+      bottom: window.innerHeight - rect.bottom,
+    };
+  };
+
+  useEffect(() => {
+    setMessages((current) => {
+      if (current.length !== 1 || !current[0]?.isWelcome) return current;
+      return [{ ...current[0], content: getWelcomeMessage(language) }];
+    });
+  }, [language]);
 
   useEffect(() => {
     if (open) {
@@ -265,8 +401,55 @@ export default function ChatWidget() {
   useEffect(() => {
     return () => {
       recognitionRef.current?.stop();
+      window.speechSynthesis?.cancel();
     };
   }, []);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const handleOutsidePointer = (event) => {
+      if (!widgetRef.current?.contains(event.target) && !previewItem) {
+        window.speechSynthesis?.cancel();
+        setSpeakingIndex(null);
+        setSpeakingWord("");
+        setOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", handleOutsidePointer);
+    return () => document.removeEventListener("pointerdown", handleOutsidePointer);
+  }, [open, previewItem]);
+
+  const toggleSpeech = (message, messageIndex) => {
+    if (!window.speechSynthesis || typeof window.SpeechSynthesisUtterance !== "function") {
+      return;
+    }
+    if (speakingIndex === messageIndex) {
+      window.speechSynthesis.cancel();
+      setSpeakingIndex(null);
+      setSpeakingWord("");
+      return;
+    }
+    window.speechSynthesis.cancel();
+    setSpeakingWord("");
+    const speechText = String(message || "")
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1")
+        .replace(/[#*_`>|]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    const utterance = new window.SpeechSynthesisUtterance(speechText);
+    const voiceLanguage = { en: "en-IN", hi: "hi-IN", mr: "mr-IN", bn: "bn-IN", ta: "ta-IN", te: "te-IN", gu: "gu-IN", kn: "kn-IN", ml: "ml-IN", pa: "pa-IN", or: "or-IN", ur: "ur-IN" };
+    utterance.lang = voiceLanguage[language] || language || navigator.language || "en-IN";
+    utterance.onstart = () => setSpeakingIndex(messageIndex);
+    utterance.onboundary = (event) => {
+      if (event.name !== "word") return;
+      const start = speechText.lastIndexOf(" ", event.charIndex) + 1;
+      const word = speechText.slice(start).match(/^[\p{L}\p{N}_'-]+/u)?.[0] || "";
+      setSpeakingWord(word);
+    };
+    utterance.onend = () => { setSpeakingIndex(null); setSpeakingWord(""); };
+    utterance.onerror = () => { setSpeakingIndex(null); setSpeakingWord(""); };
+    window.speechSynthesis.speak(utterance);
+  };
 
   useEffect(() => {
     setMessages((current) => current.map((message) => {
@@ -412,16 +595,42 @@ export default function ChatWidget() {
     }
   };
 
+  const resizeHandles = [
+    { direction: "n", label: "top edge", className: "top-0 inset-x-16 h-2 cursor-n-resize" },
+    { direction: "s", label: "bottom edge", className: "bottom-0 inset-x-16 h-2 cursor-s-resize" },
+    { direction: "e", label: "right edge", className: "right-0 inset-y-16 w-2 cursor-e-resize" },
+    { direction: "w", label: "left edge", className: "left-0 inset-y-16 w-2 cursor-w-resize" },
+  ];
+
   return (
-    <div className="fixed bottom-4 end-4 sm:bottom-5 sm:end-5 z-50">
+    <div
+      ref={widgetRef}
+      className="fixed z-50"
+      style={{
+        right: `${panelRect?.right ?? 20}px`,
+        bottom: `${panelRect?.bottom ?? 20}px`,
+        maxWidth: "calc(100vw - 24px)",
+        maxHeight: "calc(100vh - 24px)",
+        ...(open ? {
+          width: panelRect ? `${panelRect.width}px` : expanded ? "min(760px, 94vw)" : "min(420px, calc(100vw - 32px))",
+          height: panelRect ? `${panelRect.height}px` : expanded ? "min(780px, 86vh)" : "540px",
+        } : {}),
+      }}
+    >
       {open ? (
         <div
-          className={`bg-white border border-amber-200 rounded-2xl shadow-2xl flex flex-col overflow-hidden transition-all duration-200 ${
-            expanded
-              ? "w-[min(760px,94vw)] h-[min(780px,86vh)]"
-              : "w-[360px] sm:w-[420px] h-[540px]"
-          }`}
+          ref={panelRef}
+          style={{ width: "100%", height: "100%", minWidth: "min(300px, 90vw)", minHeight: "360px", maxWidth: "calc(100vw - 24px)", maxHeight: "calc(100vh - 24px)" }}
+          className="relative bg-white border border-amber-200 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
         >
+          {resizeHandles.map((handle) => (
+            <div
+              key={handle.direction}
+              aria-hidden="true"
+              onPointerDown={(event) => beginResize(event, handle.direction)}
+              className={`absolute z-40 touch-none hover:bg-amber-500/25 ${handle.className}`}
+            />
+          ))}
           <div className="bg-[#0B2C52] border-b-2 border-[#F58220] text-white px-4 py-3 flex items-center justify-between">
             <div className="flex items-center gap-2.5 min-w-0">
               <span className="inline-flex items-center justify-center h-8 w-8 rounded-full bg-white shadow-xs shrink-0">
@@ -429,24 +638,29 @@ export default function ChatWidget() {
               </span>
               <div className="min-w-0">
                 <div className="font-semibold text-sm truncate">{t("chat.title")}</div>
-                <div className="text-[11px] text-amber-200 truncate">
-                  {t("chat.subtitle")}
-                </div>
               </div>
             </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setExpanded((prev) => !prev)}
-                className="text-amber-100 hover:text-white text-xs border border-amber-700 hover:border-amber-400 rounded px-2 py-0.5 transition-colors"
+                onClick={() => {
+                  setPanelRect(null);
+                  setExpanded((prev) => !prev);
+                }}
+                className="inline-flex items-center justify-center h-8 w-8 text-amber-100 hover:text-white border border-amber-700 hover:border-amber-400 rounded-lg transition-colors"
                 title={expanded ? t("chat.collapse") : t("chat.expand")}
                 aria-label={expanded ? t("chat.collapse") : t("chat.expand")}
               >
-                {expanded ? t("chat.collapse") : t("chat.expand")}
+                {expanded ? <Minimize2 className="h-4 w-4" aria-hidden="true" /> : <Maximize2 className="h-4 w-4" aria-hidden="true" />}
               </button>
               <button
                 type="button"
-                onClick={() => setOpen(false)}
+                onClick={() => {
+                  window.speechSynthesis?.cancel();
+                  setSpeakingIndex(null);
+                  setSpeakingWord("");
+                  setOpen(false);
+                }}
                 className="text-amber-100 hover:text-white text-lg leading-none px-1"
                 aria-label="Close chat"
               >
@@ -490,8 +704,19 @@ export default function ChatWidget() {
                   <div>
                     {m.role === "user"
                       ? m.content
-                      : renderFormattedMessage(m.content)}
+                      : renderFormattedMessage(m.content, speakingIndex === idx ? speakingWord : "")}
                   </div>
+                  {m.role === "assistant" && m.content && (
+                    <button
+                      type="button"
+                      onClick={() => toggleSpeech(m.content, idx)}
+                      className="mt-2 inline-flex h-7 w-7 items-center justify-center rounded-md text-stone-500 hover:bg-amber-50 hover:text-amber-900 focus-visible:outline-2 focus-visible:outline-amber-700"
+                      aria-label={speakingIndex === idx ? "Stop reading response aloud" : "Read response aloud"}
+                      title={speakingIndex === idx ? "Stop reading aloud" : "Read aloud"}
+                    >
+                      {speakingIndex === idx ? <Square className="h-3.5 w-3.5" aria-hidden="true" /> : <Volume2 className="h-4 w-4" aria-hidden="true" />}
+                    </button>
+                  )}
                 </div>
 
                 {m.sources && m.sources.length > 0 && (

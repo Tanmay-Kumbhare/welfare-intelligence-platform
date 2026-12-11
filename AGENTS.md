@@ -43,8 +43,10 @@ rewriting, regressing, or inventing parts of it.
     profiles → facts → provenance) and its idempotency.
 15. **Preserve provenance**: facts and (future) rules must remain traceable to
     their source answers/documents.
-16. **Work phase-by-phase** per `PHASE_3B_TO_3F_IMPLEMENTATION_SPEC.md`;
-    **do not jump ahead** to later Phase 3 stages or mix phases in one task.
+16. **Use the current implementation record and code as the source of truth.**
+    Older phase and design documents are historical context only; do not follow
+    them as an active roadmap when they conflict with `PROJECT_STATE.md` or the
+    implementation.
 17. **Run the relevant tests before committing** (`pytest` for touched backend
     areas; `vitest` + build for frontend changes). Report results honestly —
     never fabricate passing tests or measurements.

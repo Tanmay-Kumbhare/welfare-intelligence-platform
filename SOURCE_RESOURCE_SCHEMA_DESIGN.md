@@ -1,8 +1,7 @@
-# Source → Resource → Snapshot Design (Phase 3B, Task 1D)
+# Source → Resource → Snapshot Design (Historical, Phase 3B Task 1D)
 
-> **Status:** Design/review only. **No migration authored, no DB change, no application-code change.**
-> Prepared 2026-10-03 against the **live database** (introspected directly, not documentation-derived) and the current code.
-> Feeds: migration `0008` (to be reviewed separately). Evidence base: `MAHARASHTRA_SOURCE_REGISTRY.md` (Task 1C inventory), `SOURCE_SEEDING_AUDIT_NOTE.md` (Tasks 1A/1B).
+> **Historical design note, prepared 2026-10-03.** The design was subsequently implemented and extended by migrations `0011` and later. Statements below about absent tables, proposed columns, and pending work describe the database/code at the time of the original review; they are not current schema instructions. Inspect current models and Alembic migrations before making schema changes.
+> The original `SOURCE_SEEDING_AUDIT_NOTE.md` referenced below is not present in this repository.
 
 ---
 

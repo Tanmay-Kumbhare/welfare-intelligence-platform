@@ -16,7 +16,7 @@ export default function Layout() {
       <AccessibilityToolbar />
       <Header />
       {showUpdatesBar && <LatestUpdatesBar />}
-      <main id="main-content" tabIndex={-1} className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-7 sm:py-9 pb-24 sm:pb-16 focus:outline-none">
+      <main id="main-content" tabIndex={-1} className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-7 sm:py-9 pb-24 sm:pb-16 focus:outline-none lg:scroll-mt-28">
         <LazyRouteBoundary>
           <Suspense fallback={<LoadingState label="Loading page…" />}>
             <Outlet />

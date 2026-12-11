@@ -108,6 +108,19 @@ async def security_headers_middleware(request: Request, call_next):
 app.include_router(api_router, prefix="/api/v1")
 
 
+@app.get("/", tags=["Health"])
+async def root():
+    """Provide a friendly landing response for the API service root."""
+    return {
+        "service": "VidyaSetu Welfare Intelligence Platform API",
+        "status": "running",
+        "message": "The backend API is running.",
+        "docs": "/docs",
+        "health": "/health",
+        "api_base": "/api/v1",
+    }
+
+
 @app.get("/health", tags=["Health"])
 async def health_check():
     """Health check endpoint with Redis diagnostics (credentials redacted)."""

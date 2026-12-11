@@ -18,19 +18,20 @@ export default function LatestUpdatesBar({ items }) {
   const announcements = getActiveAnnouncements(items);
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(prefersReducedMotion);
+  const [interacting, setInteracting] = useState(false);
   const [manualLive, setManualLive] = useState(false);
 
   const count = announcements.length;
   const safeIndex = count > 0 ? index % count : 0;
 
   useEffect(() => {
-    if (count <= 1 || paused || prefersReducedMotion()) return undefined;
-    const timer = window.setInterval(() => {
+    if (count <= 1 || paused || interacting || prefersReducedMotion()) return undefined;
+    const timer = window.setTimeout(() => {
       setManualLive(false);
       setIndex((prev) => (prev + 1) % count);
     }, ROTATION_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [count, paused]);
+    return () => window.clearTimeout(timer);
+  }, [count, paused, interacting, safeIndex]);
 
   if (count === 0) {
     return null;
@@ -59,6 +60,12 @@ export default function LatestUpdatesBar({ items }) {
     <section
       aria-label={t("updates.region_label", "Latest updates and announcements")}
       className="bg-accent-tint text-ink border-b border-line"
+      onMouseEnter={() => setInteracting(true)}
+      onMouseLeave={() => setInteracting(false)}
+      onFocusCapture={() => setInteracting(true)}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setInteracting(false);
+      }}
     >
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-1.5 flex items-center gap-2.5 sm:gap-3 min-h-[38px]">
         {/* Civic warm-pill Latest Updates badge */}
@@ -69,7 +76,8 @@ export default function LatestUpdatesBar({ items }) {
 
         {/* Announcement message */}
         <div
-          className="flex-1 min-w-0 flex items-center gap-2 text-xs sm:text-[13px] text-ink"
+          key={current.id}
+          className="announcement-enter flex-1 min-w-0 flex items-center gap-2 text-xs sm:text-[13px] text-ink"
           aria-live={manualLive ? "polite" : "off"}
         >
           <span className="truncate font-medium">{message}</span>

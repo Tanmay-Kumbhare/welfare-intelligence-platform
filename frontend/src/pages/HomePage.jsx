@@ -12,6 +12,7 @@ import { useTranslatedSchemes } from "../i18n/useTranslatedData";
 import { schemeService } from "../services/api";
 import { deriveCategoryCounts } from "../utils/schemeInsights";
 import { categoryLabel } from "../utils/ruleFormat";
+import { getSchemeArtwork } from "../utils/schemeArtwork";
 
 const FEATURED_LIMIT = 3;
 
@@ -240,6 +241,7 @@ export default function HomePage() {
           <div className="grid sm:grid-cols-3 gap-4">
             {featured.map((s) => (
               <Card key={s.scheme_id} className="flex flex-col">
+                <img src={getSchemeArtwork(s)} alt="" aria-hidden="true" loading="lazy" className="mb-4 h-36 w-full rounded-lg bg-accent-tint object-contain" />
                 <Badge variant="neutral" className="mb-3 self-start">
                   {categoryLabel(s.scheme_category, t)}
                 </Badge>

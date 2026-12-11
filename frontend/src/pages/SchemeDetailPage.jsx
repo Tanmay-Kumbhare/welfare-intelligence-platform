@@ -8,6 +8,7 @@ import { EmptyState, ErrorState, LoadingState } from "../components/ui/StatusSta
 import { useLanguage } from "../i18n/LanguageContext";
 import { useTranslatedScheme } from "../i18n/useTranslatedData";
 import { schemeService } from "../services/api";
+import { getSchemeArtwork } from "../utils/schemeArtwork";
 import {
   categoryLabel,
   describeRequiredValue,
@@ -67,6 +68,7 @@ export default function SchemeDetailPage() {
       </Link>
 
       <header className="border-b border-line pb-7 mb-8">
+        <img src={getSchemeArtwork(displayScheme)} alt="" aria-hidden="true" className="mb-6 h-48 w-full max-w-3xl rounded-xl bg-accent-tint object-contain" />
         <div className="flex flex-wrap items-center gap-2 mb-4">
           <Badge variant="neutral">{categoryLabel(displayScheme.scheme_category, t)}</Badge>
           <Badge variant={displayScheme.status === "ACTIVE" ? "ok" : "excl"}>{t(`status.${displayScheme.status}`, displayScheme.status)}</Badge>

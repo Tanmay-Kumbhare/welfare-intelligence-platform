@@ -6,6 +6,7 @@ import {
 import { StudentSvg, BookSvg, CropSvg, SeniorSvg, PwdSvg } from "./icons/BrandIcons";
 import { useLanguage } from "../i18n/LanguageContext";
 import { countSchemesByCitizenType, countSchemesByLens } from "../utils/schemeInsights";
+import { getIllustration } from "../utils/schemeArtwork";
 
 const CATEGORIES = [
   {
@@ -14,7 +15,9 @@ const CATEGORIES = [
     descKey: "home.cat.college_student_desc",
     title: "College Student",
     description: "Higher education, scholarships & course assistance",
-    image: "/College Students.webp",
+    image: getIllustration("education_students_group_lineup.png"),
+    imageScale: "scale-[0.72]",
+    background: "linear-gradient(145deg, #48c1df 0%, #1697bb 54%, #08749b 100%)",
     icon: StudentSvg,
     targetUrl: "/explore?discovery=STUDENT",
     filterKind: "persona",
@@ -26,7 +29,9 @@ const CATEGORIES = [
     descKey: "home.cat.school_student_desc",
     title: "School Student",
     description: "School education, stipends & student welfare",
-    image: "/School Student Image_1.webp",
+    image: getIllustration("education_school_students_walking.png"),
+    imageScale: "scale-[0.78]",
+    background: "linear-gradient(160deg, #edf4f8 0%, #d6e0e8 54%, #a7b8c8 100%)",
     icon: BookSvg,
     targetUrl: "/explore?discovery=STUDENT",
     filterKind: "persona",
@@ -38,7 +43,9 @@ const CATEGORIES = [
     descKey: "home.cat.farmer_desc",
     title: "Farmer",
     description: "Agriculture, crop insurance & landholding support",
-    image: "/Farmers.webp",
+    image: getIllustration("agriculture_farmer_sickle_harvest.png"),
+    imageScale: "scale-[0.72]",
+    background: "linear-gradient(155deg, #1d5635 0%, #174b39 58%, #0d3c3b 100%)",
     icon: CropSvg,
     targetUrl: "/explore?discovery=FARMER",
     filterKind: "persona",
@@ -50,7 +57,9 @@ const CATEGORIES = [
     descKey: "home.cat.pensioner_desc",
     title: "Senior Citizen / Pensioner",
     description: "Old age pension, financial security & assistance",
-    image: "/pensioners.webp",
+    image: getIllustration("senior_citizens_active_group_walking.png"),
+    imageScale: "scale-[0.78]",
+    background: "linear-gradient(160deg, #f2f0e9 0%, #dedfdc 52%, #b8c2c8 100%)",
     icon: SeniorSvg,
     targetUrl: "/explore?discovery=SENIOR",
     filterKind: "persona",
@@ -62,7 +71,9 @@ const CATEGORIES = [
     descKey: "home.cat.divyang_desc",
     title: "Divyang / PwD",
     description: "Disability assistance, aid & inclusive welfare",
-    image: "/Divyang_new.webp",
+    image: getIllustration("disabilities_diverse_people_lineup.png"),
+    imageScale: "scale-[0.72]",
+    background: "linear-gradient(160deg, #eaf1f7 0%, #d2dce7 56%, #9cabbc 100%)",
     icon: PwdSvg,
     targetUrl: "/explore?discovery=disability_status",
     filterKind: "lens",
@@ -74,7 +85,9 @@ const CATEGORIES = [
     descKey: "home.cat.other_desc",
     title: "Other Citizen Schemes",
     description: "General welfare, employment, health & family support",
-    image: "/others images.webp",
+    image: getIllustration("civic_finance_housing_icons_banner.png"),
+    imageScale: "scale-[0.78]",
+    background: "linear-gradient(160deg, #f6f6f3 0%, #e4e8e9 55%, #bcc9d3 100%)",
     icon: Layers,
     targetUrl: "/explore?discovery=GENERAL",
     filterKind: "persona",
@@ -142,17 +155,17 @@ export default function CategoryCardSection({ schemes, schemesWithRules }) {
                   navigate(cat.targetUrl);
                 }
               }}
-              className="group relative overflow-hidden rounded-xl border border-line shadow-[0_1px_3px_rgba(15,30,54,0.08)] bg-ink text-white cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent aspect-[16/10] flex flex-col justify-end p-5"
+              style={{ background: cat.background }}
+              className="group relative overflow-hidden rounded-xl border border-line shadow-[0_1px_3px_rgba(15,30,54,0.08)] text-white cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent aspect-[16/10] flex flex-col justify-end p-5"
             >
-              {/* Background Image with lazy loading */}
+              {/* Full-card artwork, positioned per illustration, with the reference navy fade. */}
               <img
                 src={cat.image}
-                alt={catTitle}
+                alt=""
+                aria-hidden="true"
                 loading="lazy"
-                className="absolute inset-0 h-full w-full object-cover object-center group-hover:scale-105 transition-transform duration-300 ease-out"
+                className={`absolute inset-0 h-full w-full object-contain object-center transition-transform duration-300 ease-out ${cat.imageScale}`}
               />
-
-              {/* Bottom gradient overlay for text readability while keeping illustrations bright */}
               <div
                 className="absolute inset-0 bg-gradient-to-t from-[#0B2C52]/95 via-[#0B2C52]/45 via-45% to-transparent"
                 aria-hidden="true"

@@ -12,6 +12,7 @@ import { useLanguage } from "../i18n/LanguageContext";
 import { useTranslatedSchemes } from "../i18n/useTranslatedData";
 import { schemeService } from "../services/api";
 import { categoryLabel, valueLabel } from "../utils/ruleFormat";
+import { getSchemeArtwork } from "../utils/schemeArtwork";
 import { DISCOVERY_FILTERS, matchesDiscoveryFilter } from "../utils/schemeInsights";
 
 const INDIAN_STATES = [
@@ -727,6 +728,7 @@ export default function ExplorePage() {
                     key={scheme.scheme_id}
                     className="flex flex-col h-full hover:border-[#B4691E]/60 transition-colors duration-150"
                   >
+                    <img src={getSchemeArtwork(scheme)} alt="" aria-hidden="true" loading="lazy" className="mb-4 h-40 w-full rounded-lg bg-accent-tint object-contain" />
                     {/* 1. Category & Level Badges */}
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                       <div className="flex flex-wrap items-center gap-1.5">

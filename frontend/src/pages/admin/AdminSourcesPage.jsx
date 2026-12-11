@@ -33,8 +33,8 @@ function AddSourceForm({ onCreated }) {
     seed_scheme_name: "",
     allowed_domains_text: "",
     monitor_interval_hours: 168,
-    crawl_max_depth: 2,
-    crawl_page_limit: 30,
+    crawl_max_depth: 3,
+    crawl_page_limit: 250,
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -66,8 +66,8 @@ function AddSourceForm({ onCreated }) {
         seed_scheme_name: "",
         allowed_domains_text: "",
         monitor_interval_hours: 168,
-        crawl_max_depth: 2,
-        crawl_page_limit: 30,
+        crawl_max_depth: 3,
+        crawl_page_limit: 250,
       });
       onCreated();
       if (response.data?.initial_discovery_job_id) {
@@ -142,7 +142,7 @@ function AddSourceForm({ onCreated }) {
           value={draft.monitor_interval_hours} onChange={(e) => setDraft({ ...draft, monitor_interval_hours: Number(e.target.value) })} />
         <Input id="new-source-depth" label="Crawl depth (0–5)" type="number" min="0" max="5"
           value={draft.crawl_max_depth} onChange={(e) => setDraft({ ...draft, crawl_max_depth: Number(e.target.value) })} />
-        <Input id="new-source-limit" label="Page limit (1–100)" type="number" min="1" max="100"
+        <Input id="new-source-limit" label="Page limit (1–300)" type="number" min="1" max="300"
           value={draft.crawl_page_limit} onChange={(e) => setDraft({ ...draft, crawl_page_limit: Number(e.target.value) })} />
       </div>
       <div className="flex gap-2 mt-4">
@@ -154,8 +154,9 @@ function AddSourceForm({ onCreated }) {
         </Button>
       </div>
       <p className="text-xs text-ink-soft mt-3">
-        Sources hold registry metadata only. Fetching a source stores a raw
-        snapshot with its HTTP evidence; it never edits published scheme rules.
+        For a portal, leave Scheme name blank. Saving an active source queues a
+        background discovery job; portal pages and linked official documents
+        are snapshotted for review. Discovery never edits published scheme rules.
       </p>
     </Card>
     </div>

@@ -129,7 +129,7 @@ class SchemeSource(Base):
             name="ck_scheme_source_kind",
         ),
         CheckConstraint(
-            "monitor_interval_hours BETWEEN 1 AND 720 AND crawl_max_depth BETWEEN 0 AND 5 AND crawl_page_limit BETWEEN 1 AND 100",
+            "monitor_interval_hours BETWEEN 1 AND 720 AND crawl_max_depth BETWEEN 0 AND 5 AND crawl_page_limit BETWEEN 1 AND 300",
             name="ck_scheme_source_discovery_limits",
         ),
         UniqueConstraint("source_name", name="uq_scheme_source_name"),
@@ -150,8 +150,8 @@ class SchemeSource(Base):
     seed_scheme_name: Mapped[str | None] = mapped_column(String(255))
     allowed_domains: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     monitor_interval_hours: Mapped[int] = mapped_column(Integer, nullable=False, default=168)
-    crawl_max_depth: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
-    crawl_page_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
+    crawl_max_depth: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    crawl_page_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=250)
     # ACTIVE | INACTIVE | RETIRED
     status: Mapped[str] = mapped_column(String(20), default="ACTIVE")
     created_at: Mapped[datetime] = mapped_column(

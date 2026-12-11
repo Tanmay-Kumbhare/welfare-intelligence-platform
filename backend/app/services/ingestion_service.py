@@ -76,9 +76,10 @@ from app.services.multilingual_nlp_service import (
 from app.services.rag_service import _extract_pdf_digital_text
 from app.utils.async_offload import run_io_bound
 
-# Generous but bounded: government portals can be slow, but an admin
-# triggered request must never hang a worker indefinitely.
-FETCH_TIMEOUT_SECONDS = 25.0
+# Government portals can take longer than ordinary pages to answer. Fetches
+# run in background workers, so allow a bounded minute while keeping stalled
+# hosts from holding a worker lease indefinitely.
+FETCH_TIMEOUT_SECONDS = 60.0
 MAX_CONTENT_BYTES = 5_000_000  # 5 MB raw byte limit per fetched payload
 MAX_CONTENT_CHARS = MAX_CONTENT_BYTES
 MAX_REDIRECTS = 5
@@ -590,8 +591,13 @@ async def fetch_url(
                     break
             except IngestionError:
                 raise
+            except httpx.TimeoutException as exc:
+                raise IngestionError(
+                    f"Request timed out ({type(exc).__name__}) after {FETCH_TIMEOUT_SECONDS:g} seconds"
+                ) from exc
             except httpx.HTTPError as exc:
-                raise IngestionError(f"Request failed: {exc}") from exc
+                detail = str(exc).strip() or "no additional transport detail"
+                raise IngestionError(f"Request failed ({type(exc).__name__}): {detail}") from exc
         else:
             raise IngestionError(f"Too many redirects (exceeded {MAX_REDIRECTS})")
 

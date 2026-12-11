@@ -2303,8 +2303,8 @@ class SourceCreate(BaseModel):
     seed_scheme_name: str | None = None
     allowed_domains: list[str] | None = None
     monitor_interval_hours: int = 168
-    crawl_max_depth: int = 2
-    crawl_page_limit: int = 30
+    crawl_max_depth: int = 3
+    crawl_page_limit: int = 250
 
 
 class SourceUpdate(BaseModel):
@@ -2338,8 +2338,8 @@ class SourceOut(BaseModel):
     seed_scheme_name: str | None = None
     allowed_domains: list[str] = []
     monitor_interval_hours: int = 168
-    crawl_max_depth: int = 2
-    crawl_page_limit: int = 30
+    crawl_max_depth: int = 3
+    crawl_page_limit: int = 250
     status: str
     created_at: Any
     updated_at: Any | None = None
@@ -2422,8 +2422,8 @@ def _validate_discovery_limits(interval: int | None, depth: int | None, page_lim
         raise HTTPException(status_code=400, detail="monitor_interval_hours must be between 1 and 720")
     if depth is not None and not 0 <= depth <= 5:
         raise HTTPException(status_code=400, detail="crawl_max_depth must be between 0 and 5")
-    if page_limit is not None and not 1 <= page_limit <= 100:
-        raise HTTPException(status_code=400, detail="crawl_page_limit must be between 1 and 100")
+    if page_limit is not None and not 1 <= page_limit <= 300:
+        raise HTTPException(status_code=400, detail="crawl_page_limit must be between 1 and 300")
 
 
 def _require_org_type(value: str | None) -> str | None:
@@ -3559,6 +3559,34 @@ async def admin_enqueue_source_fetch(
     key = (idempotency_key or str(uuid.uuid4())).strip()
     if not key or len(key) > 160:
         raise HTTPException(status_code=400, detail="Idempotency-Key must be 1-160 characters")
+    if not has_resource:
+        # A registered website with no catalogue resources must be discovered
+        # first. SOURCE_FETCH on an empty resource set only creates a zero-item
+        # ingestion run, which looked like Fetch now had done nothing.
+        payload = {"source_id": str(source_id), "max_depth": source.crawl_max_depth,
+                   "max_pages": source.crawl_page_limit}
+        inserted = await db.execute(
+            insert(BackgroundJob)
+            .values(job_id=uuid.uuid4(), job_type="SOURCE_DISCOVERY", status="QUEUED",
+                    payload_json=payload, idempotency_key=key, requested_by_user_id=admin.user_id,
+                    attempt_count=0, max_attempts=3)
+            .on_conflict_do_nothing(index_elements=[BackgroundJob.idempotency_key])
+            .returning(BackgroundJob.job_id)
+        )
+        created_id = inserted.scalar_one_or_none()
+        if created_id is None:
+            job = (await db.execute(select(BackgroundJob).where(
+                BackgroundJob.idempotency_key == key
+            ))).scalar_one_or_none()
+            if (job is None or job.requested_by_user_id != admin.user_id
+                    or job.job_type != "SOURCE_DISCOVERY" or job.payload_json != payload):
+                raise HTTPException(status_code=409, detail="Idempotency key was used for a different request")
+        else:
+            job = await db.get(BackgroundJob, created_id)
+        await AdminAuditService(db).record(
+            actor=admin, action="SOURCE_DISCOVERY_QUEUED", entity_type="SOURCE",
+            entity_id=source_id, after={"job_id": str(job.job_id), "trigger": "FETCH_NOW_NO_RESOURCES", **payload})
+        return job_out(job)
     try:
         job = await enqueue_ingestion_job(db, job_type="SOURCE_FETCH", source_id=source_id, resource_id=None,
                                           force=force, requester=admin, idempotency_key=key)
@@ -3710,51 +3738,20 @@ async def admin_queue_scheme_intelligence(
     candidate = await db.get(SchemeDiscoveryCandidate, candidate_id)
     if candidate is None:
         raise HTTPException(status_code=404, detail="Discovery candidate not found")
-    if candidate.review_status == "EXCLUDED":
-        raise HTTPException(status_code=409, detail="Excluded discoveries cannot be extracted")
-    docs = (await db.execute(select(func.count()).select_from(SchemeDiscoveryDocument).where(
-        SchemeDiscoveryDocument.candidate_id == candidate_id,
-        SchemeDiscoveryDocument.status == "DOWNLOADED",
-        SchemeDiscoveryDocument.source_document_id.is_not(None),
-    ))).scalar_one()
-    if not docs:
-        raise HTTPException(status_code=409, detail="No downloaded snapshots are available")
-    snapshot_ids = (await db.execute(select(SchemeDiscoveryDocument.source_document_id).where(
-        SchemeDiscoveryDocument.candidate_id == candidate_id,
-        SchemeDiscoveryDocument.status == "DOWNLOADED",
-        SchemeDiscoveryDocument.source_document_id.is_not(None),
-    ))).scalars().all()
-    recent_runs = (await db.execute(select(SchemeIntelligenceRun).where(
-        SchemeIntelligenceRun.discovery_candidate_id == candidate_id
-    ).order_by(SchemeIntelligenceRun.created_at.desc()).limit(10))).scalars().all()
-    for prior_run in recent_runs:
-        if prior_run.status in {"QUEUED", "EXTRACTING", "VALIDATING"}:
-            prior_job = await db.get(BackgroundJob, prior_run.background_job_id)
-            if prior_job:
-                return {"run_id": prior_run.run_id, "job": job_out(prior_job), "status": prior_run.status, "reused": True}
-        prior_source_ids = sorted(item.get("source_document_id", "") for item in (prior_run.result_json or {}).get("source_documents", []))
-        if not body.force and prior_run.status == "REVIEW_REQUIRED" and prior_run.schema_version == "scheme-intelligence-v1" and prior_source_ids == sorted(str(item) for item in snapshot_ids):
-            prior_job = await db.get(BackgroundJob, prior_run.background_job_id)
-            if prior_job:
-                return {"run_id": prior_run.run_id, "job": job_out(prior_job), "status": prior_run.status, "reused": True}
-    from app.models.background_job import BackgroundJob
-    job_id, run_id = uuid.uuid4(), uuid.uuid4()
-    payload = {"run_id": str(run_id)}
-    job = BackgroundJob(job_id=job_id, job_type="SCHEME_INTELLIGENCE", status="QUEUED",
-        payload_json=payload, idempotency_key=f"scheme-intelligence:{candidate_id}:{uuid.uuid4()}",
-        requested_by_user_id=admin.user_id, attempt_count=0, max_attempts=3,
-        progress_json={"stage": "queued", "documents_total": docs})
-    db.add(job)
-    await db.flush()
-    run = SchemeIntelligenceRun(run_id=run_id, discovery_candidate_id=candidate_id,
-        background_job_id=job_id, requested_by_user_id=admin.user_id,
-        status="QUEUED", provider_preference=body.provider,
-        progress_json={"stage": "queued", "documents_total": docs})
-    db.add(run)
+    from app.services.scheme_intelligence_queue_service import queue_candidate_intelligence
+    try:
+        run, job, reused = await queue_candidate_intelligence(
+            db, candidate, requester_user_id=admin.user_id,
+            provider=body.provider, force=body.force,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if reused:
+        return {"run_id": run.run_id, "job": job_out(job), "status": run.status, "reused": True}
     await AdminAuditService(db).record(actor=admin, action="SCHEME_INTELLIGENCE_QUEUED",
         entity_type="SCHEME_DISCOVERY_CANDIDATE", entity_id=candidate_id,
-        after={"job_id": str(job_id), "run_id": str(run_id), "provider": body.provider})
-    return {"run_id": run_id, "job": job_out(job), "status": run.status}
+        after={"job_id": str(job.job_id), "run_id": str(run.run_id), "provider": body.provider})
+    return {"run_id": run.run_id, "job": job_out(job), "status": run.status}
 
 
 @router.get("/scheme-intelligence/runs")

@@ -52,7 +52,7 @@ function SidebarNav({ onNavigate, t }) {
     {NAV_GROUPS.map((group) => <section key={group.label}>
       <h2 className="px-3 mb-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-500">{group.label}</h2>
       <div className="space-y-1">{group.links.map(({ to, label, icon: Icon, end }) => <NavLink key={to} to={to} end={end}
-        onClick={onNavigate} className={({ isActive }) => `group flex items-center gap-3 rounded-md px-3 py-2.5 text-[13px] transition-colors ${isActive ? "active bg-[#102947] text-white font-semibold shadow-sm" : "text-slate-700 hover:bg-slate-100 hover:text-[#102947]"}`}>
+        onClick={onNavigate} className={({ isActive }) => `group flex items-center gap-3 rounded-md border-l-2 px-3 py-2.5 text-[13px] transition-colors ${isActive ? "active border-[#b4691e] bg-[#f3efe6] text-[#102947] font-semibold" : "border-transparent text-slate-700 hover:bg-[#f8f6f0] hover:text-[#102947]"}`}>
         <Icon className="h-4 w-4 shrink-0" aria-hidden="true"/><span className="min-w-0 flex-1">{t(`admin.nav.${label.toLowerCase().replaceAll(" ", "_")}`, label)}</span><ChevronRight className="h-3.5 w-3.5 opacity-0 group-[.active]:opacity-100" aria-hidden="true"/>
       </NavLink>)}</div>
     </section>)}
@@ -88,9 +88,9 @@ export default function AdminLayout() {
   };
 
   return <AdminGate>
-    <div className="min-h-screen bg-[#f5f6f8] text-[#14263e]">
+    <div className="min-h-screen bg-[#f8f6f0] text-[#0f1e36]">
       <a href="#admin-main" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:rounded focus:bg-white focus:px-4 focus:py-2">Skip to admin content</a>
-      <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
+      <header className="sticky top-0 z-40 border-b border-[#e5e0d5] bg-[#fffefa]/95 backdrop-blur">
         <div className="flex h-[66px] items-center justify-between gap-3 px-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <button type="button" onClick={() => setMobileNavOpen(true)} aria-label="Open admin navigation" className="inline-flex h-10 w-10 items-center justify-center rounded-md border border-slate-200 text-[#102947] hover:bg-slate-50 lg:hidden"><Menu className="h-5 w-5"/></button>
@@ -110,12 +110,12 @@ export default function AdminLayout() {
         </div>
       </header>
       <div className="mx-auto flex min-h-[calc(100vh-66px)] max-w-[1720px]">
-        <aside className="sticky top-[66px] hidden h-[calc(100vh-66px)] w-[246px] shrink-0 overflow-y-auto border-r border-slate-200 bg-white px-3 py-6 lg:block"><SidebarNav t={t}/><div className="mt-8 rounded-lg border border-slate-200 bg-slate-50 p-3"><p className="flex items-center gap-2 text-xs font-semibold"><Activity className="h-4 w-4 text-emerald-700"/>Admin workspace</p><p className="mt-1 text-[11px] leading-4 text-slate-500">Changes remain subject to review and audit.</p></div></aside>
+        <aside className="sticky top-[66px] hidden h-[calc(100vh-66px)] w-[246px] shrink-0 overflow-y-auto border-r border-[#e5e0d5] bg-[#fffefa] px-3 py-6 lg:block"><SidebarNav t={t}/><div className="mt-8 rounded-lg border border-[#e5e0d5] bg-[#f8f6f0] p-3"><p className="flex items-center gap-2 text-xs font-semibold"><Activity className="h-4 w-4 text-emerald-700"/>Admin workspace</p><p className="mt-1 text-[11px] leading-4 text-slate-500">Changes remain subject to review and audit.</p></div></aside>
         <main id="admin-main" tabIndex={-1} className="min-w-0 flex-1 px-4 py-6 focus:outline-none sm:px-6 sm:py-8 xl:px-9">
           <LazyRouteBoundary><Suspense fallback={<LoadingState label="Loading admin section…"/>}><Outlet/></Suspense></LazyRouteBoundary>
         </main>
       </div>
-      <footer className="border-t border-slate-200 bg-white px-5 py-3 text-xs text-slate-500 lg:pl-[270px]">VidyaSetu Administration · Welfare Intelligence Platform</footer>
+      <footer className="border-t border-[#e5e0d5] bg-[#fffefa] px-5 py-3 text-xs text-slate-500 lg:pl-[270px]">VidyaSetu Administration · Welfare Intelligence Platform</footer>
       {mobileNavOpen && <div className="fixed inset-0 z-50 lg:hidden"><button type="button" aria-label="Close navigation" className="absolute inset-0 bg-slate-950/40" onClick={() => setMobileNavOpen(false)}/><aside className="relative h-full w-[min(310px,88vw)] overflow-y-auto bg-white px-4 py-5 shadow-2xl"><div className="mb-6 flex items-center justify-between"><RouterLink to="/admin" onClick={() => setMobileNavOpen(false)}><img src="/vidyasetu-logo.svg" alt="VidyaSetu" className="h-9 w-auto"/></RouterLink><button type="button" aria-label="Close navigation" onClick={() => setMobileNavOpen(false)} className="rounded p-2 hover:bg-slate-100"><X className="h-5 w-5"/></button></div><SidebarNav t={t} onNavigate={() => setMobileNavOpen(false)}/><RouterLink to="/" className="mt-6 flex items-center gap-2 border-t border-slate-200 pt-4 text-sm text-slate-600"><ExternalLink className="h-4 w-4"/>View citizen site</RouterLink></aside></div>}
     </div>
   </AdminGate>;

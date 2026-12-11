@@ -29,6 +29,24 @@ from app.services.resource_service import normalize_resource_url
 _SCHEME_WORDS = ("scheme", "yojana", "scholarship", "pension", "subsidy", "welfare", "benefit", "grant", "assistance", "sahayata", "anudan")
 _DOC_WORDS = (("GR", "RESOLUTION"), ("GOVERNMENT RESOLUTION", "RESOLUTION"), ("NOTIFICATION", "NOTIFICATION"), ("CIRCULAR", "CIRCULAR"), ("GUIDELINE", "GUIDELINE"), ("GUIDELINES", "GUIDELINE"), ("APPLICATION FORM", "APPLICATION_FORM"), ("FORM", "APPLICATION_FORM"))
 _NAV_WORDS = {"home", "about", "contact", "login", "register", "search", "menu", "news", "gallery", "tender", "recruitment", "feedback"}
+_NOISE_WORDS = {
+    "notice", "click", "here", "help", "find", "eligible", "manual", "online",
+    "registration", "register", "dashboard", "guideline", "guidelines", "forgot",
+    "password", "username", "aadhaar", "aadhar", "login", "user", "process",
+    "undisbursed", "courses", "visib", "application", "apply", "portal",
+}
+_CATEGORY_WORDS = {
+    "student", "students", "school", "college", "farmer", "farmers", "pension", "pensioner", "pensioners", "divyang",
+    "women", "citizen", "citizens", "agriculture", "rural", "education", "healthcare",
+    "health", "insurance", "housing", "shelter", "social", "security", "energy",
+    "utilities", "employment", "skilling", "disability", "labor", "labour", "empowerment",
+    "special", "assistance", "welfare", "other",
+}
+_RELATED_PAGE_WORDS = {
+    "eligibility", "criteria", "benefit", "benefits", "document", "documents", "required",
+    "application", "procedure", "instructions", "exclusion", "exclusions", "guideline",
+    "guidelines", "details", "objective", "objectives", "download",
+}
 _SECRET_QUERY_KEYS = {"token", "access_token", "api_key", "apikey", "key", "signature", "sig", "auth", "session", "password", "credential"}
 
 
@@ -36,7 +54,9 @@ class _PageParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.title_parts: list[str] = []
-        self.heading_parts: list[str] = []
+        self.heading_groups: list[tuple[str, str]] = []
+        self._current_heading_parts: list[str] = []
+        self._current_heading_tag: str | None = None
         self.links: list[tuple[str, str]] = []
         self._title = False
         self._heading_depth = 0
@@ -55,6 +75,9 @@ class _PageParser(HTMLParser):
             self._title = True
         elif tag in {"h1", "h2"}:
             self._heading_depth += 1
+            if self._heading_depth == 1:
+                self._current_heading_tag = tag
+                self._current_heading_parts = []
         elif tag == "a" and attrs_map.get("href"):
             self._anchor_href = attrs_map["href"]
             self._anchor_parts = []
@@ -68,6 +91,12 @@ class _PageParser(HTMLParser):
         if tag == "title":
             self._title = False
         elif tag in {"h1", "h2"} and self._heading_depth:
+            if self._heading_depth == 1 and self._current_heading_tag:
+                heading = " ".join(" ".join(self._current_heading_parts).split())
+                if heading:
+                    self.heading_groups.append((self._current_heading_tag, heading))
+                self._current_heading_tag = None
+                self._current_heading_parts = []
             self._heading_depth -= 1
         elif tag == "a" and self._anchor_href is not None:
             label = " ".join(" ".join(self._anchor_parts).split())[:500]
@@ -84,7 +113,7 @@ class _PageParser(HTMLParser):
         if self._title:
             self.title_parts.append(clean)
         if self._heading_depth:
-            self.heading_parts.append(clean)
+            self._current_heading_parts.append(clean)
         if self._anchor_href is not None:
             self._anchor_parts.append(clean)
 
@@ -94,7 +123,8 @@ class _PageParser(HTMLParser):
 
     @property
     def heading(self) -> str:
-        return " ".join(" ".join(self.heading_parts).split())[:500]
+        first_h1 = next((value for tag, value in self.heading_groups if tag == "h1"), None)
+        return (first_h1 or (self.heading_groups[0][1] if self.heading_groups else ""))[:500]
 
 
 def _domain_allowed(url: str, domains: set[str]) -> bool:
@@ -126,7 +156,25 @@ def _is_scheme_hint(value: str) -> bool:
 def _is_name_like(value: str) -> bool:
     words = re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]*", value or "")
     low = {word.lower() for word in words}
-    return 2 <= len(words) <= 14 and not (low & _NAV_WORDS)
+    return 2 <= len(words) <= 24 and not (low & (_NAV_WORDS | _NOISE_WORDS))
+
+
+def _is_category_label(value: str) -> bool:
+    words = {word.lower() for word in re.findall(r"[A-Za-z0-9]+", value or "")}
+    return bool(words) and words <= (_CATEGORY_WORDS | {"and", "schemes", "scheme"})
+
+
+def _url_has_scheme_slug(url: str) -> bool:
+    path_words = set(re.findall(r"[a-z0-9]+", urlparse(url).path.lower()))
+    generic = {"scheme", "schemes", "yojana", "yojanas", "benefit", "benefits", "list", "details", "view", "page", "index", "home"}
+    meaningful = path_words - generic
+    return bool(meaningful) and not meaningful <= _CATEGORY_WORDS
+
+
+def _is_scheme_link(value: str, url: str) -> bool:
+    if not _is_name_like(value) or _is_category_label(value):
+        return False
+    return _is_scheme_hint(value) or _url_has_scheme_slug(url)
 
 
 def _document_type(label: str, url: str) -> str | None:
@@ -145,7 +193,11 @@ def _safe_title(value: str, fallback: str) -> str:
     return (clean or fallback or "Scheme information")[:255]
 
 
-async def _robots_allows(url: str, domains: set[str], cache: dict[str, RobotFileParser | bool]) -> bool:
+async def _robots_allows(
+    url: str,
+    domains: set[str],
+    cache: dict[str, RobotFileParser | bool | IngestionError | PermissionError],
+) -> bool:
     parsed = urlparse(url)
     origin = f"{parsed.scheme}://{parsed.netloc}"
     if origin not in cache:
@@ -161,10 +213,17 @@ async def _robots_allows(url: str, domains: set[str], cache: dict[str, RobotFile
         except IngestionError as exc:
             # RFC 9309 treats 4xx robots responses as unavailable. Auth denials
             # are kept conservative; 5xx/network errors fail closed.
-            cache[origin] = exc.http_status is not None and 400 <= exc.http_status < 500 and exc.http_status not in {401, 403, 429}
-        except Exception:
-            cache[origin] = False
+            if exc.http_status is not None and 400 <= exc.http_status < 500 and exc.http_status not in {401, 403, 429}:
+                cache[origin] = True
+            elif exc.http_status in {401, 403, 429}:
+                cache[origin] = PermissionError(f"robots.txt denied crawler access (HTTP {exc.http_status})")
+            else:
+                cache[origin] = IngestionError(f"Could not verify robots.txt policy: {exc.detail}", http_status=exc.http_status)
+        except Exception as exc:
+            cache[origin] = IngestionError(f"Could not verify robots.txt policy ({type(exc).__name__})")
     policy = cache[origin]
+    if isinstance(policy, (IngestionError, PermissionError)):
+        raise policy
     if policy is True:
         return True
     if policy is False:
@@ -181,6 +240,10 @@ async def _resource_for(db: AsyncSession, source: SchemeSource, url: str, kind: 
     if existing is not None:
         if existing.status != "ACTIVE":
             existing.status = "ACTIVE"
+        if kind in {"CATALOGUE_PAGE", "SCHEME_PAGE", "PDF"}:
+            existing.resource_type = kind
+        if kind == "SCHEME_PAGE" and name:
+            existing.resource_name = _safe_title(name, existing.resource_name)[:500]
         return existing
     resource = SchemeSourceResource(
         source_id=source.source_id,
@@ -291,16 +354,36 @@ async def discover_source(db: AsyncSession, *, source: SchemeSource, job_id: uui
     if not domains or not _domain_allowed(start_url, domains):
         raise ValueError("The registered source URL is outside its allowed-domain scope")
     max_depth = min(5, max(0, int(max_depth)))
-    max_pages = min(100, max(1, int(max_pages)))
+    max_pages = min(300, max(1, int(max_pages)))
     queue = deque([(start_url, 0, source.seed_scheme_name or "", "")])
     seen: set[str] = set()
     resources_by_id: dict[uuid.UUID, SchemeSourceResource] = {}
     candidate_ids: set[uuid.UUID] = set()
-    robots_cache: dict[str, RobotFileParser | bool] = {}
+    robots_cache: dict[str, RobotFileParser | bool | IngestionError | PermissionError] = {}
+    fetch_failures: list[str] = []
     last_request: dict[str, float] = {}
     external_skipped = 0
+    robots_blocked = 0
     pages_crawled = 0
     seed_pdf = source.source_kind == "GR_PDF" or urlparse(start_url).path.lower().endswith(".pdf")
+
+    # Older crawls could mistake all of a portal's headings for one scheme.
+    # Keep the record for audit/recovery, but remove the portal landing page
+    # from the active review queue now that it is recognized as a catalogue.
+    if source.source_kind == "PORTAL" and not source.seed_scheme_name:
+        landing = (await db.execute(select(SchemeDiscoveryCandidate).where(
+            SchemeDiscoveryCandidate.source_id == source.source_id,
+            SchemeDiscoveryCandidate.normalized_url == normalize_resource_url(start_url),
+        ))).scalar_one_or_none()
+        if landing is not None and landing.review_status != "EXCLUDED":
+            landing.review_status = "EXCLUDED"
+            landing.evidence_json = {**(landing.evidence_json or {}), "exclusion_reason": "Portal landing page; scheme candidates are discovered from linked scheme pages."}
+            landing_documents = (await db.execute(select(SchemeDiscoveryDocument).where(
+                SchemeDiscoveryDocument.candidate_id == landing.candidate_id,
+            ))).scalars().all()
+            for document in landing_documents:
+                document.status = "EXCLUDED"
+                document.error_detail = "Portal landing-page links are catalog/navigation content, not scheme evidence."
 
     if seed_pdf:
         if not await _robots_allows(start_url, domains, robots_cache):
@@ -326,7 +409,11 @@ async def discover_source(db: AsyncSession, *, source: SchemeSource, job_id: uui
         if identity in seen:
             continue
         seen.add(identity)
-        if not await _robots_allows(safe_url, domains, robots_cache):
+        robots_allowed = await _robots_allows(safe_url, domains, robots_cache)
+        if not robots_allowed:
+            if identity == normalize_resource_url(start_url):
+                raise PermissionError("robots.txt disallows crawling the registered portal URL")
+            robots_blocked += 1
             continue
         origin = f"{urlparse(safe_url).scheme}://{urlparse(safe_url).netloc}"
         delay = max(1.0, float(getattr(robots_cache.get(origin), "crawl_delay", lambda _ua: 0)("VidyaSetuIngestionBot") or 0)) if isinstance(robots_cache.get(origin), RobotFileParser) else 1.0
@@ -335,8 +422,12 @@ async def discover_source(db: AsyncSession, *, source: SchemeSource, job_id: uui
             await asyncio.sleep(delay - elapsed)
         try:
             fetched = await fetch_url(safe_url, allowed_hosts=domains)
-        except IngestionError:
+        except IngestionError as exc:
             last_request[origin] = time.monotonic()
+            path = urlparse(safe_url).path
+            fetch_failures.append(f"{urlparse(safe_url).netloc}{path}: {exc.detail}"[:500])
+            if pages_crawled == 0 and depth == 0:
+                raise
             continue
         last_request[origin] = time.monotonic()
         pages_crawled += 1
@@ -359,19 +450,27 @@ async def discover_source(db: AsyncSession, *, source: SchemeSource, job_id: uui
             continue
         title = parser.heading or parser.title
         root_page = pages_crawled == 1 and depth == 0
+        parent = await db.get(SchemeDiscoveryCandidate, uuid.UUID(parent_candidate)) if parent_candidate else None
+        title_is_category = _is_category_label(title)
+        title_hint = _is_scheme_hint(title) and not title_is_category
         scheme_like = bool(source.seed_scheme_name and root_page) or (
             (source.source_kind == "SCHEME_PAGE" and root_page)
             or (source.source_kind in {"NOTIFICATION", "GR_PDF"} and root_page)
-            or _is_scheme_hint(f"{title} {incoming_label} {safe_url}")
+            or (source.source_kind != "PORTAL" or not root_page)
+            and (_is_scheme_link(incoming_label, safe_url) or title_hint or _url_has_scheme_slug(safe_url))
         )
-        name_like = bool(incoming_label and _is_name_like(incoming_label))
-        page_is_candidate = scheme_like or name_like
+        # A portal home page/listing page is a catalogue, never a scheme.
+        page_is_candidate = bool(parent) or (not (source.source_kind == "PORTAL" and root_page) and scheme_like)
         page_kind = "SCHEME_PAGE" if page_is_candidate else "CATALOGUE_PAGE"
         page_resource = await _resource_for(db, source, safe_url, page_kind, title or incoming_label or source.source_name)
         resources_by_id[page_resource.resource_id] = page_resource
         current_candidate: SchemeDiscoveryCandidate | None = None
-        if page_is_candidate:
-            name = source.seed_scheme_name if source.seed_scheme_name and root_page else (title or incoming_label or source.seed_scheme_name or source.source_name)
+        if parent is not None:
+            current_candidate = parent
+            await _attach_document(db, current_candidate, page_resource, safe_url, title or incoming_label, "SCHEME_PAGE")
+            candidate_ids.add(current_candidate.candidate_id)
+        elif page_is_candidate:
+            name = source.seed_scheme_name if source.seed_scheme_name and root_page else (incoming_label if _is_name_like(incoming_label) else title or incoming_label or source.seed_scheme_name or source.source_name)
             current_candidate = await _upsert_candidate(
                 db, source, job_id, name, safe_url, page_resource,
                 {"method": "PAGE_HEADING_OR_LINK", "heading": title[:500], "parent_url": incoming_label or None},
@@ -392,7 +491,7 @@ async def discover_source(db: AsyncSession, *, source: SchemeSource, job_id: uui
                 if not await _robots_allows(discovered, domains, robots_cache):
                     continue
                 doc_candidate = current_candidate
-                if doc_candidate is None and _is_name_like(label):
+                if doc_candidate is None and _is_scheme_link(label, discovered):
                     pdf_resource = await _resource_for(db, source, discovered, "PDF", label or discovered)
                     doc_candidate = await _upsert_candidate(
                         db, source, job_id, label, discovered, pdf_resource,
@@ -405,7 +504,12 @@ async def discover_source(db: AsyncSession, *, source: SchemeSource, job_id: uui
                     resources_by_id[pdf_resource.resource_id] = pdf_resource
                     await _attach_document(db, doc_candidate, pdf_resource, discovered, label, doc_kind)
                 continue
-            if depth >= max_depth or not _is_name_like(label) and not _is_scheme_hint(label):
+            related_scheme_page = bool(current_candidate) and bool(
+                set(re.findall(r"[a-z0-9]+", label.lower())) & _RELATED_PAGE_WORDS
+            )
+            if depth >= max_depth or not (
+                _is_scheme_link(label, discovered) or _is_category_label(label) or related_scheme_page
+            ):
                 continue
             queue.append((discovered, depth + 1, label, str(current_candidate.candidate_id) if current_candidate else ""))
 
@@ -413,6 +517,7 @@ async def discover_source(db: AsyncSession, *, source: SchemeSource, job_id: uui
             "stage": "discovering_links", "pages_done": pages_crawled, "page_limit": max_pages,
             "queued_links": len(queue), "candidates_found": len(candidate_ids),
             "resources_found": len(resources_by_id), "external_links_skipped": external_skipped,
+            "robots_blocked": robots_blocked,
         })
 
     await progress("IDENTIFYING_SCHEMES", {
@@ -421,7 +526,16 @@ async def discover_source(db: AsyncSession, *, source: SchemeSource, job_id: uui
         "external_links_skipped": external_skipped,
     })
     if not resources_by_id:
-        raise ValueError("No in-scope scheme pages or official documents were discovered")
+        detail = fetch_failures[0] if fetch_failures else "No pages were allowed or reachable in the registered source scope"
+        raise ValueError(f"No in-scope scheme pages or official documents were discovered. {detail}")
+    if source.source_kind == "PORTAL" and not candidate_ids:
+        detail = f" Last fetch issue: {fetch_failures[0]}" if fetch_failures else ""
+        if robots_blocked:
+            detail += f" {robots_blocked} in-scope pages were blocked by robots.txt."
+        raise ValueError(
+            "Portal pages were fetched, but no individual scheme links were identified. "
+            "The portal may render links with JavaScript or use unrecognized listing routes." + detail
+        )
 
     candidates = (await db.execute(select(SchemeDiscoveryCandidate).where(
         SchemeDiscoveryCandidate.candidate_id.in_(candidate_ids)

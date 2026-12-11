@@ -16,11 +16,12 @@ from app.config import get_settings
 from app.database import AsyncSessionLocal
 from app.models.auth import UserAccount
 from app.models.background_job import BackgroundJob, BackgroundJobAttempt
-from app.models.scheme_discovery_candidate import SchemeDiscoveryDocument
+from app.models.scheme_discovery_candidate import SchemeDiscoveryCandidate, SchemeDiscoveryDocument
 from app.models.scheme_intelligence_run import SchemeIntelligenceRun
 from app.models.scheme_source import SchemeIngestionItem, SchemeSource, SchemeSourceResource
 from app.models.scheme_source_monitoring import SchemeSourceMonitorState
-from app.services.ingestion_service import run_manual_fetch
+from app.services.ingestion_service import IngestionError, run_manual_fetch
+from app.services.admin_audit_service import AdminAuditService
 
 logger = logging.getLogger(__name__)
 LEASE_MINUTES = 30
@@ -37,7 +38,11 @@ def _retryable_ingestion_failure(detail: str | None) -> bool:
     value = (detail or "").lower()
     if re.search(r"http[^\n]{0,40}\b(408|425|429|500|502|503|504)\b", value):
         return True
-    return any(token in value for token in ("timeout", "timed out", "temporarily", "connection reset", "dns resolution"))
+    return any(token in value for token in (
+        "timeout", "timed out", "temporarily", "connection reset", "dns resolution",
+        "request failed (connecterror)", "request failed (networkerror)",
+        "request failed (readerror)", "request failed (remoteprotocolerror)",
+    ))
 
 
 def job_out(job: BackgroundJob, *, include_attempts: bool = False) -> dict:
@@ -217,6 +222,37 @@ async def _execute(job_id: uuid.UUID, attempt_number: int) -> None:
                 max_pages=int(payload.get("max_pages", source.crawl_page_limit or 30)),
                 progress=progress,
             )
+            await progress("IDENTIFYING_SCHEMES", {
+                "stage": "queueing_extraction_reviews",
+                "candidates_found": result["candidates_discovered"],
+                "documents_completed": result["documents_snapshotted"],
+            })
+            from app.services.scheme_intelligence_queue_service import queue_candidate_intelligence
+
+            extraction_runs = []
+            for candidate_id in result.get("candidate_ids", []):
+                candidate = await db.get(SchemeDiscoveryCandidate, uuid.UUID(candidate_id))
+                if candidate is None or candidate.processing_status != "READY_FOR_EXTRACTION" or candidate.review_status == "EXCLUDED":
+                    continue
+                try:
+                    run, _extraction_job, reused = await queue_candidate_intelligence(
+                        db, candidate, requester_user_id=job.requested_by_user_id,
+                    )
+                except ValueError:
+                    continue
+                extraction_runs.append({"candidate_id": candidate_id, "run_id": str(run.run_id), "reused": reused})
+                if not reused:
+                    actor = await db.get(UserAccount, job.requested_by_user_id) if job.requested_by_user_id else None
+                    await AdminAuditService(db).record(
+                        actor=actor,
+                        action="SCHEME_INTELLIGENCE_QUEUED",
+                        entity_type="SCHEME_DISCOVERY_CANDIDATE",
+                        entity_id=candidate.candidate_id,
+                        after={"job_id": str(run.background_job_id), "run_id": str(run.run_id),
+                               "trigger": "SOURCE_DISCOVERY"},
+                    )
+            result["extraction_runs_queued"] = len(extraction_runs)
+            result["extraction_runs"] = extraction_runs
             if monitoring and prior_documents is not None:
                 from app.services.source_monitoring_service import finish_source_monitoring
                 await finish_source_monitoring(db, source, job_id, prior_documents, result)
@@ -228,7 +264,8 @@ async def _execute(job_id: uuid.UUID, attempt_number: int) -> None:
             job.progress_json = {"stage": "completed", "pages_done": result["pages_crawled"],
                                  "candidates_found": result["candidates_discovered"],
                                  "documents_completed": result["documents_snapshotted"],
-                                 "documents_failed": result["documents_failed"]}
+                                 "documents_failed": result["documents_failed"],
+                                 "extraction_runs_queued": result["extraction_runs_queued"]}
             job.result_json = result
             job.last_error = None
             job.completed_at = datetime.now(timezone.utc)
@@ -315,6 +352,8 @@ async def _record_exception(job_id: uuid.UUID, attempt_number: int, exc: Excepti
         if job is None or attempt is None:
             return
         retryable = not isinstance(exc, (ValueError, PermissionError))
+        if isinstance(exc, IngestionError):
+            retryable = exc.http_status is None or _retryable_ingestion_failure(str(exc))
         await _mark_failure(job, attempt, str(exc), retryable=retryable, now=now)
         if job.job_type == "SCHEME_INTELLIGENCE":
             try:

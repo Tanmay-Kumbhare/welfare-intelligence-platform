@@ -64,6 +64,8 @@ function EditSourceForm({ source, onSaved }) {
     base_url: source.base_url || "",
     authority_name: source.authority_name || "",
     status: source.status,
+    crawl_max_depth: source.crawl_max_depth ?? 2,
+    crawl_page_limit: source.crawl_page_limit ?? 250,
   });
 
   const save = async () => {
@@ -142,6 +144,10 @@ function EditSourceForm({ source, onSaved }) {
             </option>
           ))}
         </Select>
+        <Input id="edit-source-depth" label="Crawl depth (0–5)" type="number" min="0" max="5"
+          value={draft.crawl_max_depth} onChange={(e) => setDraft({ ...draft, crawl_max_depth: Number(e.target.value) })} />
+        <Input id="edit-source-limit" label="Page limit (1–300)" type="number" min="1" max="300"
+          value={draft.crawl_page_limit} onChange={(e) => setDraft({ ...draft, crawl_page_limit: Number(e.target.value) })} />
       </div>
       <div className="flex gap-2">
         <Button size="sm" onClick={save} disabled={saving || !draft.source_name || !draft.base_url}>

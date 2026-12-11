@@ -281,7 +281,7 @@ describe("Phase 4C P1D-B — Route Lazy Loading, Guards & Error Boundary", () =>
       </MemoryRouter>
     );
 
-    expect(await screen.findByText("Unable to load this section")).toBeInTheDocument();
+    expect(await screen.findByText("This page needs to reload")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /try again/i }));
     expect(await screen.findByText("Recovered Route Content")).toBeInTheDocument();
 

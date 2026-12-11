@@ -29,6 +29,7 @@ import hashlib
 import ipaddress
 import re
 import socket
+import ssl
 import asyncio
 import time
 import uuid
@@ -43,6 +44,7 @@ import httpcore
 from httpcore._backends.anyio import AnyIOBackend
 from httpcore._backends.base import SOCKET_OPTION, AsyncNetworkStream
 import httpx
+import certifi
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -360,9 +362,17 @@ class _ValidatedPublicNetworkBackend(AnyIOBackend):
 
 
 def _build_secure_transport() -> httpx.AsyncHTTPTransport:
-    """Create an httpx transport with TLS verification on and env proxies disabled."""
+    """Create a verified transport using both OS and Mozilla CA roots.
+
+    Government portals may chain certificates through roots installed in the
+    container's OS trust store. Keep Mozilla's certifi roots as well so local
+    development and minimal hosts retain the same public CA coverage. Never
+    disable hostname or chain verification.
+    """
+    ssl_context = ssl.create_default_context()
+    ssl_context.load_verify_locations(cafile=certifi.where())
     transport = httpx.AsyncHTTPTransport(
-        verify=True,
+        verify=ssl_context,
         trust_env=False,
         proxy=None,
         retries=0,

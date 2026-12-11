@@ -144,8 +144,7 @@ describe("RuleDiffModal", () => {
       />
     );
 
-    await screen.findByText(/Candidate Policy Diff/i);
-    const publishBtn = screen.getByRole("button", { name: "Publish Version v2" });
+    const publishBtn = await screen.findByRole("button", { name: "Publish Version v2" });
     expect(publishBtn).toBeDisabled();
 
     const summaryInput = screen.getByPlaceholderText(/Updated annual family income threshold/i);
@@ -176,8 +175,9 @@ describe("RuleDiffModal", () => {
       />
     );
 
-    await screen.findByText(/Candidate Policy Diff/i);
-    const summaryInput = screen.getByPlaceholderText(/Updated annual family income threshold/i);
+    const summaryInput = await screen.findByPlaceholderText(
+      /Updated annual family income threshold/i
+    );
     await user.type(summaryInput, "Updated income ceiling per govt order.");
 
     const publishBtn = screen.getByRole("button", { name: "Publish Version v2" });
@@ -216,8 +216,9 @@ describe("RuleDiffModal", () => {
       />
     );
 
-    await screen.findByText(/Candidate Policy Diff/i);
-    const summaryInput = screen.getByPlaceholderText(/Updated annual family income threshold/i);
+    const summaryInput = await screen.findByPlaceholderText(
+      /Updated annual family income threshold/i
+    );
     await user.type(summaryInput, "Updated income ceiling per govt order.");
 
     const publishBtn = screen.getByRole("button", { name: "Publish Version v2" });

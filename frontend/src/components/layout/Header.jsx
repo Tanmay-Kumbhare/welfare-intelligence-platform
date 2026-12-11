@@ -10,8 +10,7 @@ import LanguageSelector from "./LanguageSelector";
 const PRIMARY_LINKS = [
   { to: "/", key: "nav.home", label: "Home", end: true },
   { to: "/dashboard", key: "nav.dashboard", label: "Dashboard" },
-  { to: "/schemes", key: "nav.schemes", label: "Schemes" },
-  { to: "/explore", key: "nav.explore", label: "Explore" },
+  { to: "/explore", key: "nav.explore_schemes", label: "Explore Schemes" },
   { to: "/check-eligibility", key: "nav.check_eligibility", label: "Check Eligibility" },
   { to: "/documents", key: "nav.documents", label: "Documents" },
   { to: "/profile", key: "nav.profile", label: "My Profile" },
@@ -20,8 +19,8 @@ const PRIMARY_LINKS = [
 function navClasses({ isActive }) {
   return `font-sans text-[13px] px-2.5 py-1.5 border-b-2 transition-colors whitespace-nowrap ${
     isActive
-      ? "text-ink border-accent font-semibold"
-      : "text-ink-soft border-transparent hover:text-ink"
+      ? "text-[#0F1E36] border-[#B4691E] font-semibold"
+      : "text-ink-soft border-transparent hover:text-[#0F1E36]"
   }`;
 }
 

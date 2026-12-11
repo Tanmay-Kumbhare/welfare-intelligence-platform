@@ -78,7 +78,7 @@ describe("ExplorePage", () => {
   it("renders page heading, description, filter controls and scheme cards", async () => {
     renderPage();
 
-    expect(screen.getByRole("heading", { name: /explore welfare schemes/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /explore schemes/i })).toBeInTheDocument();
     expect(screen.getByText(/discover central and state government schemes/i)).toBeInTheDocument();
 
     // Verify filter inputs
@@ -100,19 +100,24 @@ describe("ExplorePage", () => {
   it("matches translated and canonical scheme names for non-English searches", async () => {
     vi.spyOn(LanguageContext, "useLanguage").mockReturnValue({
       language: "hi",
-      t: (key, fallback) => typeof fallback === "string" ? fallback : key,
+      t: (key, fallback) => {
+        if (key === "state.Maharashtra") return "महाराष्ट्र";
+        return typeof fallback === "string" ? fallback : key;
+      },
       schemeTranslations: {
         "sch-1111-1111": { scheme_name: "पीएम किसान सम्मान निधि" },
       },
       translatePublicSchemes: vi.fn(),
     });
 
-    const translatedView = renderPage(["/explore?q=किसान"]);
+    const translatedView = renderPage(["/explore?q=किसान&state=Maharashtra"]);
     await waitFor(() => {
       expect(screen.getByText("पीएम किसान सम्मान निधि")).toBeInTheDocument();
       expect(screen.queryByText("NSP Post-Matric Scholarship")).not.toBeInTheDocument();
     });
-    expect(schemeService.explore).toHaveBeenCalledWith({});
+    expect(screen.getByRole("option", { name: "महाराष्ट्र" })).toHaveValue("Maharashtra");
+    expect(screen.getByText("State: महाराष्ट्र")).toBeInTheDocument();
+    expect(schemeService.explore).toHaveBeenCalledWith({ state: "Maharashtra" });
 
     translatedView.unmount();
     schemeService.explore.mockClear();
@@ -272,10 +277,83 @@ describe("ExplorePage", () => {
     // Check eligibility action link
     const checkBtns = screen.getAllByRole("button", { name: /check eligibility/i });
     expect(checkBtns[0].closest("a")).toHaveAttribute("href", "/check-eligibility?scheme_id=sch-1111-1111");
+  });
 
-    // Check official portal external link
-    const portalLinks = screen.getAllByRole("link", { name: /official portal/i });
-    expect(portalLinks[0]).toHaveAttribute("href", "https://pmkisan.gov.in");
-    expect(portalLinks[0]).toHaveAttribute("target", "_blank");
+  it("paginates results to 12 schemes per page with Previous/Next controls", async () => {
+    const manySchemes = Array.from({ length: 15 }, (_, idx) => ({
+      scheme_id: `sch-p-${idx + 1}`,
+      scheme_name: `Scheme Item ${idx + 1}`,
+      department_name: "Ministry of Welfare",
+      scheme_category: "EDUCATION",
+      target_persona: "STUDENT",
+      benefit_description: `Benefit ${idx + 1}`,
+      status: "ACTIVE",
+    }));
+    schemeService.explore.mockResolvedValueOnce({ data: manySchemes, status: 200 });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText(/showing 1–12 of 15 schemes/i)).toBeInTheDocument();
+      expect(screen.getByText("Scheme Item 1")).toBeInTheDocument();
+      expect(screen.queryByText("Scheme Item 13")).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /next/i }));
+    expect(screen.getByText(/showing 13–15 of 15 schemes/i)).toBeInTheDocument();
+    expect(screen.getByText("Scheme Item 13")).toBeInTheDocument();
+  });
+
+  it("supports quick category chips, sorting, and relevant factor lens filtering", async () => {
+    schemeService.get.mockImplementation((id) => {
+      if (id === "sch-2222-2222") {
+        return Promise.resolve({
+          data: {
+            scheme_id: id,
+            rule_groups: [
+              {
+                rules: [
+                  { parameter_name: "disability_status", required_value: "PHYSICALLY_DISABLED" },
+                ],
+              },
+            ],
+          },
+        });
+      }
+      return Promise.resolve({ data: { scheme_id: id, rule_groups: [] } });
+    });
+
+    renderPage(["/explore?discovery=disability_status"]);
+
+    await waitFor(() => {
+      expect(screen.getByText("NSP Post-Matric Scholarship")).toBeInTheDocument();
+      expect(screen.queryByText("PM Kisan Samman Nidhi")).not.toBeInTheDocument();
+    });
+
+    // Clear and test sorting A-Z
+    fireEvent.click(screen.getByRole("button", { name: /^reset all$/i }));
+    await waitFor(() => {
+      expect(screen.getByText("PM Kisan Samman Nidhi")).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText(/sort by/i), { target: { value: "name" } });
+    await waitFor(() => {
+      const cardTitles = screen
+        .getAllByRole("heading", { level: 2 })
+        .map((el) => el.textContent)
+        .filter((text) => text !== "Search & Filter Criteria" && !text.startsWith("Discovered Schemes"));
+      expect(cardTitles).toEqual([
+        "National Old Age Pension Scheme",
+        "NSP Post-Matric Scholarship",
+        "PM Kisan Samman Nidhi",
+      ]);
+    });
+
+    // Test quick category chip synchronization
+    fireEvent.click(screen.getByRole("button", { name: /education & scholarships/i }));
+    expect(screen.getByLabelText(/scheme category/i)).toHaveValue("EDUCATION");
+    await waitFor(() => {
+      expect(schemeService.explore).toHaveBeenCalledWith({ category: "EDUCATION" });
+    });
   });
 });

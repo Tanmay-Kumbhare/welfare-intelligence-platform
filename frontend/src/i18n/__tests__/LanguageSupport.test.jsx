@@ -418,4 +418,29 @@ describe("Multilingual Foundation", () => {
     expect(screen.getByTestId("scheme-cat")).toHaveTextContent("EDUCATION");
     expect(screen.getByTestId("form-opt-code")).toHaveTextContent("GRADUATE");
   });
+
+  it("invalidates stale localStorage catalog cache when UI_CATALOG_VERSION differs", async () => {
+    window.localStorage.setItem(LANGUAGE_STORAGE_KEY, "hi");
+    window.localStorage.setItem(
+      "vidyasetu.i18n_cache.hi",
+      JSON.stringify({
+        version: "v2-stale-old-version",
+        expiresAt: Date.now() + 60_000,
+        data: { "nav.schemes": "STALE_VALUE" },
+      })
+    );
+
+    render(
+      <MemoryRouter>
+        <LanguageProvider>
+          <NavigationHarness />
+        </LanguageProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(translationService.resolve).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("nav-sample")).toHaveTextContent("योजनाएं");
+    });
+  });
 });

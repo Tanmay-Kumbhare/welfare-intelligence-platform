@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { ArrowUpRight, CheckCircle2, Filter, Search, SlidersHorizontal, X } from "lucide-react";
+import { CheckCircle2, ChevronLeft, ChevronRight, Filter, Search, SlidersHorizontal, X } from "lucide-react";
 import Badge from "../components/ui/Badge";
 import Button from "../components/ui/Button";
 import Card from "../components/ui/Card";
@@ -12,6 +12,7 @@ import { useLanguage } from "../i18n/LanguageContext";
 import { useTranslatedSchemes } from "../i18n/useTranslatedData";
 import { schemeService } from "../services/api";
 import { categoryLabel, valueLabel } from "../utils/ruleFormat";
+import { DISCOVERY_FILTERS, matchesDiscoveryFilter } from "../utils/schemeInsights";
 
 const INDIAN_STATES = [
   "Andhra Pradesh",
@@ -71,25 +72,49 @@ const CATEGORY_OPTIONS = [
   { value: "EMPLOYMENT", label: "Employment & Skilling" },
 ];
 
+const PAGE_SIZE = 12;
+const LENS_OPTIONS = DISCOVERY_FILTERS.filter((f) => f.kind === "lens");
+const LENS_LABEL_KEYS = {
+  employment_status: "ctype.worker",
+  gender: "ctype.women",
+  disability_status: "ctype.pwd",
+  social_category: "ctype.tribal",
+  area_type: "ctype.rural",
+};
+const PERSONA_CODES = new Set(PERSONA_OPTIONS.map((o) => o.value));
+const LENS_CODES = new Set(LENS_OPTIONS.map((f) => f.value));
+
+function readInitialDiscovery(params) {
+  const discovery = params.get("discovery") || "";
+  const persona = params.get("persona") || (PERSONA_CODES.has(discovery) ? discovery : "");
+  const lens = params.get("lens") || (LENS_CODES.has(discovery) ? discovery : "");
+  return { persona, lens };
+}
+
 export default function ExplorePage() {
   const { t, language } = useLanguage();
   const [searchParams, setSearchParams] = useSearchParams();
+  const initialDisc = readInitialDiscovery(searchParams);
 
   // Form input state (staged until apply or direct change)
-  const [searchInput, setSearchInput] = useState(searchParams.get("q") || "");
-  const [persona, setPersona] = useState(searchParams.get("persona") || "");
+  const [searchInput, setSearchInput] = useState(searchParams.get("q") || searchParams.get("search") || "");
+  const [persona, setPersona] = useState(initialDisc.persona);
+  const [lens, setLens] = useState(initialDisc.lens);
   const [income, setIncome] = useState(searchParams.get("income") || "");
   const [state, setState] = useState(searchParams.get("state") || "");
   const [age, setAge] = useState(searchParams.get("age") || "");
   const [category, setCategory] = useState(searchParams.get("category") || "");
+  const [sort, setSort] = useState(searchParams.get("sort") || "");
 
-  // Validation & mobile filter visibility
+  // Validation, pagination & mobile filter visibility
   const [errors, setErrors] = useState({});
+  const [currentPage, setCurrentPage] = useState(1);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
   // API & data state
   const [schemes, setSchemes] = useState([]);
   const [datasetSchemes, setDatasetSchemes] = useState(null);
+  const [detailsMap, setDetailsMap] = useState({});
   const [status, setStatus] = useState("loading"); // loading | ready | error
   const requestSeqRef = useRef(0);
   const nonQCacheRef = useRef(new Map());
@@ -97,12 +122,16 @@ export default function ExplorePage() {
 
   // Sync state with URL search parameters
   useEffect(() => {
-    setSearchInput(searchParams.get("q") || "");
-    setPersona(searchParams.get("persona") || "");
+    const disc = readInitialDiscovery(searchParams);
+    setSearchInput(searchParams.get("q") || searchParams.get("search") || "");
+    setPersona(disc.persona);
+    setLens(disc.lens);
     setIncome(searchParams.get("income") || "");
     setState(searchParams.get("state") || "");
     setAge(searchParams.get("age") || "");
     setCategory(searchParams.get("category") || "");
+    setSort(searchParams.get("sort") || "");
+    setCurrentPage(1);
   }, [searchParams]);
 
   // Validate numeric inputs
@@ -130,8 +159,9 @@ export default function ExplorePage() {
     setStatus("loading");
 
     const params = {};
-    const qParam = searchParams.get("q");
-    const personaParam = searchParams.get("persona");
+    const disc = readInitialDiscovery(searchParams);
+    const qParam = searchParams.get("q") || searchParams.get("search");
+    const personaParam = disc.persona;
     const incomeParam = searchParams.get("income");
     const stateParam = searchParams.get("state");
     const ageParam = searchParams.get("age");
@@ -192,6 +222,40 @@ export default function ExplorePage() {
     fetchSchemes();
   }, [fetchSchemes]);
 
+  const activeLens = readInitialDiscovery(searchParams).lens;
+
+  // Lazy-fetch scheme rule details only when a Relevant Factor lens filter is active
+  useEffect(() => {
+    if (!activeLens || typeof schemeService.get !== "function") return;
+    const list = datasetSchemes || schemes;
+    const missingIds = list
+      .map((s) => s.scheme_id)
+      .filter((id) => id && !detailsMap[id]);
+    if (missingIds.length === 0) return;
+
+    let cancelled = false;
+    Promise.all(
+      missingIds.map((id) =>
+        schemeService
+          .get(id)
+          .then((res) => [id, res?.data || null])
+          .catch(() => [id, null])
+      )
+    ).then((entries) => {
+      if (cancelled) return;
+      setDetailsMap((prev) => {
+        const next = { ...prev };
+        for (const [id, detail] of entries) {
+          if (detail) next[id] = detail;
+        }
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeLens, datasetSchemes, detailsMap, schemes]);
+
   // Apply button handler
   const handleApplyFilters = (e) => {
     if (e) e.preventDefault();
@@ -200,10 +264,12 @@ export default function ExplorePage() {
     const newParams = new URLSearchParams();
     if (searchInput.trim()) newParams.set("q", searchInput.trim());
     if (persona) newParams.set("persona", persona);
+    if (lens) newParams.set("lens", lens);
     if (income !== "") newParams.set("income", income);
     if (state) newParams.set("state", state);
     if (age !== "") newParams.set("age", age);
     if (category) newParams.set("category", category);
+    if (sort) newParams.set("sort", sort);
 
     setSearchParams(newParams);
   };
@@ -212,26 +278,55 @@ export default function ExplorePage() {
   const handleClearFilters = () => {
     setSearchInput("");
     setPersona("");
+    setLens("");
     setIncome("");
     setState("");
     setAge("");
     setCategory("");
+    setSort("");
     setErrors({});
     setSearchParams(new URLSearchParams());
+  };
+
+  // Immediate quick-category chip toggle (synced with Category dropdown)
+  const handleQuickCategory = (catValue) => {
+    setCategory(catValue);
+    const newParams = new URLSearchParams(searchParams);
+    if (catValue) newParams.set("category", catValue);
+    else newParams.delete("category");
+    setSearchParams(newParams);
+  };
+
+  // Immediate sort change
+  const handleSortChange = (nextSort) => {
+    setSort(nextSort);
+    const newParams = new URLSearchParams(searchParams);
+    if (nextSort) newParams.set("sort", nextSort);
+    else newParams.delete("sort");
+    setSearchParams(newParams);
   };
 
   // Remove individual active filter
   const removeFilter = (key) => {
     const newParams = new URLSearchParams(searchParams);
     newParams.delete(key);
+    if (key === "q") newParams.delete("search");
+    if (key === "persona" && PERSONA_CODES.has(newParams.get("discovery") || "")) {
+      newParams.delete("discovery");
+    }
+    if (key === "lens" && LENS_CODES.has(newParams.get("discovery") || "")) {
+      newParams.delete("discovery");
+    }
     setSearchParams(newParams);
   };
 
   // Computed active filters list for display
   const activeFilters = useMemo(() => {
     const list = [];
-    const qVal = searchParams.get("q");
-    const pVal = searchParams.get("persona");
+    const disc = readInitialDiscovery(searchParams);
+    const qVal = searchParams.get("q") || searchParams.get("search");
+    const pVal = disc.persona;
+    const lVal = disc.lens;
     const iVal = searchParams.get("income");
     const sVal = searchParams.get("state");
     const aVal = searchParams.get("age");
@@ -242,10 +337,15 @@ export default function ExplorePage() {
       const match = PERSONA_OPTIONS.find((o) => o.value === pVal);
       list.push({ key: "persona", label: `${t("explore.filter_persona", "Persona")}: ${match ? t(`explore.persona.${match.value}`, match.label) : pVal}` });
     }
+    if (lVal) {
+      const match = LENS_OPTIONS.find((o) => o.value === lVal);
+      const labelKey = LENS_LABEL_KEYS[lVal];
+      list.push({ key: "lens", label: `${t("explore.filter_factor", "Factor")}: ${match ? (labelKey ? t(labelKey, match.label) : match.label) : lVal}` });
+    }
     if (iVal !== null && iVal !== "") {
       list.push({ key: "income", label: `${t("explore.filter_income", "Income")}: \u2264 \u20b9${Number(iVal).toLocaleString("en-IN")}` });
     }
-    if (sVal) list.push({ key: "state", label: `${t("explore.filter_state", "State")}: ${sVal}` });
+    if (sVal) list.push({ key: "state", label: `${t("explore.filter_state", "State")}: ${t(`state.${sVal}`, sVal)}` });
     if (aVal !== null && aVal !== "") list.push({ key: "age", label: `${t("explore.filter_age", "Age")}: ${aVal} ${t("explore.years_short", "yrs")}` });
     if (cVal) {
       const match = CATEGORY_OPTIONS.find((o) => o.value === cVal);
@@ -254,26 +354,51 @@ export default function ExplorePage() {
     return list;
   }, [searchParams, t]);
 
-  // Instant live filtering across the full relevant dataset (both English and translated fields)
+  // Instant live filtering + lens filtering + sorting across the full relevant dataset
   const liveQuery = searchInput.trim().toLocaleLowerCase();
-  const committedQuery = (searchParams.get("q") || "").trim().toLocaleLowerCase();
+  const committedQuery = (searchParams.get("q") || searchParams.get("search") || "").trim().toLocaleLowerCase();
   const searchTerm = liveQuery || committedQuery;
+  const activeSort = searchParams.get("sort") || sort;
 
   const displaySchemes = useMemo(() => {
     const source = translatedSchemes || datasetSchemes || schemes;
-    if (!searchTerm) return source;
-    return source.filter((scheme) =>
-      [
-        scheme.scheme_name,
-        scheme.canonical_scheme_name,
-        scheme.department_name,
-        scheme.benefit_description,
-        scheme.description,
-      ]
-        .filter(Boolean)
-        .some((field) => field.toLocaleLowerCase().includes(searchTerm))
-    );
-  }, [datasetSchemes, schemes, searchTerm, translatedSchemes]);
+    let filtered = source;
+    if (searchTerm) {
+      filtered = filtered.filter((scheme) =>
+        [
+          scheme.scheme_name,
+          scheme.canonical_scheme_name,
+          scheme.department_name,
+          scheme.benefit_description,
+          scheme.description,
+        ]
+          .filter(Boolean)
+          .some((field) => field.toLocaleLowerCase().includes(searchTerm))
+      );
+    }
+    if (activeLens) {
+      filtered = filtered.filter((scheme) =>
+        matchesDiscoveryFilter(scheme, detailsMap[scheme.scheme_id] || scheme, activeLens)
+      );
+    }
+    if (!activeSort) return filtered;
+    const sorted = [...filtered];
+    if (activeSort === "name") {
+      sorted.sort((a, b) => (a.scheme_name || "").localeCompare(b.scheme_name || ""));
+    } else if (activeSort === "category") {
+      sorted.sort(
+        (a, b) =>
+          (a.scheme_category || "").localeCompare(b.scheme_category || "") ||
+          (a.scheme_name || "").localeCompare(b.scheme_name || "")
+      );
+    } else if (activeSort === "verified") {
+      sorted.sort(
+        (a, b) =>
+          new Date(b.last_verified_at || 0).getTime() - new Date(a.last_verified_at || 0).getTime()
+      );
+    }
+    return sorted;
+  }, [activeLens, activeSort, datasetSchemes, detailsMap, schemes, searchTerm, translatedSchemes]);
 
   return (
     <div className="max-w-6xl mx-auto">
@@ -328,7 +453,10 @@ export default function ExplorePage() {
                 id="explore-search"
                 label={t("explore.search_label")}
                 value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
+                onChange={(e) => {
+                  setSearchInput(e.target.value);
+                  setCurrentPage(1);
+                }}
                 placeholder={t("explore.search_placeholder")}
                 type="search"
                 className="ps-9"
@@ -340,8 +468,44 @@ export default function ExplorePage() {
             </div>
           </div>
 
-          {/* 5-Column Filter Grid (collapsible on small mobile screens) */}
-          <div className={`${mobileFiltersOpen ? "grid" : "hidden sm:grid"} grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4 items-start`}>
+          {/* Quick Category Shortcut Chips */}
+          <div className="mb-4" role="group" aria-label={t("explore.quick_categories", "Quick Categories")}>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleQuickCategory("")}
+                aria-pressed={!category}
+                className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                  !category
+                    ? "bg-accent-ink text-white border-accent-ink"
+                    : "bg-paper-raised text-ink-soft border-line hover:border-accent-ink/50 hover:text-ink"
+                }`}
+              >
+                {t("explore.all_categories")}
+              </button>
+              {CATEGORY_OPTIONS.map((opt) => {
+                const isActive = category === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => handleQuickCategory(isActive ? "" : opt.value)}
+                    aria-pressed={isActive}
+                    className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                      isActive
+                        ? "bg-accent-ink text-white border-accent-ink"
+                        : "bg-paper-raised text-ink-soft border-line hover:border-accent-ink/50 hover:text-ink"
+                    }`}
+                  >
+                    {t(`explore.cat.${opt.value}`, opt.label)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3x2 Filter Grid (collapsible on small mobile screens) */}
+          <div className={`${mobileFiltersOpen ? "grid" : "hidden sm:grid"} grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4 items-start`}>
             {/* 1. Persona */}
             <Select
               id="explore-persona"
@@ -357,7 +521,37 @@ export default function ExplorePage() {
               ))}
             </Select>
 
-            {/* 2. Annual Income */}
+            {/* 2. Relevant Factor (Rule Lens) */}
+            <Select
+              id="explore-lens"
+              label={t("schemes.relevant_factor", "Relevant factor")}
+              value={lens}
+              onChange={(e) => setLens(e.target.value)}
+            >
+              <option value="">{t("explore.all_factors", "All Factors")}</option>
+              {LENS_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {LENS_LABEL_KEYS[opt.value] ? t(LENS_LABEL_KEYS[opt.value], opt.label) : opt.label}
+                </option>
+              ))}
+            </Select>
+
+            {/* 3. Category */}
+            <Select
+              id="explore-category"
+              label={t("explore.category_label")}
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+            >
+              <option value="">{t("explore.all_categories")}</option>
+              {CATEGORY_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {t(`explore.cat.${opt.value}`, opt.label)}
+                </option>
+              ))}
+            </Select>
+
+            {/* 4. Annual Income */}
             <Input
               id="explore-income"
               label={t("explore.income_label")}
@@ -372,7 +566,7 @@ export default function ExplorePage() {
               error={errors.income}
             />
 
-            {/* 3. State */}
+            {/* 5. State */}
             <Select
               id="explore-state"
               label={t("explore.state_label")}
@@ -383,12 +577,12 @@ export default function ExplorePage() {
               <option value="">{t("explore.all_states")}</option>
               {INDIAN_STATES.map((st) => (
                 <option key={st} value={st}>
-                  {st}
+                  {t(`state.${st}`, st)}
                 </option>
               ))}
             </Select>
 
-            {/* 4. Age */}
+            {/* 6. Age */}
             <Input
               id="explore-age"
               label={t("explore.age_label")}
@@ -402,21 +596,6 @@ export default function ExplorePage() {
               placeholder={t("explore.age_placeholder")}
               error={errors.age}
             />
-
-            {/* 5. Category */}
-            <Select
-              id="explore-category"
-              label={t("explore.category_label")}
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-            >
-              <option value="">{t("explore.all_categories")}</option>
-              {CATEGORY_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {t(`explore.cat.${opt.value}`, opt.label)}
-                </option>
-              ))}
-            </Select>
           </div>
 
           {/* Action Row */}
@@ -461,10 +640,29 @@ export default function ExplorePage() {
       </section>
 
       {/* Results Header */}
-      <div aria-live="polite">
+      <div aria-live="polite" className="mb-1">
         <SectionHeader
           title={t("explore.discovered_schemes")}
           count={status === "ready" ? displaySchemes.length : undefined}
+          action={
+            <div className="flex items-center gap-2">
+              <label htmlFor="explore-sort" className="text-xs font-medium text-ink-soft whitespace-nowrap">
+                {t("schemes.sort_by", "Sort by")}
+              </label>
+              <select
+                id="explore-sort"
+                aria-label={t("schemes.sort_by", "Sort by")}
+                value={activeSort}
+                onChange={(e) => handleSortChange(e.target.value)}
+                className="rounded-sm border border-line bg-paper-raised px-2.5 py-1.5 text-xs text-ink focus:border-accent-ink focus:outline-none"
+              >
+                <option value="">{t("explore.sort_default", "Default Order")}</option>
+                <option value="name">{t("schemes.sort_name", "Name A-Z")}</option>
+                <option value="category">{t("schemes.sort_category", "Category")}</option>
+                <option value="verified">{t("schemes.sort_verified", "Last verified")}</option>
+              </select>
+            </div>
+          }
         />
       </div>
 
@@ -494,99 +692,151 @@ export default function ExplorePage() {
       )}
 
       {/* Scheme Cards Grid */}
-      {status === "ready" && displaySchemes.length > 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {displaySchemes.map((scheme) => {
-            const personaLabel = scheme.target_persona
-              ? valueLabel(scheme.target_persona, t)
-              : t("val_label.GENERAL", "General");
-            const categoryDisplay = categoryLabel(scheme.scheme_category, t);
+      {status === "ready" && displaySchemes.length > 0 && (() => {
+        const totalCount = displaySchemes.length;
+        const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
+        const safePage = Math.min(currentPage, totalPages);
+        const startIdx = (safePage - 1) * PAGE_SIZE + 1;
+        const endIdx = Math.min(safePage * PAGE_SIZE, totalCount);
+        const pagedSchemes = displaySchemes.slice(startIdx - 1, endIdx);
 
-            return (
-              <Card
-                key={scheme.scheme_id}
-                className="flex flex-col h-full hover:border-accent-ink/40 transition-colors duration-150"
-              >
-                {/* Badges Bar */}
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant="neutral">{categoryDisplay}</Badge>
-                    <Badge variant="neutral" className="text-xs">
-                      {personaLabel}
-                    </Badge>
-                  </div>
-                  <Badge variant={scheme.status === "ACTIVE" ? "ok" : "excl"}>
-                    {t(`status.${scheme.status}`, scheme.status)}
-                  </Badge>
-                </div>
+        return (
+          <>
+            <div className="flex items-center justify-between gap-2 text-xs text-ink-soft mb-4 tabular-nums">
+              <span>
+                {t("explore.showing_range", "Showing {start}–{end} of {total} schemes", {
+                  start: startIdx,
+                  end: endIdx,
+                  total: totalCount,
+                })}
+              </span>
+            </div>
 
-                {/* Scheme Title */}
-                <h2 className="text-lg font-bold text-ink mb-1 leading-snug line-clamp-2">
-                  <Link
-                    to={`/schemes/${scheme.scheme_id}`}
-                    className="hover:text-accent-ink focus:outline-none focus:underline"
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {pagedSchemes.map((scheme) => {
+                const levelOrPersona = scheme.scheme_level
+                  ? valueLabel(scheme.scheme_level, t)
+                  : scheme.target_persona
+                    ? valueLabel(scheme.target_persona, t)
+                    : t("val_label.GENERAL", "General");
+                const categoryDisplay = categoryLabel(scheme.scheme_category, t);
+                const summary = scheme.benefit_description || scheme.description;
+
+                return (
+                  <Card
+                    key={scheme.scheme_id}
+                    className="flex flex-col h-full hover:border-[#B4691E]/60 transition-colors duration-150"
                   >
-                    {scheme.scheme_name}
-                  </Link>
-                </h2>
+                    {/* 1. Category & Level Badges */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant="neutral">{categoryDisplay}</Badge>
+                        <Badge variant="neutral">{levelOrPersona}</Badge>
+                      </div>
+                      <Badge variant={scheme.status === "ACTIVE" ? "ok" : "excl"}>
+                        {t(`status.${scheme.status}`, scheme.status)}
+                      </Badge>
+                    </div>
 
-                {/* Department / Ministry */}
-                {scheme.department_name && (
-                  <p className="text-xs font-medium text-ink-soft mb-3 truncate" title={scheme.department_name}>
-                    {scheme.department_name}
-                  </p>
-                )}
-
-                {/* Benefit Summary */}
-                {scheme.benefit_description && (
-                  <div className="bg-surface-soft p-2.5 rounded-sm border border-line/70 mb-3 text-sm text-ink leading-relaxed">
-                    <span className="font-semibold text-[11px] block text-ink-soft uppercase tracking-wider mb-0.5">
-                      {t("explore.direct_benefit")}
-                    </span>
-                    <span className="line-clamp-2">{scheme.benefit_description}</span>
-                  </div>
-                )}
-
-                {/* Description */}
-                {scheme.description && (
-                  <p className="text-sm text-ink-soft mb-4 line-clamp-2 leading-relaxed">
-                    {scheme.description}
-                  </p>
-                )}
-
-                {/* Card Action Footer */}
-                <div className="mt-auto pt-4 border-t border-line flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <Link
-                      to={`/schemes/${scheme.scheme_id}`}
-                      className="text-sm font-semibold text-accent-ink hover:underline"
-                    >
-                      {t("home.view_details")}
-                    </Link>
-                    {scheme.official_source_url && (
-                      <a
-                        href={scheme.official_source_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-xs text-ink-soft hover:text-ink inline-flex items-center gap-1"
+                    {/* 2. Scheme Title (2 lines) + Implementing Ministry/Department (1 line) */}
+                    <h2 className="text-lg font-semibold text-ink mb-1 leading-snug line-clamp-2">
+                      <Link
+                        to={`/schemes/${scheme.scheme_id}`}
+                        className="hover:text-accent-ink focus:outline-none focus:underline"
                       >
-                        {t("explore.official_portal")} <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-                      </a>
-                    )}
-                  </div>
+                        {scheme.scheme_name}
+                      </Link>
+                    </h2>
 
-                  <Link to={`/check-eligibility?scheme_id=${scheme.scheme_id}`}>
-                    <Button variant="secondary" size="sm" className="gap-1 text-xs">
-                      <CheckCircle2 className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
-                      {t("explore.check_eligibility")}
-                    </Button>
-                  </Link>
+                    {scheme.department_name && (
+                      <p className="text-xs font-medium text-ink-soft mb-3 truncate" title={scheme.department_name}>
+                        {scheme.department_name}
+                      </p>
+                    )}
+
+                    {/* 3. Clean 2-line Benefit Summary */}
+                    {summary && (
+                      <p className="text-sm text-ink-soft mb-4 line-clamp-2 leading-relaxed">
+                        {summary}
+                      </p>
+                    )}
+
+                    {/* 4. Footer Row */}
+                    <div className="mt-auto pt-4 border-t border-line flex items-center justify-between gap-3">
+                      <Link
+                        to={`/schemes/${scheme.scheme_id}`}
+                        className="text-sm font-semibold text-accent-ink hover:underline"
+                      >
+                        {t("home.view_details")}
+                      </Link>
+
+                      <Link to={`/check-eligibility?scheme_id=${scheme.scheme_id}`}>
+                        <Button variant="secondary" size="sm" className="gap-1.5 text-xs">
+                          <CheckCircle2 className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true" />
+                          {t("explore.check_eligibility")}
+                        </Button>
+                      </Link>
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+
+            {/* Pagination Controls */}
+            {totalPages > 1 && (
+              <nav
+                aria-label={t("explore.pagination_label", "Schemes pagination")}
+                className="mt-8 pt-4 border-t border-line flex flex-wrap items-center justify-between gap-3"
+              >
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={safePage <= 1}
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  className="gap-1"
+                >
+                  <ChevronLeft className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
+                  {t("wizard.previous", "Previous")}
+                </Button>
+
+                <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
+                  {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((pageNum) => {
+                    const isCurrent = pageNum === safePage;
+                    return (
+                      <button
+                        key={pageNum}
+                        type="button"
+                        onClick={() => setCurrentPage(pageNum)}
+                        aria-current={isCurrent ? "page" : undefined}
+                        className={`min-w-[34px] h-[34px] px-2.5 rounded-lg text-xs font-medium border transition-colors ${
+                          isCurrent
+                            ? "bg-[#B4691E] text-white border-[#B4691E] font-semibold"
+                            : "bg-paper-raised text-ink border-line hover:border-ink-soft"
+                        }`}
+                      >
+                        {pageNum}
+                      </button>
+                    );
+                  })}
                 </div>
-              </Card>
-            );
-          })}
-        </div>
-      )}
+
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  className="gap-1"
+                >
+                  {t("wizard.next", "Next")}
+                  <ChevronRight className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
+                </Button>
+              </nav>
+            )}
+          </>
+        );
+      })()}
     </div>
   );
 }

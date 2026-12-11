@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { AuthProvider } from "./context/AuthContext";
 import { LanguageProvider } from "./i18n/LanguageContext";
 import Layout from "./components/layout/Layout";
@@ -11,7 +11,6 @@ import { LoadingState } from "./components/ui/StatusStates";
 // Citizen routes and admin portal are split into separate on-demand chunks.
 const ChatWidget = lazy(() => import("./components/chat/ChatWidget"));
 const HomePage = lazy(() => import("./pages/HomePage"));
-const SchemesPage = lazy(() => import("./pages/SchemesPage"));
 const DashboardPage = lazy(() => import("./pages/DashboardPage"));
 const CheckEligibilityPage = lazy(() => import("./pages/CheckEligibilityPage"));
 const ProfilePage = lazy(() => import("./pages/ProfilePage"));
@@ -54,6 +53,21 @@ function RouteLoader() {
   );
 }
 
+function SchemesRedirect() {
+  const { search } = useLocation();
+  const params = new URLSearchParams(search);
+  const next = new URLSearchParams();
+  for (const [k, v] of params.entries()) {
+    if (k === "search" && !params.has("q")) {
+      next.set("q", v);
+    } else {
+      next.set(k, v);
+    }
+  }
+  const qs = next.toString();
+  return <Navigate to={qs ? `/explore?${qs}` : "/explore"} replace />;
+}
+
 function App() {
   return (
     <AuthProvider>
@@ -75,7 +89,7 @@ function App() {
                 <Route path="/documents" element={<DocumentsPage />} />
                 <Route element={<ProfileCompletionGate />}>
                   <Route path="/dashboard" element={<DashboardPage />} />
-                  <Route path="/schemes" element={<SchemesPage />} />
+                  <Route path="/schemes" element={<SchemesRedirect />} />
                   <Route path="/schemes/:id" element={<SchemeDetailPage />} />
                   <Route path="/explore" element={<ExplorePage />} />
                   <Route path="/help" element={<HelpPage />} />

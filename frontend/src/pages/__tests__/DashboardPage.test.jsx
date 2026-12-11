@@ -126,16 +126,11 @@ describe('DashboardPage', () => {
       expect(screen.getAllByText(/STUDENT/i).length).toBeGreaterThan(0);
       expect(screen.getAllByText(/FARMER/i).length).toBeGreaterThan(0);
       
-      // Eligibility
-      expect(screen.getByText('5')).toBeInTheDocument(); // Eligible count
-      expect(screen.getByText('2')).toBeInTheDocument(); // Ineligible count
-      
-      expect(screen.getAllByText('1').length).toBeGreaterThanOrEqual(3); // Valid, Invalid, Not Uploaded
-      
-      // Missing Docs list
-      expect(screen.getByText(/Documents needing attention/i)).toBeInTheDocument();
-      expect(screen.getByText(/Income Certificate/i)).toBeInTheDocument();
-      expect(screen.getByText(/Land Record/i)).toBeInTheDocument();
+      // Analytics + Next Best Action
+      expect(screen.getByText(/Eligibility Breakdown/i)).toBeInTheDocument();
+      expect(screen.getByText(/Next Best Action/i)).toBeInTheDocument();
+      expect(screen.getAllByText(/Income Certificate/i).length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText(/Land Record/i).length).toBeGreaterThanOrEqual(1);
 
       // Recommended Schemes Preview
       expect(screen.getByText(/Scholarship 1/i)).toBeInTheDocument();

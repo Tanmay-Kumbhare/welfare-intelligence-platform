@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 import Badge from "../ui/Badge";
 import Card from "../ui/Card";
-import { Sparkles, ArrowRight, CheckCircle, HelpCircle } from "lucide-react";
+import { ArrowRight, CheckCircle, HelpCircle } from "lucide-react";
 import { categoryLabel } from "../../utils/ruleFormat";
 import { useLanguage } from "../../i18n/LanguageContext";
 
@@ -41,7 +41,7 @@ export default function AlternativeSchemesCard({
     <Card className={`border-line bg-paper/50 ${className}`}>
       <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line pb-3 mb-3">
         <div className="flex items-center gap-1.5">
-          <Sparkles className="h-4 w-4 text-accent" aria-hidden="true" />
+          <ArrowRight className="h-4 w-4 text-accent" aria-hidden="true" />
           <h4 className="text-base font-semibold text-ink mb-0">
             {t("alt.title", "Suggested Alternative Schemes")}
           </h4>

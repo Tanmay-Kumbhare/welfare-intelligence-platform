@@ -4,7 +4,7 @@ export default function Card({ className = "", eligible, children, as: Tag = "di
   const borderAccent = eligible ? "border-l-4 border-l-ok" : "";
   return (
     <Tag
-      className={`bg-paper-raised border border-line p-[22px] ${borderAccent} ${className}`}
+      className={`bg-paper-raised border border-line rounded-xl p-6 shadow-[0_1px_3px_rgba(15,30,54,0.04)] ${borderAccent} ${className}`}
       {...props}
     >
       {children}

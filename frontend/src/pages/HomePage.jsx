@@ -98,21 +98,74 @@ export default function HomePage() {
   return (
     <div>
       {/* HERO */}
-      <div className="pb-9 border-b border-line mb-9">
-        <h1 className="text-[38px] leading-tight max-w-[16ch] mb-4.5">
-          {t("home.hero_title")}
-        </h1>
-        <p className="max-w-[62ch] text-[15px]">
-          {t("home.hero_body")}
-        </p>
-        <div className="flex gap-3 flex-wrap mt-2">
-          <Button to="/check-eligibility" variant="primary" size="lg">
-            {t("home.cta_check")}
-          </Button>
-          <Button to="/schemes" variant="secondary" size="lg">
-            {t("home.cta_explore")}
-          </Button>
+      <div className="grid lg:grid-cols-12 gap-8 items-center pb-8 border-b border-line mb-8">
+        <div className="lg:col-span-7">
+          <h1 className="text-3xl sm:text-[38px] leading-tight max-w-[18ch] mb-4">
+            {t("home.hero_title")}
+          </h1>
+          <p className="max-w-[58ch] text-[15px] mb-6">
+            {t("home.hero_body")}
+          </p>
+          <div className="flex gap-3 flex-wrap">
+            <Button to="/check-eligibility" variant="primary" size="lg">
+              {t("home.cta_check")}
+            </Button>
+            <Button to="/explore" variant="secondary" size="lg">
+              {t("home.cta_explore")}
+            </Button>
+          </div>
         </div>
+
+        <aside
+          aria-label={t("home.highlights_title", "Platform Highlights")}
+          className="lg:col-span-5 bg-paper-raised border border-line rounded-xl p-6 shadow-[0_1px_3px_rgba(15,30,54,0.04)]"
+        >
+          <p className="text-xs font-semibold uppercase tracking-wider text-accent-ink mb-4">
+            {t("home.highlights_title", "Platform Highlights")}
+          </p>
+          <ul className="space-y-4">
+            <li className="flex items-start gap-3">
+              <span className="font-mono text-xs font-semibold text-accent-ink tabular-nums pt-0.5 shrink-0">
+                01
+              </span>
+              <div className="min-w-0 border-s-2 border-accent/40 ps-3">
+                <p className="text-sm font-semibold text-ink mb-0.5 tabular-nums">
+                  {schemes ? `${schemes.length} ` : ""}
+                  {t("home.highlights_schemes_title", "Verified Welfare Schemes")}
+                </p>
+                <p className="text-xs text-ink-soft mb-0">
+                  {t("home.highlights_schemes_desc", "Central and state schemes checked against stored rules.")}
+                </p>
+              </div>
+            </li>
+            <li className="flex items-start gap-3">
+              <span className="font-mono text-xs font-semibold text-accent-ink tabular-nums pt-0.5 shrink-0">
+                02
+              </span>
+              <div className="min-w-0 border-s-2 border-accent/40 ps-3">
+                <p className="text-sm font-semibold text-ink mb-0.5">
+                  {t("home.highlights_rules_title", "Instant Rule-Based Matching")}
+                </p>
+                <p className="text-xs text-ink-soft mb-0">
+                  {t("home.highlights_rules_desc", "Clear reasons for every eligible or missing requirement.")}
+                </p>
+              </div>
+            </li>
+            <li className="flex items-start gap-3">
+              <span className="font-mono text-xs font-semibold text-accent-ink tabular-nums pt-0.5 shrink-0">
+                03
+              </span>
+              <div className="min-w-0 border-s-2 border-accent/40 ps-3">
+                <p className="text-sm font-semibold text-ink mb-0.5">
+                  {t("home.highlights_privacy_title", "Citizen-Controlled Privacy")}
+                </p>
+                <p className="text-xs text-ink-soft mb-0">
+                  {t("home.highlights_privacy_desc", "Your profile facts and documents stay under your account.")}
+                </p>
+              </div>
+            </li>
+          </ul>
+        </aside>
       </div>
 
       {/* VISUAL CATEGORY SECTION */}
@@ -133,7 +186,7 @@ export default function HomePage() {
           title={t("home.available_schemes")}
           count={schemes ? schemes.length : undefined}
           action={
-            <Button to="/schemes" variant="ghost" size="sm">
+            <Button to="/explore" variant="ghost" size="sm">
               {t("home.view_all_schemes")}
             </Button>
           }

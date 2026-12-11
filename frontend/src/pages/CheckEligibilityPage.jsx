@@ -10,7 +10,6 @@ import {
   HelpCircle,
   Loader2,
   RefreshCw,
-  Sparkles,
   XCircle,
   AlertTriangle,
   ArrowRight,
@@ -406,10 +405,29 @@ export default function CheckEligibilityPage() {
     if (phase !== "form" || !citizen || !form || submission) return;
     let cancelled = false;
 
-    ensureSubmission()
-      .then((draft) => {
+    const prefillReq =
+      typeof formService.getPrefill === "function"
+        ? Promise.resolve(formService.getPrefill(FORM_CODE)).catch(() => null)
+        : Promise.resolve(null);
+
+    Promise.all([ensureSubmission(), prefillReq])
+      .then(([draft, prefillRes]) => {
         if (cancelled || !draft) return;
         const stored = storedAnswersByQuestionId(draft);
+        const prefillValues = prefillRes?.data?.values || {};
+        if (Object.keys(prefillValues).length > 0 && Array.isArray(form.sections)) {
+          for (const section of form.sections) {
+            for (const question of section.questions || []) {
+              if (!stored.has(question.question_id)) {
+                const val = prefillValues[question.question_code];
+                if (val !== undefined && val !== null && val !== "") {
+                  stored.set(question.question_id, val);
+                }
+              }
+            }
+          }
+        }
+
         setSubmission(draft);
         setAnswers(stored);
       })
@@ -628,8 +646,8 @@ export default function CheckEligibilityPage() {
     return (
       <div className="max-w-xl mx-auto py-12 text-center">
         <Card className="p-8 space-y-4">
-          <div className="h-14 w-14 rounded-full bg-brand-soft/30 text-brand flex items-center justify-center mx-auto mb-2">
-            <Sparkles className="h-7 w-7" />
+          <div className="h-12 w-12 rounded-full bg-surface-soft border border-line text-accent-ink flex items-center justify-center mx-auto mb-2">
+            <CheckCircle2 className="h-6 w-6" aria-hidden="true" />
           </div>
           <h1 className="text-2xl font-bold text-ink">{t("elig.gate_title", "Check Your Eligibility")}</h1>
           <p className="text-sm text-ink-soft max-w-md mx-auto leading-relaxed">
@@ -879,7 +897,7 @@ export default function CheckEligibilityPage() {
                   </>
                 ) : (
                   <>
-                    <Sparkles className="h-4 w-4 mr-2" />
+                    <CheckCircle2 className="h-4 w-4 mr-2" aria-hidden="true" />
                     {t("home.cta_check", "Check My Eligibility")}
                   </>
                 )}
@@ -891,6 +909,50 @@ export default function CheckEligibilityPage() {
             </div>
           </div>
         </Card>
+      )}
+
+      {/* How Rule-Based Evaluation Works (pre-evaluation strip) */}
+      {!resultsData && !evaluating && (
+        <section aria-label={t("home.how_it_works", "How it works")} className="pt-2">
+          <h2 className="text-base font-semibold text-ink mb-3">
+            {t("home.how_it_works", "How it works")}
+          </h2>
+          <div className="grid sm:grid-cols-3 gap-4">
+            <Card className="p-4">
+              <span className="inline-flex items-center justify-center h-6 w-6 rounded-full bg-accent-tint text-accent-ink text-xs font-mono font-semibold mb-2">
+                1
+              </span>
+              <h3 className="text-sm font-semibold text-ink mb-1">
+                {t("home.step1_title", "Tell us about yourself")}
+              </h3>
+              <p className="text-xs text-ink-soft mb-0">
+                {t("home.step1_body")}
+              </p>
+            </Card>
+            <Card className="p-4">
+              <span className="inline-flex items-center justify-center h-6 w-6 rounded-full bg-accent-tint text-accent-ink text-xs font-mono font-semibold mb-2">
+                2
+              </span>
+              <h3 className="text-sm font-semibold text-ink mb-1">
+                {t("home.step2_title", "Match against scheme rules")}
+              </h3>
+              <p className="text-xs text-ink-soft mb-0">
+                {t("home.step2_body")}
+              </p>
+            </Card>
+            <Card className="p-4">
+              <span className="inline-flex items-center justify-center h-6 w-6 rounded-full bg-accent-tint text-accent-ink text-xs font-mono font-semibold mb-2">
+                3
+              </span>
+              <h3 className="text-sm font-semibold text-ink mb-1">
+                {t("home.step3_title", "See clear, rule-by-rule results")}
+              </h3>
+              <p className="text-xs text-ink-soft mb-0">
+                {t("home.step3_body")}
+              </p>
+            </Card>
+          </div>
+        </section>
       )}
 
       {/* Evaluating Status State */}

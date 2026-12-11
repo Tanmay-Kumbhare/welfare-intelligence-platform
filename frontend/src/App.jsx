@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-route
 import { AuthProvider } from "./context/AuthContext";
 import { LanguageProvider } from "./i18n/LanguageContext";
 import Layout from "./components/layout/Layout";
+import AccessibilityToolbar from "./components/layout/AccessibilityToolbar";
 import AuthLayout from "./components/auth/AuthLayout";
 import LazyRouteBoundary from "./components/ui/LazyRouteBoundary";
 import { LoadingState } from "./components/ui/StatusStates";
@@ -74,6 +75,7 @@ function App() {
     <AuthProvider>
       <LanguageProvider>
         <BrowserRouter>
+          <AccessibilityToolbar />
           <LazyRouteBoundary>
             <Suspense fallback={<RouteLoader />}>
               <Routes>

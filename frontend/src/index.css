@@ -169,3 +169,24 @@ html[data-contrast="high"] a {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+
+html[data-a11y-spacing="true"] body * { letter-spacing: 0.08em !important; word-spacing: 0.16em !important; }
+html[data-a11y-lineHeight="true"] body * { line-height: 1.9 !important; }
+html[data-a11y-dyslexia="true"] body { font-family: Arial, Verdana, sans-serif !important; }
+html[data-a11y-adhd="true"] body { background: #fffdf4; }
+html[data-a11y-adhd="true"] body :focus-within { outline: 2px solid #7c3aed; outline-offset: 2px; }
+html[data-a11y-saturation="true"] body { filter: saturate(.35); }
+html[data-a11y-dark="true"] { color-scheme: dark; --color-paper:#111827; --color-paper-raised:#1f2937; --color-surface:#1f2937; --color-surface-soft:#1f2937; --color-background:#111827; --color-ink:#f9fafb; --color-ink-soft:#e5e7eb; --color-line:#4b5563; --color-accent:#fbbf24; --color-accent-ink:#fde68a; --color-accent-tint:#374151; }
+html[data-a11y-invert="true"] body { filter: invert(1) hue-rotate(180deg); }
+html[data-a11y-invert="true"] img, html[data-a11y-invert="true"] video { filter: invert(1) hue-rotate(180deg); }
+html[data-a11y-links="true"] a { outline: 2px solid currentColor; text-decoration: underline !important; text-underline-offset: 3px; }
+html[data-a11y-cursor="true"], html[data-a11y-cursor="true"] * { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E%3Cpath d='M3 2v24l6-7 5 10 4-2-5-9h9z' stroke='black' stroke-width='2' fill='white'/%3E%3C/svg%3E") 3 2, auto !important; }
+html[data-a11y-pauseMotion="true"] *, html[data-a11y-pauseMotion="true"] *::before, html[data-a11y-pauseMotion="true"] *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: .01ms !important; }
+html[data-a11y-hideImages="true"] img { visibility: hidden !important; }
+html[data-a11y-panel-open="true"] #vidyasetu-chat-widget { visibility: hidden; pointer-events: none; }
+
+/* Dark mode keeps the branded navigation legible while preserving its warm logo colors. */
+html[data-a11y-dark="true"] header nav a { color: #f9fafb !important; }
+html[data-a11y-dark="true"] header nav a:hover { color: #fbbf24 !important; }
+html[data-a11y-dark="true"] header nav a[aria-current="page"] { color: #fbbf24 !important; border-color: #fbbf24 !important; }
+html[data-a11y-dark="true"] header a[aria-label="VidyaSetu Home"] { padding: 0.25rem 0.5rem; border-radius: 0.375rem; background: #f8f6f0; }

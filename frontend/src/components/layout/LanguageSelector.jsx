@@ -14,6 +14,14 @@ export default function LanguageSelector({ variant = "citizen", className = "" }
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
 
+  const changeLanguage = (nextLanguage) => {
+    if (nextLanguage === language) return;
+    setLanguage(nextLanguage);
+    // Language is persisted before reloading, so the app and browser speech
+    // features initialize from one consistent locale after navigation.
+    window.location.reload();
+  };
+
   const isAdmin = variant === "admin";
 
   useEffect(() => {
@@ -48,7 +56,7 @@ export default function LanguageSelector({ variant = "citizen", className = "" }
           id={`language-selector-${variant}`}
           aria-label={t("lang.select_aria")}
           value={language}
-          onChange={(event) => setLanguage(event.target.value)}
+          onChange={(event) => changeLanguage(event.target.value)}
           className="font-sans text-xs sm:text-sm rounded-sm border px-2 py-1.5 cursor-pointer transition-colors bg-ink text-white border-white/25 hover:border-white/50 focus-visible:outline-2 focus-visible:outline-accent"
         >
           {supportedLanguages.map((lang) => (
@@ -87,7 +95,7 @@ export default function LanguageSelector({ variant = "citizen", className = "" }
         id={`language-selector-${variant}`}
         aria-label={t("lang.select_aria")}
         value={language}
-        onChange={(event) => setLanguage(event.target.value)}
+        onChange={(event) => changeLanguage(event.target.value)}
         className="sr-only"
       >
         {supportedLanguages.map((lang) => (
@@ -144,7 +152,7 @@ export default function LanguageSelector({ variant = "citizen", className = "" }
                   lang={lang.code}
                   dir={lang.dir}
                   onClick={() => {
-                    setLanguage(lang.code);
+                    changeLanguage(lang.code);
                     setOpen(false);
                   }}
                   className={`flex items-center justify-between gap-2 rounded-sm border px-2.5 py-2 text-start transition-colors ${

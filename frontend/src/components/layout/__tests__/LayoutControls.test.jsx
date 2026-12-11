@@ -83,6 +83,46 @@ describe("AccessibilityToolbar", () => {
       window.matchMedia = origMatchMedia;
     }
   });
+
+  it("forwards selected text to the multilingual speech engine", () => {
+    const readSelection = vi.fn();
+    const oldGetSelection = window.getSelection;
+    document.documentElement.lang = "hi";
+    window.getSelection = () => ({ toString: () => "sample selected text" });
+    window.addEventListener("a11y-read-selection", readSelection);
+    try {
+      render(<AccessibilityToolbar />);
+      fireEvent.keyDown(document, { key: "F2", ctrlKey: true });
+      fireEvent.click(screen.getByRole("button", { name: /read selected text/i }));
+      fireEvent.mouseUp(document.body);
+      expect(readSelection).toHaveBeenCalledOnce();
+      expect(readSelection.mock.calls[0][0].detail).toEqual({ text: "sample selected text" });
+    } finally {
+      window.removeEventListener("a11y-read-selection", readSelection);
+      window.getSelection = oldGetSelection;
+      document.documentElement.lang = "en";
+    }
+  });
+
+  it("forwards selection in the active non-English locale", () => {
+    const readSelection = vi.fn();
+    const oldGetSelection = window.getSelection;
+    document.documentElement.lang = "as";
+    window.getSelection = () => ({ toString: () => "sample regional language text" });
+    window.addEventListener("a11y-read-selection", readSelection);
+    try {
+      render(<AccessibilityToolbar />);
+      fireEvent.keyDown(document, { key: "F2", ctrlKey: true });
+      fireEvent.click(screen.getByRole("button", { name: /read selected text/i }));
+      fireEvent.mouseUp(document.body);
+      expect(readSelection.mock.calls[0][0].detail).toEqual({ text: "sample regional language text" });
+      expect(document.documentElement.lang).toBe("as");
+    } finally {
+      window.removeEventListener("a11y-read-selection", readSelection);
+      window.getSelection = oldGetSelection;
+      document.documentElement.lang = "en";
+    }
+  });
 });
 
 describe("LatestUpdatesBar", () => {

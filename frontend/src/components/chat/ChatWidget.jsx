@@ -83,6 +83,7 @@ function splitSpeechIntoChunks(text, maxLength = 180) {
 
 const CHAT_HISTORY_KEY = "vidyasetu.chat.history.v1";
 const CHAT_PANEL_KEY = "vidyasetu.chat.panel.v1";
+const SPEECH_RATE = 1.2;
 
 function loadChatHistory(language) {
   const welcome = [{ role: "assistant", content: getWelcomeMessage(language), sources: [], isWelcome: true }];
@@ -396,6 +397,7 @@ export default function ChatWidget() {
     setSpeakingOccurrence(-1);
     setSpeechStatus("");
     setSpeechStatusIndex(null);
+    window.dispatchEvent(new CustomEvent("a11y-speech-status", { detail: { status: "" } }));
   }, []);
 
   const ensureIndicSpeechWorker = useCallback(() => {
@@ -561,8 +563,8 @@ export default function ChatWidget() {
     return () => document.removeEventListener("pointerdown", handleOutsidePointer);
   }, [open, previewItem, stopSpeech]);
 
-  const toggleSpeech = async (message, messageIndex) => {
-    if (speakingIndex === messageIndex) {
+  const toggleSpeech = async (message, messageIndex, forceStart = false) => {
+    if (speakingIndex === messageIndex && !forceStart) {
       stopSpeech();
       return;
     }
@@ -574,6 +576,7 @@ export default function ChatWidget() {
     setSpeakingIndex(messageIndex);
     setSpeechStatus("Preparing voice…");
     setSpeechStatusIndex(messageIndex);
+    if (messageIndex === "a11y") window.dispatchEvent(new CustomEvent("a11y-speech-status", { detail: { status: "Preparing voice…" } }));
     const speechText = String(message || "")
         .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1")
         .replace(/[#*_`>|]/g, " ")
@@ -583,6 +586,7 @@ export default function ChatWidget() {
     if (!speechText || !langCode) {
       setSpeechStatus("Speech is unavailable for this language.");
       setSpeakingIndex(null);
+      if (messageIndex === "a11y") window.dispatchEvent(new CustomEvent("a11y-speech-status", { detail: { status: "Speech is unavailable for this language." } }));
       return;
     }
     try {
@@ -602,12 +606,13 @@ export default function ChatWidget() {
       let rejectDone;
       const donePromise = new Promise((resolve, reject) => { resolveDone = resolve; rejectDone = reject; });
       speechPendingRef.current.set(id, { plan: null, chunks: [], resolvePlan: (plan) => { speechPendingRef.current.get(id).plan = plan; resolvePlan(plan); }, rejectPlan, resolve: resolveDone, reject: rejectDone });
-      worker.postMessage({ type: "synth", id, text: speechText, lang: langCode, voice: "jahnavi", opts: { speed: 1 } });
+      worker.postMessage({ type: "synth", id, text: speechText, lang: langCode, voice: "jahnavi", opts: { speed: SPEECH_RATE } });
       const plan = await planPromise;
       speechPendingRef.current.get(id).plan = plan;
       setSpeechStatus("Generating speech…");
       const result = await donePromise;
       if (speechRunRef.current !== runId) return;
+      if (messageIndex === "a11y") window.dispatchEvent(new CustomEvent("a11y-speech-status", { detail: { status: "Reading selected text…" } }));
 
       const ordered = [...result.chunks].sort((a, b) => a.piece - b.piece);
       const pieceChunks = [];
@@ -674,6 +679,7 @@ export default function ChatWidget() {
         setSpeakingOccurrence(-1);
         setSpeechStatus("");
         setSpeechStatusIndex(null);
+        if (messageIndex === "a11y") window.dispatchEvent(new CustomEvent("a11y-speech-status", { detail: { status: "" } }));
       };
       source.start(startAt);
     } catch (error) {
@@ -681,8 +687,44 @@ export default function ChatWidget() {
       setSpeakingIndex(null);
       setSpeechStatus(error.message || "Could not generate speech.");
       setSpeechStatusIndex(messageIndex);
+      if (messageIndex === "a11y") window.dispatchEvent(new CustomEvent("a11y-speech-status", { detail: { status: error.message || "Could not generate speech." } }));
     }
   };
+
+  useEffect(() => {
+    const handlePrepareVoice = async () => {
+      const supported = ["en", "hi", "mr", "gu", "bn", "kn", "ml", "or", "pa", "ta", "te"];
+      if (!supported.includes(language)) {
+        window.dispatchEvent(new CustomEvent("a11y-speech-status", { detail: { status: "Speech is unavailable for this language." } }));
+        return;
+      }
+      setSpeechStatusIndex("a11y");
+      setSpeechStatus("Preparing voice…");
+      try {
+        await ensureIndicSpeechWorker();
+        setSpeechStatusIndex(null);
+        setSpeechStatus("");
+        window.dispatchEvent(new CustomEvent("a11y-speech-status", { detail: { status: "Voice ready. Select text to read aloud." } }));
+      } catch (error) {
+        const message = error.message || "Could not prepare the speech model.";
+        setSpeechStatusIndex(null);
+        setSpeechStatus("");
+        window.dispatchEvent(new CustomEvent("a11y-speech-status", { detail: { status: message } }));
+      }
+    };
+    const handleReadSelection = (event) => {
+      if (event.detail?.text) void toggleSpeech(event.detail.text, "a11y", true);
+    };
+    const handleStopReading = () => stopSpeech();
+    window.addEventListener("a11y-prepare-voice", handlePrepareVoice);
+    window.addEventListener("a11y-read-selection", handleReadSelection);
+    window.addEventListener("a11y-stop-reading", handleStopReading);
+    return () => {
+      window.removeEventListener("a11y-prepare-voice", handlePrepareVoice);
+      window.removeEventListener("a11y-read-selection", handleReadSelection);
+      window.removeEventListener("a11y-stop-reading", handleStopReading);
+    };
+  }, [toggleSpeech, stopSpeech, ensureIndicSpeechWorker, language]);
 
   useEffect(() => {
     setMessages((current) => current.map((message) => {
@@ -837,6 +879,7 @@ export default function ChatWidget() {
 
   return (
     <div
+      id="vidyasetu-chat-widget"
       ref={widgetRef}
       className="fixed z-50"
       style={{

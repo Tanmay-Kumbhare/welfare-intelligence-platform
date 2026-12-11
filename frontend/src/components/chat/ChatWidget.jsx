@@ -5,18 +5,21 @@ import { getUser } from "../../services/auth";
 import { getStoredCitizenId } from "../../utils/citizenStorage";
 import { Maximize2, Minimize2, Volume2, Square } from "lucide-react";
 
-function highlightSpokenWord(text, activeWord) {
-  const terms = String(activeWord || "").trim().split(/\s+/u).filter(Boolean);
-  if (!terms.length) return text;
-  const escapedTerms = terms
-    .sort((left, right) => right.length - left.length)
-    .map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const activeTerms = new Set(terms.map((term) => term.toLocaleLowerCase()));
-  return String(text).split(new RegExp(`(${escapedTerms.join("|")})`, "giu")).map((part, idx) =>
-    activeTerms.has(part.toLocaleLowerCase())
+function normalizeSpeechToken(value) {
+  return String(value || "").normalize("NFKC").toLocaleLowerCase().match(/[\p{L}\p{N}_'-]+/gu)?.join("") || "";
+}
+
+function highlightSpokenWord(text, activeWord, activeOccurrence, occurrenceRef) {
+  const token = normalizeSpeechToken(activeWord);
+  if (!token || activeOccurrence < 0) return text;
+  return String(text).split(/([\p{L}\p{N}_'-]+)/gu).map((part, idx) => {
+    if (normalizeSpeechToken(part) !== token) return part;
+    const occurrence = occurrenceRef.current;
+    occurrenceRef.current += 1;
+    return occurrence === activeOccurrence
       ? <mark key={`spoken-${idx}`} className="rounded bg-amber-200 text-amber-950 px-0.5">{part}</mark>
-      : part
-  );
+      : part;
+  });
 }
 
 const WELCOME_MESSAGES = {
@@ -111,7 +114,7 @@ function loadPanelRect() {
   return null;
 }
 
-function renderInlineTokens(text, activeWord = "") {
+function renderInlineTokens(text, activeWord = "", activeOccurrence = -1, occurrenceRef = { current: 0 }) {
   // Handle <br>, [label](url), **bold**, __bold__, *italic*, and `code`
   const tokenRegex =
     /(<br\s*\/?>|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*]+\*\*|__[^_]+__|\*[^*\n]+\*|`[^`\n]+`)/gi;
@@ -134,7 +137,7 @@ function renderInlineTokens(text, activeWord = "") {
           rel="noopener noreferrer"
           className="underline font-medium text-amber-800 hover:text-amber-950 break-words"
         >
-          {highlightSpokenWord(linkMatch[1], activeWord)}
+          {highlightSpokenWord(linkMatch[1], activeWord, activeOccurrence, occurrenceRef)}
         </a>
       );
     }
@@ -143,7 +146,7 @@ function renderInlineTokens(text, activeWord = "") {
     if (boldMatch) {
       return (
         <strong key={idx} className="font-semibold text-stone-900">
-          {highlightSpokenWord(boldMatch[1] || boldMatch[2], activeWord)}
+          {highlightSpokenWord(boldMatch[1] || boldMatch[2], activeWord, activeOccurrence, occurrenceRef)}
         </strong>
       );
     }
@@ -152,7 +155,7 @@ function renderInlineTokens(text, activeWord = "") {
     if (italicMatch) {
       return (
         <em key={idx} className="italic text-stone-700">
-          {highlightSpokenWord(italicMatch[1], activeWord)}
+          {highlightSpokenWord(italicMatch[1], activeWord, activeOccurrence, occurrenceRef)}
         </em>
       );
     }
@@ -164,12 +167,12 @@ function renderInlineTokens(text, activeWord = "") {
           key={idx}
           className="bg-stone-100 text-stone-800 px-1 py-0.5 rounded text-[12px] font-mono"
         >
-          {highlightSpokenWord(codeMatch[1], activeWord)}
+          {highlightSpokenWord(codeMatch[1], activeWord, activeOccurrence, occurrenceRef)}
         </code>
       );
     }
 
-    return <span key={idx}>{highlightSpokenWord(part, activeWord)}</span>;
+    return <span key={idx}>{highlightSpokenWord(part, activeWord, activeOccurrence, occurrenceRef)}</span>;
   });
 }
 
@@ -188,9 +191,10 @@ function isTableLine(line) {
   return trimmed.startsWith("|") && trimmed.includes("|", 1);
 }
 
-function renderFormattedMessage(text, activeWord = "") {
+function renderFormattedMessage(text, activeWord = "", activeOccurrence = -1) {
   const lines = String(text || "").split("\n");
   const blocks = [];
+  const occurrenceRef = { current: 0 };
   let i = 0;
 
   while (i < lines.length) {
@@ -237,7 +241,7 @@ function renderFormattedMessage(text, activeWord = "") {
                     key={hIdx}
                     className="px-2.5 py-2 font-semibold whitespace-nowrap"
                   >
-                  {renderInlineTokens(h, activeWord)}
+                  {renderInlineTokens(h, activeWord, activeOccurrence, occurrenceRef)}
                   </th>
                 ))}
               </tr>
@@ -247,7 +251,7 @@ function renderFormattedMessage(text, activeWord = "") {
                 <tr key={rIdx} className={rIdx % 2 === 1 ? "bg-stone-50/70" : ""}>
                   {headers.map((_, cIdx) => (
                     <td key={cIdx} className="px-2.5 py-2 align-top text-stone-700">
-                      {renderInlineTokens(row[cIdx] ?? "", activeWord)}
+                      {renderInlineTokens(row[cIdx] ?? "", activeWord, activeOccurrence, occurrenceRef)}
                     </td>
                   ))}
                 </tr>
@@ -267,7 +271,7 @@ function renderFormattedMessage(text, activeWord = "") {
           key={`h-${i}`}
           className="font-semibold text-stone-900 pt-1.5 text-[14px]"
         >
-          {renderInlineTokens(headingMatch[1], activeWord)}
+          {renderInlineTokens(headingMatch[1], activeWord, activeOccurrence, occurrenceRef)}
         </div>
       );
       i += 1;
@@ -282,7 +286,7 @@ function renderFormattedMessage(text, activeWord = "") {
           <span className="font-semibold text-amber-900 shrink-0 min-w-[1.1rem]">
             {numMatch[1]}.
           </span>
-          <span className="flex-1">{renderInlineTokens(numMatch[2], activeWord)}</span>
+          <span className="flex-1">{renderInlineTokens(numMatch[2], activeWord, activeOccurrence, occurrenceRef)}</span>
         </div>
       );
       i += 1;
@@ -295,7 +299,7 @@ function renderFormattedMessage(text, activeWord = "") {
       blocks.push(
         <div key={`ul-${i}`} className="flex items-start gap-2 pl-1">
           <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-amber-700 shrink-0" />
-          <span className="flex-1">{renderInlineTokens(bulletMatch[1], activeWord)}</span>
+          <span className="flex-1">{renderInlineTokens(bulletMatch[1], activeWord, activeOccurrence, occurrenceRef)}</span>
         </div>
       );
       i += 1;
@@ -303,7 +307,7 @@ function renderFormattedMessage(text, activeWord = "") {
     }
 
     // Regular paragraph line
-    blocks.push(<div key={`p-${i}`}>{renderInlineTokens(line, activeWord)}</div>);
+    blocks.push(<div key={`p-${i}`}>{renderInlineTokens(line, activeWord, activeOccurrence, occurrenceRef)}</div>);
     i += 1;
   }
 
@@ -352,7 +356,7 @@ export default function ChatWidget() {
   const [listening, setListening] = useState(false);
   const [speakingIndex, setSpeakingIndex] = useState(null);
   const [speakingWord, setSpeakingWord] = useState("");
-  const [speakingPhrase, setSpeakingPhrase] = useState("");
+  const [speakingOccurrence, setSpeakingOccurrence] = useState(-1);
   const [speechStatus, setSpeechStatus] = useState("");
   const [speechStatusIndex, setSpeechStatusIndex] = useState(null);
   const [messages, setMessages] = useState(() => loadChatHistory(language));
@@ -388,7 +392,7 @@ export default function ChatWidget() {
     speechPendingRef.current.clear();
     setSpeakingIndex(null);
     setSpeakingWord("");
-    setSpeakingPhrase("");
+    setSpeakingOccurrence(-1);
     setSpeechStatus("");
     setSpeechStatusIndex(null);
   };
@@ -555,7 +559,7 @@ export default function ChatWidget() {
     const runId = speechRunRef.current + 1;
     speechRunRef.current = runId;
     setSpeakingWord("");
-    setSpeakingPhrase("");
+    setSpeakingOccurrence(-1);
     setSpeakingIndex(messageIndex);
     setSpeechStatus("Preparing voice…");
     setSpeechStatusIndex(messageIndex);
@@ -636,8 +640,17 @@ export default function ChatWidget() {
           const localTime = elapsed - pieceOffsets[activePiece] / 24000;
           const words = wordTimes[activePiece] || [];
           const activeWord = words.reduce((best, time, index) => Number.isFinite(time) && time <= localTime ? index : best, -1);
-          setSpeakingWord(phrase.words?.[activeWord] || "");
-          setSpeakingPhrase(phrase.text || "");
+          const spokenToken = normalizeSpeechToken(phrase.words?.[activeWord]);
+          if (spokenToken) {
+            const occurrence = phraseList.slice(0, activePiece).reduce((total, item) =>
+              total + (item.words || []).filter((word) => normalizeSpeechToken(word) === spokenToken).length, 0)
+              + (phrase.words || []).slice(0, activeWord).filter((word) => normalizeSpeechToken(word) === spokenToken).length;
+            setSpeakingWord(phrase.words[activeWord]);
+            setSpeakingOccurrence(occurrence);
+          } else {
+            setSpeakingWord("");
+            setSpeakingOccurrence(-1);
+          }
         }
       }, 100);
       source.onended = () => {
@@ -647,7 +660,7 @@ export default function ChatWidget() {
         speechSourceRef.current = null;
         setSpeakingIndex(null);
         setSpeakingWord("");
-        setSpeakingPhrase("");
+        setSpeakingOccurrence(-1);
         setSpeechStatus("");
         setSpeechStatusIndex(null);
       };
@@ -913,7 +926,8 @@ export default function ChatWidget() {
                       ? m.content
                       : renderFormattedMessage(
                           m.content,
-                          speakingIndex === idx ? (speakingWord || speakingPhrase) : ""
+                          speakingIndex === idx ? speakingWord : "",
+                          speakingIndex === idx ? speakingOccurrence : -1
                         )}
                   </div>
                   {m.role === "assistant" && m.content && (

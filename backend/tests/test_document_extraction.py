@@ -66,7 +66,8 @@ def test_aadhaar_extraction():
     assert data["full_name"] == "Aarav Sharma"
     assert data["date_of_birth"] == "2004-08-14"
     assert data["gender"] == "MALE"
-    assert data["document_number"] == "1234 5678 9012"
+    # UIDAI compliance: raw 12-digit Aadhaar is automatically masked
+    assert data["document_number"] == "XXXX XXXX 9012"
 
 
 # ===========================================================================
@@ -902,7 +903,7 @@ def test_aadhaar_real_layout_and_pan_multiline():
     assert res_a.data["full_name"] == "Vikram Deshmukh"
     assert res_a.data["date_of_birth"] == "2001-03-12"
     assert res_a.data["gender"] == "MALE"
-    assert res_a.data["document_number"] == "9876 5432 1098"
+    assert res_a.data["document_number"] == "XXXX XXXX 1098"
     assert res_a.data["pincode"] == "440010"
 
     pan_text = (

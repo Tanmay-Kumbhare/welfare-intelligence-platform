@@ -1,11 +1,13 @@
 import { clearStoredCitizenId, setStoredCitizenId } from "../utils/citizenStorage";
 
-// Lightweight auth store for the token-based frontend approach.
-// This keeps auth state in memory + localStorage so the app can survive a
-// refresh during development. Session verification is centralized in AuthContext.
+// Auth store using HttpOnly server cookies for persistence across page
+// reloads + volatile in-memory token state only (never persists raw bearer
+// tokens to localStorage where scripts could read them).
 
-const TOKEN_KEY = "vidyasetu.auth_token";
+const LEGACY_TOKEN_KEY = "vidyasetu.auth_token";
+const SESSION_HINT_KEY = "vidyasetu.session_active";
 const USER_KEY = "vidyasetu.auth_user";
+const OCR_DRAFT_KEY = "vidyasetu.ocr_autofill_draft";
 export const AUTH_CHANGE_EVENT = "auth-change";
 export const AUTH_CLEARED_EVENT = "auth-cleared";
 
@@ -18,31 +20,51 @@ function dispatchAuthEvent(name) {
   }
 }
 
-export function getToken() {
-  try {
-    return window.localStorage.getItem(TOKEN_KEY);
-  } catch {
-    return null;
-  }
-}
+let inMemoryToken = null;
 
-export function saveToken(token) {
+function purgeLegacyLocalToken() {
   try {
-    if (token) {
-      window.localStorage.setItem(TOKEN_KEY, token);
-    } else {
-      window.localStorage.removeItem(TOKEN_KEY);
-    }
+    window.localStorage.removeItem(LEGACY_TOKEN_KEY);
   } catch {
     // ignore storage failures in private browsing etc.
   }
 }
 
-export function clearToken() {
+export function hasActiveSession() {
+  if (inMemoryToken) return true;
   try {
-    window.localStorage.removeItem(TOKEN_KEY);
+    return window.localStorage.getItem(SESSION_HINT_KEY) === "1";
   } catch {
-    // no-op
+    return false;
+  }
+}
+
+export function getToken() {
+  purgeLegacyLocalToken();
+  return inMemoryToken;
+}
+
+export function saveToken(token) {
+  inMemoryToken = token || null;
+  purgeLegacyLocalToken();
+  try {
+    if (token) {
+      window.localStorage.setItem(SESSION_HINT_KEY, "1");
+    } else {
+      window.localStorage.removeItem(SESSION_HINT_KEY);
+    }
+  } catch {
+    // ignore storage failures
+  }
+}
+
+export function clearToken() {
+  inMemoryToken = null;
+  purgeLegacyLocalToken();
+  try {
+    window.localStorage.removeItem(SESSION_HINT_KEY);
+  } catch {
+    // ignore storage failures
   }
 }
 
@@ -123,6 +145,7 @@ export function clearAuth() {
   clearToken();
   try {
     window.localStorage.removeItem(USER_KEY);
+    window.localStorage.removeItem(OCR_DRAFT_KEY);
   } catch {
     // no-op
   }
@@ -131,8 +154,8 @@ export function clearAuth() {
   dispatchAuthEvent(AUTH_CHANGE_EVENT);
 }
 
-// Attach the current token to outbound auth requests. Other services remain
-// public (schemes, form catalogue) unless they are explicitly user-scoped.
+// Attach in-memory token if present in this tab; otherwise the browser relies on
+// the HttpOnly vidyasetu_session cookie automatically via withCredentials: true.
 export function attachAuthHeaders(config) {
   const token = getToken();
   if (!token) return config;

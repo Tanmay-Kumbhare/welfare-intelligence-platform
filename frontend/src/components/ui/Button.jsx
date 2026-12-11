@@ -10,7 +10,7 @@ const VARIANTS = {
 };
 
 const SIZES = {
-  sm: "px-3.5 py-2 text-[13px]",
+  sm: "px-3.5 py-2 text-[0.8125rem]",
   md: "px-5 py-2.5 text-sm",
   lg: "px-7 py-3.5 text-base",
 };

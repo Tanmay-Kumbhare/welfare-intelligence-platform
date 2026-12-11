@@ -30,6 +30,7 @@ from redis.exceptions import (
 )
 from pydantic import BaseModel
 
+from app.auth.crypto import decrypt_field, encrypt_field
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -112,12 +113,23 @@ class JSONEncoder(json.JSONEncoder):
         return super().default(obj)
 
 
-def _serialize(value: Any) -> str:
-    return json.dumps(value, cls=JSONEncoder)
+def _is_sensitive_cache_key(key: str) -> bool:
+    return key.startswith((PREFIX_CITIZENS, PREFIX_CITIZEN_FACTS, PREFIX_ELIGIBILITY))
+
+
+def _serialize(value: Any, *, encrypt: bool = False) -> str:
+    raw = json.dumps(value, cls=JSONEncoder)
+    if encrypt:
+        return json.dumps({"_vsetu_enc": encrypt_field(raw, context="redis_cache")})
+    return raw
 
 
 def _deserialize(payload: str) -> Any:
-    return json.loads(payload)
+    parsed = json.loads(payload)
+    if isinstance(parsed, dict) and "_vsetu_enc" in parsed and len(parsed) == 1:
+        decrypted = decrypt_field(parsed["_vsetu_enc"], context="redis_cache")
+        return json.loads(decrypted) if decrypted is not None else None
+    return parsed
 
 
 def _is_pool_exhaustion_error(exc: Exception) -> bool:
@@ -370,7 +382,7 @@ class RedisCacheService:
                     ttl = 300
             if ttl <= 0:
                 return False
-            payload = _serialize(value)
+            payload = _serialize(value, encrypt=_is_sensitive_cache_key(key))
             await client.set(key, payload, ex=ttl)
             self._record_success()
             self._sets += 1

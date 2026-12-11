@@ -10,7 +10,7 @@ export default function PasswordInput({ id, label, hint, error, required, classN
 
   return (
     <div className="relative mb-5">
-      <label htmlFor={id} className="block text-[13px] font-medium text-ink mb-1.5">
+      <label htmlFor={id} className="block text-[0.8125rem] font-medium text-ink mb-1.5">
         {label}
         {required && <span className="text-excl-ink"> *</span>}
       </label>
@@ -39,7 +39,7 @@ export default function PasswordInput({ id, label, hint, error, required, classN
         </button>
       </div>
       {hint && !error && <p id={`${id}-hint`} className="text-xs text-ink-soft mt-1">{hint}</p>}
-      {error && <p id={`${id}-error`} className="text-[13px] text-excl-ink mt-1.5">{error}</p>}
+      {error && <p id={`${id}-error`} className="text-[0.8125rem] text-excl-ink mt-1.5">{error}</p>}
     </div>
   );
 }

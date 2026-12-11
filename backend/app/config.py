@@ -169,6 +169,22 @@ class Settings(BaseSettings):
     OCR_PREVIEW_RATE_LIMIT_WINDOW_SECONDS: int = 60
 
     # ------------------------------------------------------------------
+    # Security, Cryptography, Session Cookies & Auth Rate Limiting
+    # ------------------------------------------------------------------
+    AUTH_SECRET_KEY: str = ""
+    DOCUMENT_ENCRYPTION_KEY: str = ""
+    DATA_ENCRYPTION_KEY: str = ""
+
+    AUTH_COOKIE_NAME: str = "vidyasetu_session"
+    AUTH_COOKIE_SECURE: bool | None = None
+    AUTH_COOKIE_SAMESITE: str = "lax"
+
+    AUTH_RATE_LIMIT_REQUESTS: int = 15
+    AUTH_RATE_LIMIT_WINDOW_SECONDS: int = 60
+
+    DB_SSL_REQUIRE_REMOTE: bool = True
+
+    # ------------------------------------------------------------------
     # RAG Chatbot & LLM Settings
     # ------------------------------------------------------------------
     GOOGLE_API_KEY: str = ""

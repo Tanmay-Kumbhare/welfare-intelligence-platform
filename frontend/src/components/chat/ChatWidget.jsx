@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from "react";
 import { MessageSquare } from "lucide-react";
 import { useLanguage } from "../../i18n/LanguageContext";
 import { chatService } from "../../services/api";
+import { getUser } from "../../services/auth";
 import { getStoredCitizenId } from "../../utils/citizenStorage";
 
 function renderInlineTokens(text) {
@@ -237,6 +238,18 @@ export default function ChatWidget() {
     };
   }, []);
 
+  useEffect(() => {
+    setMessages((current) => current.map((message) => {
+      if (message.role === "assistant" && /^Assistant temporarily unavailable:/i.test(message.content || "")) {
+        return { ...message, content: "I couldn't complete that earlier reply. Please ask the question again.", sources: [] };
+      }
+      if (message.sources?.some((source) => /^Rule Admin Test\b/i.test(source.scheme_name || ""))) {
+        return { ...message, sources: message.sources.filter((source) => !/^Rule Admin Test\b/i.test(source.scheme_name || "")) };
+      }
+      return message;
+    }));
+  }, []);
+
   const toggleVoiceInput = () => {
     if (listening) {
       recognitionRef.current?.stop();
@@ -338,7 +351,8 @@ export default function ChatWidget() {
     setLoading(true);
 
     try {
-      const citizenId = getStoredCitizenId();
+      const currentUser = getUser();
+      const citizenId = currentUser?.user_id ? getStoredCitizenId() : null;
       const res = fileToSend
         ? await chatService.sendWithFile(fileToSend, trimmed, history, citizenId)
         : await chatService.sendMessage(trimmed, history, citizenId);
@@ -353,9 +367,12 @@ export default function ChatWidget() {
         },
       ]);
     } catch (err) {
-      const msg =
-        err?.response?.data?.detail ||
-        "Could not reach the assistant right now. Please try again.";
+      const status = err?.response?.status;
+      const msg = status === 401
+        ? "Please sign in again to use your profile in chat."
+        : status === 403
+          ? "I couldn't access that profile. Please refresh and try again."
+          : "I couldn't complete that answer right now. Please try again shortly.";
       setMessages((prev) => [
         ...prev,
         { role: "assistant", content: msg, sources: [] },
@@ -444,7 +461,7 @@ export default function ChatWidget() {
 
                 {m.sources && m.sources.length > 0 && (
                   <div className="mt-1.5 flex flex-wrap gap-1 max-w-[92%]">
-                    {m.sources.map((src, sIdx) =>
+                    {m.sources.filter((src) => !/^Rule Admin Test\b/i.test(src.scheme_name || "")).map((src, sIdx) =>
                       src.official_url ? (
                         <a
                           key={sIdx}

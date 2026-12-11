@@ -22,6 +22,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from app.auth.crypto import get_auth_signing_key
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -75,10 +76,8 @@ def generate_code_challenge(verifier: str) -> str:
 # ---------------------------------------------------------------------------
 
 def _get_signing_key() -> bytes:
-    settings = get_settings()
-    # Derive HMAC signing key from available configuration
-    seed = settings.GOOGLE_CLIENT_SECRET or settings.DIGILOCKER_CLIENT_SECRET or settings.DATABASE_URL
-    return hashlib.sha256(seed.encode("utf-8")).digest()
+    """Return dedicated HMAC-SHA256 signing key (never derived from DATABASE_URL)."""
+    return get_auth_signing_key()
 
 
 def generate_oauth_state(provider: str, redirect_path: str = "/") -> str:

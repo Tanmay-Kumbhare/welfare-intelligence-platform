@@ -100,10 +100,10 @@ export default function HomePage() {
       {/* HERO */}
       <div className="grid lg:grid-cols-12 gap-8 items-center pb-8 border-b border-line mb-8">
         <div className="lg:col-span-7">
-          <h1 className="text-3xl sm:text-[38px] leading-tight max-w-[18ch] mb-4">
+          <h1 className="text-3xl sm:text-[2.375rem] leading-tight max-w-[18ch] mb-4">
             {t("home.hero_title")}
           </h1>
-          <p className="max-w-[58ch] text-[15px] mb-6">
+          <p className="max-w-[58ch] text-[0.9375rem] mb-6">
             {t("home.hero_body")}
           </p>
           <div className="flex gap-3 flex-wrap">

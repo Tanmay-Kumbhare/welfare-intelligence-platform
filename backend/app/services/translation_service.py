@@ -11,6 +11,7 @@ import gc
 import hashlib
 import html
 import importlib.util
+import json
 import logging
 import os
 import pathlib
@@ -713,6 +714,248 @@ class IndicTrans2IndicToEnglishProvider(IndicTrans2TranslationProvider):
         )
 
 
+def _strip_json_fences(raw: str) -> str:
+    cleaned = (raw or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    return cleaned.strip()
+
+
+def _extract_placeholders(text: str) -> List[str]:
+    return _PLACEHOLDER_PATTERN.findall(text or "")
+
+
+def _ensure_placeholders_preserved(source_text: str, translated_text: str) -> str:
+    """Guarantee that all `{var}` template placeholders survive LLM translation."""
+    expected = _extract_placeholders(source_text)
+    if not expected:
+        return translated_text
+    out = translated_text
+    for token in expected:
+        if token not in out:
+            return source_text
+    return out
+
+
+class GeminiGroqTranslationProvider(TranslationProvider):
+    """
+    Lightweight, zero-RAM REST translation provider using Gemini free tier with
+    automatic Groq fallback. Designed for translating newly added DB schemes or
+    cache misses without PyTorch/HuggingFace dependencies.
+    """
+
+    name = "llm_free"
+
+    def __init__(
+        self,
+        google_api_key: str = "",
+        groq_api_key: str = "",
+        gemini_model: str = "gemini-flash-latest",
+        groq_model: str = "openai/gpt-oss-20b",
+        timeout_seconds: float = 25.0,
+        max_items_per_call: int = 35,
+        transport: Optional[httpx.AsyncBaseTransport] = None,
+    ) -> None:
+        self._google_api_key = (google_api_key or "").strip()
+        self._groq_api_key = (groq_api_key or "").strip()
+        self._gemini_model = (gemini_model or "gemini-flash-latest").strip()
+        self._groq_model = (groq_model or "openai/gpt-oss-20b").strip()
+        self._timeout_seconds = max(5.0, float(timeout_seconds))
+        self._max_items_per_call = max(1, int(max_items_per_call))
+        self._transport = transport
+        self._unavailable_models: set[str] = set()
+        self._cooldown_until: Dict[str, float] = {}
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self._google_api_key or self._groq_api_key)
+
+    @staticmethod
+    def _build_prompts(texts: Sequence[str], target_lang: str) -> Tuple[str, str]:
+        meta = LANGUAGE_METADATA_BY_CODE.get(target_lang, {})
+        lang_name = meta.get("name", target_lang)
+        native_name = meta.get("native_name", "")
+        system_prompt = (
+            "You are an expert civic & government localization translator for India's "
+            "VidyaSetu Welfare Intelligence Platform.\n"
+            f"Translate every English item into natural, clear, respectful {lang_name} "
+            f"({native_name}, code: {target_lang}) suitable for students, farmers, "
+            "and welfare applicants.\n"
+            "STRICT RULES:\n"
+            "1. Return strictly a JSON object: {\"translations\": [\"...\"]} with the EXACT "
+            "same array length and item order as the input array.\n"
+            "2. Preserve template placeholders like {name}, {count}, {start}, {end}, "
+            "{total}, {pct} VERBATIM (do not translate words inside curly braces).\n"
+            "3. Keep VidyaSetu, MahaDBT, PM-KISAN, DBT, BPL, SC, ST, OBC, SEBC, EWS, "
+            "PwD, UDID, DOB, OTP, PDF, JPG, PAN, and Aadhaar accurate and clear.\n"
+            "4. Keep short UI button/tab labels concise."
+        )
+        user_prompt = json.dumps({"items": list(texts)}, ensure_ascii=False)
+        return system_prompt, user_prompt
+
+    @staticmethod
+    def _parse_translations_payload(raw_text: str, expected_len: int) -> List[str]:
+        cleaned = _strip_json_fences(raw_text)
+        data = json.loads(cleaned)
+        if isinstance(data, dict):
+            items = data.get("translations")
+        elif isinstance(data, list):
+            items = data
+        else:
+            raise ValueError("Response JSON must be an object or array")
+        if not isinstance(items, list) or len(items) != expected_len:
+            raise ValueError(
+                f"Expected {expected_len} translations, got {len(items) if isinstance(items, list) else type(items).__name__}"
+            )
+        return [str(item).strip() for item in items]
+
+    async def _call_gemini(
+        self, model: str, system_prompt: str, user_prompt: str, expected_len: int
+    ) -> List[str]:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        payload = {
+            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "generationConfig": {
+                "temperature": 0.1,
+                "maxOutputTokens": 8192,
+                "responseMimeType": "application/json",
+            },
+        }
+        client_kwargs: Dict[str, Any] = {"timeout": self._timeout_seconds}
+        if self._transport is not None:
+            client_kwargs["transport"] = self._transport
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            resp = await client.post(
+                url,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-goog-api-key": self._google_api_key,
+                },
+                json=payload,
+            )
+        if resp.status_code != 200:
+            raise TranslationProviderError(f"Gemini {model} HTTP {resp.status_code}")
+        body = resp.json()
+        candidates = body.get("candidates") or []
+        if not candidates:
+            raise TranslationProviderError(f"Gemini {model} returned no candidates")
+        parts = candidates[0].get("content", {}).get("parts", [])
+        raw_text = "".join(p.get("text", "") for p in parts).strip()
+        return self._parse_translations_payload(raw_text, expected_len)
+
+    async def _call_groq(
+        self, model: str, system_prompt: str, user_prompt: str, expected_len: int
+    ) -> List[str]:
+        client_kwargs: Dict[str, Any] = {"timeout": self._timeout_seconds}
+        if self._transport is not None:
+            client_kwargs["transport"] = self._transport
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            resp = await client.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {self._groq_api_key}",
+                },
+                json={
+                    "model": model,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    "temperature": 0.1,
+                    "max_tokens": 8192,
+                    "response_format": {"type": "json_object"},
+                },
+            )
+        if resp.status_code != 200:
+            raise TranslationProviderError(f"Groq {model} HTTP {resp.status_code}")
+        body = resp.json()
+        raw_text = (body["choices"][0]["message"]["content"] or "").strip()
+        return self._parse_translations_payload(raw_text, expected_len)
+
+    async def _translate_chunk(self, chunk: Sequence[str], target_lang: str) -> List[str]:
+        system_prompt, user_prompt = self._build_prompts(chunk, target_lang)
+        candidates: List[Tuple[str, Any, str]] = []
+        if self._google_api_key:
+            seen_g: set[str] = set()
+            for gm in (
+                self._gemini_model,
+                "gemini-flash-lite-latest",
+                "gemini-3.5-flash-lite",
+                "gemini-3-flash-preview",
+            ):
+                if gm and gm not in seen_g:
+                    seen_g.add(gm)
+                    candidates.append(("gemini", self._call_gemini, gm))
+        if self._groq_api_key:
+            seen_q: set[str] = set()
+            for qm in (
+                self._groq_model,
+                "openai/gpt-oss-120b",
+                "qwen/qwen3.8-27b",
+                "openai/gpt-oss-20b",
+            ):
+                if qm and qm not in seen_q:
+                    seen_q.add(qm)
+                    candidates.append(("groq", self._call_groq, qm))
+
+        now = time.monotonic()
+        active = [
+            item
+            for item in candidates
+            if f"{item[0]}:{item[2]}" not in self._unavailable_models
+            and self._cooldown_until.get(f"{item[0]}:{item[2]}", 0.0) <= now
+        ]
+        # If every non-404 model is in temporary cooldown, fall back to trying them anyway
+        ordered = active or [
+            item
+            for item in candidates
+            if f"{item[0]}:{item[2]}" not in self._unavailable_models
+        ] or candidates
+
+        errors: List[str] = []
+        for label, fn, model in ordered:
+            model_key = f"{label}:{model}"
+            try:
+                translated = await fn(model, system_prompt, user_prompt, len(chunk))
+                return [
+                    _ensure_placeholders_preserved(src, dst) or src
+                    for src, dst in zip(chunk, translated)
+                ]
+            except Exception as exc:
+                msg = str(exc) or type(exc).__name__
+                if "HTTP 404" in msg or "HTTP 400" in msg:
+                    self._unavailable_models.add(model_key)
+                else:
+                    self._cooldown_until[model_key] = time.monotonic() + 60.0
+                errors.append(f"{model_key}={msg}")
+        raise TranslationProviderError(
+            f"All free LLM translation attempts failed ({'; '.join(errors[:4])})"
+        )
+
+    async def translate_batch(
+        self,
+        texts: Sequence[str],
+        target_lang: str,
+        source_lang: str = "en",
+    ) -> List[str]:
+        if not texts:
+            return []
+        if target_lang == "en" or source_lang != "en":
+            return list(texts)
+        if not self.is_configured:
+            raise TranslationProviderError(
+                "Gemini/Groq API key is not configured for llm_free translation."
+            )
+        outputs: List[str] = []
+        for start in range(0, len(texts), self._max_items_per_call):
+            chunk = list(texts[start : start + self._max_items_per_call])
+            outputs.extend(await self._translate_chunk(chunk, target_lang))
+        return outputs
+
+
 _indictrans2_provider_lock = threading.Lock()
 _indictrans2_provider_registry: Dict[Tuple[Any, ...], IndicTrans2TranslationProvider] = {}
 _indictrans2_indic_en_registry: Dict[Tuple[Any, ...], IndicTrans2IndicToEnglishProvider] = {}
@@ -764,6 +1007,14 @@ def build_translation_provider(settings: Settings) -> TranslationProvider:
     provider_name = (settings.TRANSLATION_PROVIDER or "indictrans2").strip().lower()
     if provider_name == "noop":
         return NoOpFallbackProvider()
+    if provider_name in ("llm_free", "gemini_groq", "gemini"):
+        return GeminiGroqTranslationProvider(
+            google_api_key=settings.GOOGLE_API_KEY,
+            groq_api_key=settings.GROQ_API_KEY,
+            gemini_model=settings.GEMINI_MODEL,
+            groq_model=settings.GROQ_MODEL,
+            timeout_seconds=max(20.0, float(settings.TRANSLATION_TIMEOUT_SECONDS)),
+        )
     if provider_name == "google_cloud":
         return GoogleCloudTranslationProvider(
             api_key=settings.GOOGLE_TRANSLATE_API_KEY,

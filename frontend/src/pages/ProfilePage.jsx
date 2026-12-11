@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import DocumentAutofillPanel from "../components/profile/DocumentAutofillPanel";
+import DocumentAutofillPanel, { fileToBase64 } from "../components/profile/DocumentAutofillPanel";
 import {
   applyOcrFieldsToProfileDraft,
   getOcrAutofillDraft,
@@ -12,7 +12,7 @@ import Input from "../components/ui/Input";
 import Select from "../components/ui/Select";
 import { EmptyState, ErrorState, LoadingState } from "../components/ui/StatusStates";
 import { useAuth } from "../context/AuthContext";
-import { authService, citizenService, formService } from "../services/api";
+import { authService, citizenService, documentService, formService } from "../services/api";
 import { clearAuth } from "../services/auth";
 import { extractApiErrorMessage } from "../utils/apiError";
 import {
@@ -1021,8 +1021,120 @@ export default function ProfilePage() {
   const [savedAnswers, setSavedAnswers] = useState(null);
   const [formSections, setFormSections] = useState(null);
 
-  // Silent Document Prefill
+  // Silent Document Prefill & Staged Step-1 Aadhaar File
   const [extractedPrefill, setExtractedPrefill] = useState(null);
+  const [pendingAadhaarDoc, setPendingAadhaarDoc] = useState(null);
+  const [pendingEducationDocs, setPendingEducationDocs] = useState([]);
+  const [pendingIncomeDoc, setPendingIncomeDoc] = useState(null);
+  const [pendingCasteDoc, setPendingCasteDoc] = useState(null);
+
+  const persistPendingAadhaarDocument = async (targetCitizenId) => {
+    if (!targetCitizenId || !pendingAadhaarDoc?.file || !documentService?.upload) {
+      return;
+    }
+    try {
+      const b64 = await fileToBase64(pendingAadhaarDoc.file);
+      const uploadRes = await documentService.upload(targetCitizenId, {
+        requirement_type: pendingAadhaarDoc.requirement_type || "IDENTITY_PROOF",
+        filename: pendingAadhaarDoc.name,
+        content_type: pendingAadhaarDoc.type || "application/octet-stream",
+        content_base64: b64,
+      });
+      const docId = uploadRes?.data?.document_id;
+      if (docId) {
+        try {
+          const ocrResult = await documentService.triggerOCR?.(targetCitizenId, docId);
+          if (ocrResult?.data?.ocr_status === "COMPLETED") {
+            await documentService.extractData?.(targetCitizenId, docId);
+          }
+        } catch {}
+      }
+      setPendingAadhaarDoc(null);
+    } catch {
+      // Non-blocking: citizen profile save succeeded; user can retry in Documents tab if needed.
+    }
+  };
+
+  const persistPendingEducationDocuments = async (targetCitizenId) => {
+    if (!targetCitizenId || !pendingEducationDocs.length || !documentService?.upload) return;
+    const savedTypes = new Set();
+    for (const pendingDoc of pendingEducationDocs) {
+      try {
+        const contentBase64 = await fileToBase64(pendingDoc.file);
+        const uploadRes = await documentService.upload(targetCitizenId, {
+          requirement_type: pendingDoc.requirement_type,
+          filename: pendingDoc.name,
+          content_type: pendingDoc.type || "application/octet-stream",
+          content_base64: contentBase64,
+        });
+        const documentId = uploadRes?.data?.document_id;
+        if (documentId) {
+          try {
+            const ocrResult = await documentService.triggerOCR?.(targetCitizenId, documentId);
+            if (ocrResult?.data?.ocr_status === "COMPLETED") {
+              await documentService.extractData?.(targetCitizenId, documentId);
+            }
+          } catch {}
+        }
+        savedTypes.add(pendingDoc.doc_type);
+      } catch {
+        // Keep failed uploads staged so the user can retry from the Documents page.
+      }
+    }
+    if (savedTypes.size) {
+      setPendingEducationDocs((prev) => prev.filter((doc) => !savedTypes.has(doc.doc_type)));
+    }
+  };
+
+  const persistPendingIncomeDocument = async (targetCitizenId) => {
+    if (!targetCitizenId || !pendingIncomeDoc?.file || !documentService?.upload) return;
+    try {
+      const contentBase64 = await fileToBase64(pendingIncomeDoc.file);
+      const uploadRes = await documentService.upload(targetCitizenId, {
+        requirement_type: "INCOME_CERTIFICATE",
+        filename: pendingIncomeDoc.name,
+        content_type: pendingIncomeDoc.type || "application/octet-stream",
+        content_base64: contentBase64,
+      });
+      const documentId = uploadRes?.data?.document_id;
+      if (documentId) {
+        try {
+          const ocrResult = await documentService.triggerOCR?.(targetCitizenId, documentId);
+          if (ocrResult?.data?.ocr_status === "COMPLETED") {
+            await documentService.extractData?.(targetCitizenId, documentId);
+          }
+        } catch {}
+      }
+      setPendingIncomeDoc(null);
+    } catch {
+      // Keep the staged file so it can be retried on the next profile save.
+    }
+  };
+
+  const persistPendingCasteDocument = async (targetCitizenId) => {
+    if (!targetCitizenId || !pendingCasteDoc?.file || !documentService?.upload) return;
+    try {
+      const contentBase64 = await fileToBase64(pendingCasteDoc.file);
+      const uploadRes = await documentService.upload(targetCitizenId, {
+        requirement_type: "CASTE_CERTIFICATE",
+        filename: pendingCasteDoc.name,
+        content_type: pendingCasteDoc.type || "application/octet-stream",
+        content_base64: contentBase64,
+      });
+      const documentId = uploadRes?.data?.document_id;
+      if (documentId) {
+        try {
+          const ocrResult = await documentService.triggerOCR?.(targetCitizenId, documentId);
+          if (ocrResult?.data?.ocr_status === "COMPLETED") {
+            await documentService.extractData?.(targetCitizenId, documentId);
+          }
+        } catch {}
+      }
+      setPendingCasteDoc(null);
+    } catch {
+      // Keep the staged file so it can be retried on the next profile save.
+    }
+  };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1225,6 +1337,80 @@ export default function ProfilePage() {
     }
   };
 
+  const handleApplyMarksheet = async (docType, profileFields, marksheetData = {}) => {
+    const level = docType === "marksheet_10" ? "10TH_SSC" : "12TH_HSC";
+    const existing = educationRecords.find((record) => record.level === level);
+    const toNumber = (value) => {
+      if (value === null || value === undefined || value === "") return null;
+      const parsed = Number(String(value).replace(/[% ,]/g, ""));
+      return Number.isFinite(parsed) ? parsed : null;
+    };
+    const percentage = toNumber(marksheetData.percentage);
+    const passingYear = toNumber(marksheetData.passing_year);
+    const normalizedSubjects = Array.isArray(marksheetData.subjects)
+      ? marksheetData.subjects.map((subject) => ({
+          subject_code: subject.subject_code || null,
+          subject_name: subject.subject_name || subject.name || "",
+          max_marks: toNumber(subject.max_marks),
+          total_marks: toNumber(subject.total_marks ?? subject.marks_obtained ?? subject.marks),
+          grade: subject.grade || null,
+        }))
+      : [];
+    const details = {
+      ...(existing?.details || {}),
+      board: marksheetData.board || profileFields.board || existing?.details?.board || "",
+      total_marks: toNumber(marksheetData.total_marks),
+      max_marks: toNumber(marksheetData.max_marks),
+      subjects: normalizedSubjects.length ? normalizedSubjects : existing?.details?.subjects || [],
+      examination_name: marksheetData.examination_name || existing?.details?.examination_name || "",
+      stream: marksheetData.stream || existing?.details?.stream || "",
+      examination_month: marksheetData.examination_month || existing?.details?.examination_month || "",
+      seat_number: marksheetData.seat_number || existing?.details?.seat_number || "",
+      overall_result: marksheetData.overall_result || existing?.details?.overall_result || "",
+      student_name: [profileFields.first_name, profileFields.middle_name, profileFields.last_name]
+        .filter(Boolean)
+        .join(" ") || existing?.details?.student_name || "",
+      source_document_type: docType,
+    };
+    const recordData = {
+      ...(existing || {}),
+      level,
+      is_current: false,
+      passing_year: passingYear && passingYear >= 1900 && passingYear <= 2200 ? passingYear : existing?.passing_year ?? null,
+      percentage: percentage !== null && percentage >= 0 && percentage <= 100 ? percentage : existing?.percentage ?? null,
+      details,
+    };
+
+    if (citizenId && existing?.record_id) {
+      try {
+        const response = await citizenService.updateEducation(
+          citizenId,
+          existing.record_id,
+          recordData,
+          SKIP_SYNC_CONFIG
+        );
+        setEducationRecords((prev) => prev.map((r) => (r.record_id === existing.record_id ? response.data : r)));
+      } catch (err) {
+        throw new Error(extractApiErrorMessage(err, "Could not update this education record."));
+      }
+      return;
+    }
+    if (citizenId) {
+      try {
+        const response = await citizenService.addEducation(citizenId, recordData, SKIP_SYNC_CONFIG);
+        setEducationRecords((prev) => [...prev.filter((r) => r.level !== level), response.data]);
+      } catch (err) {
+        throw new Error(extractApiErrorMessage(err, "Could not save this education record."));
+      }
+      return;
+    }
+    setEducationRecords((prev) => {
+      const prior = prev.find((r) => r.level === level);
+      const stagedRecord = { ...recordData, _tempId: prior?._tempId || Date.now() };
+      return prior ? prev.map((r) => (r.level === level ? stagedRecord : r)) : [...prev, stagedRecord];
+    });
+  };
+
   const handleDeleteEducationRecord = async (rec) => {
     if (!window.confirm("Are you sure you want to delete this qualification?")) return;
     const recId = rec.record_id || rec._tempId;
@@ -1271,14 +1457,27 @@ export default function ProfilePage() {
     return hasNoErrors(errs);
   };
 
+  const getNonEmptyStep1ExtraLocation = () => {
+    const loc = draft?.location || {};
+    const extra = {};
+    for (const key of ["address_line_1", "address_line_2", "state", "district", "village_city", "pincode"]) {
+      const val = loc[key];
+      if (typeof val === "string" ? val.trim() : val !== null && val !== undefined) {
+        extra[key] = val;
+      }
+    }
+    return extra;
+  };
+
   // Step-level payload: only the slice this wizard step is responsible for.
   // A partial PUT persists exactly these fields and leaves every other
   // stored profile field untouched, so each step transition costs one
   // request instead of serializing the whole 50-field profile.
   const getStepPayload = (step) => {
     switch (step) {
-      case 1: // Personal & Identity
-        return {
+      case 1: {
+        // Personal & Identity + any extra address/location details extracted from Aadhaar
+        const payload = {
           full_name: buildFullName(draft.firstName, draft.middleName, draft.lastName) || undefined,
           date_of_birth: draft.date_of_birth || undefined,
           gender: draft.gender || null,
@@ -1287,6 +1486,12 @@ export default function ProfilePage() {
           citizen_type: draft.citizen_type,
           profile_types: draft.profile_types,
         };
+        const extraLoc = getNonEmptyStep1ExtraLocation();
+        if (Object.keys(extraLoc).length > 0) {
+          payload.location = extraLoc;
+        }
+        return payload;
+      }
       case 3: // Financial
         return { financial: draft.financial };
       case 4: // Social & Demographic
@@ -1310,18 +1515,19 @@ export default function ProfilePage() {
     setSavingStep(true);
     try {
       const stepPayload = getStepPayload(currentStep);
+      let activeId = citizenId;
       if (currentStep === 1 && !citizenId) {
-        // Registration still requires the sub-profile sections; send empty
-        // ones here — later steps fill them and the submit sync re-derives
-        // all facts from the completed profile.
+        // Registration still requires the sub-profile sections; include any extra
+        // Aadhaar location details extracted on Step 1 instead of discarding them.
         const res = await citizenService.register({
           ...stepPayload,
           demographic: {},
           financial: {},
-          location: {},
+          location: stepPayload.location || {},
         });
         setCitizen(res.data);
-        setCitizenId(res.data.citizen_id);
+        activeId = res.data.citizen_id;
+        setCitizenId(activeId);
         auth?.patchUser?.({
           citizen_id: res.data.citizen_id,
           citizen_name: res.data.full_name,
@@ -1330,6 +1536,12 @@ export default function ProfilePage() {
         const res = await citizenService.update(citizenId, stepPayload, SKIP_SYNC_CONFIG);
         setCitizen(res.data);
       }
+      if (currentStep === 1 && activeId) {
+        await persistPendingAadhaarDocument(activeId);
+      }
+      if (activeId) await persistPendingEducationDocuments(activeId);
+      if (activeId) await persistPendingIncomeDocument(activeId);
+      if (activeId) await persistPendingCasteDocument(activeId);
       setCurrentStep((s) => Math.min(s + 1, 7));
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (err) {
@@ -1411,17 +1623,26 @@ export default function ProfilePage() {
     setSaveSuccessMsg("");
     try {
       const payload = buildPayload();
+      let activeId = citizenId;
       if (citizenId) {
         const response = await citizenService.update(citizenId, payload);
         setCitizen(response.data);
+        activeId = response.data.citizen_id;
       } else {
         const response = await citizenService.register(payload);
         setCitizen(response.data);
-        setCitizenId(response.data.citizen_id);
+        activeId = response.data.citizen_id;
+        setCitizenId(activeId);
         auth?.patchUser?.({
           citizen_id: response.data.citizen_id,
           citizen_name: response.data.full_name,
         });
+      }
+      if (activeId) {
+        await persistPendingAadhaarDocument(activeId);
+        await persistPendingEducationDocuments(activeId);
+        await persistPendingIncomeDocument(activeId);
+        await persistPendingCasteDocument(activeId);
       }
       setSaveSuccessMsg(t("profile.draft_saved", "Draft saved successfully."));
       setTimeout(() => setSaveSuccessMsg(""), 4000);
@@ -1480,6 +1701,12 @@ export default function ProfilePage() {
             await citizenService.addEducation(activeId, rec);
           }
         }
+      }
+      if (activeId) {
+        await persistPendingAadhaarDocument(activeId);
+        await persistPendingEducationDocuments(activeId);
+        await persistPendingIncomeDocument(activeId);
+        await persistPendingCasteDocument(activeId);
       }
 
       setEditing(false);
@@ -1542,9 +1769,12 @@ export default function ProfilePage() {
             </div>
 
             <DocumentAutofillPanel
+              citizenId={citizenId}
+              aadhaarOnly
               onApplyFields={(fields) => {
                 setDraft((cur) => applyOcrFieldsToProfileDraft(cur, fields));
               }}
+              onStageDocument={(staged) => setPendingAadhaarDoc(staged)}
             />
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-x-5">
@@ -1752,6 +1982,29 @@ export default function ProfilePage() {
               )}
             </div>
 
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+              {["marksheet_10", "marksheet_12"].map((docType) => (
+                <DocumentAutofillPanel
+                  key={docType}
+                  citizenId={citizenId}
+                  aadhaarOnly={false}
+                  fixedDocType={docType}
+                  persistOcrDraft={false}
+                  onApplyFields={(fields, marksheetData) =>
+                    handleApplyMarksheet(docType, fields, marksheetData)
+                  }
+                  onStageDocument={(staged, stagedType) => {
+                    const type = staged?.doc_type || stagedType || docType;
+                    setPendingEducationDocs((prev) =>
+                      staged
+                        ? [...prev.filter((doc) => doc.doc_type !== type), staged]
+                        : prev.filter((doc) => doc.doc_type !== type)
+                    );
+                  }}
+                />
+              ))}
+            </div>
+
             {(isAddingEdu || editingEduRecord) && (
               <EducationRecordEditor
                 initialRecord={editingEduRecord}
@@ -1803,9 +2056,9 @@ export default function ProfilePage() {
                               Current Course
                             </Badge>
                           )}
-                          {d.result_status && (
-                            <Badge variant={d.result_status === "PASSED" ? "ok" : "neutral"}>
-                              {d.result_status}
+                          {(d.result_status || d.overall_result) && (
+                            <Badge variant={["PASSED", "PASS"].includes(d.result_status || d.overall_result) ? "ok" : "neutral"}>
+                              {d.result_status || d.overall_result}
                             </Badge>
                           )}
                         </div>
@@ -1856,6 +2109,8 @@ export default function ProfilePage() {
                               Year: <strong>{rec.passing_year}</strong>
                             </span>
                           )}
+                          {d.examination_month && <span>Exam month: <strong>{d.examination_month}</strong></span>}
+                          {d.seat_number && <span>Seat no.: <strong>{d.seat_number}</strong></span>}
                           {d.cgpa !== null && d.cgpa !== undefined && (
                             <span>
                               CGPA: <strong>{d.cgpa} / {d.cgpa_scale || 10}</strong>
@@ -1867,6 +2122,30 @@ export default function ProfilePage() {
                             </span>
                           )}
                         </div>
+                        {Array.isArray(d.subjects) && d.subjects.length > 0 && (
+                          <div className="mt-2 overflow-x-auto rounded border border-line">
+                            <table className="min-w-[420px] w-full text-xs text-left">
+                              <thead className="bg-paper text-ink-soft">
+                                <tr>
+                                  <th className="px-2 py-1.5">Subject</th>
+                                  <th className="px-2 py-1.5">Max marks</th>
+                                  <th className="px-2 py-1.5">Marks obtained</th>
+                                  <th className="px-2 py-1.5">Grade</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-line">
+                                {d.subjects.map((subject, subjectIndex) => (
+                                  <tr key={`${subject.subject_code || subject.subject_name}-${subjectIndex}`}>
+                                    <td className="px-2 py-1.5">{subject.subject_name || "—"}</td>
+                                    <td className="px-2 py-1.5">{subject.max_marks ?? "—"}</td>
+                                    <td className="px-2 py-1.5">{subject.total_marks ?? "—"}</td>
+                                    <td className="px-2 py-1.5">{subject.grade || "—"}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-2 self-end md:self-center">
@@ -2021,6 +2300,23 @@ export default function ProfilePage() {
                 <option value="true">{t("common.yes", "Yes")}</option>
               </Select>
             </div>
+
+            <DocumentAutofillPanel
+              citizenId={citizenId}
+              aadhaarOnly={false}
+              fixedDocType="income_certificate"
+              persistOcrDraft={false}
+              onApplyFields={(fields) => {
+                if (fields.annual_income !== null && fields.annual_income !== undefined && fields.annual_income !== "") {
+                  const amount = Number(String(fields.annual_income).replace(/[^\d.]/g, ""));
+                  if (Number.isFinite(amount)) {
+                    nested("financial", "annual_income", amount);
+                    setFieldErrors((prev) => ({ ...prev, annual_income: undefined }));
+                  }
+                }
+              }}
+              onStageDocument={(staged) => setPendingIncomeDoc(staged)}
+            />
           </section>
         );
 
@@ -2084,6 +2380,23 @@ export default function ProfilePage() {
                 ))}
               </Select>
             </div>
+
+            <DocumentAutofillPanel
+              citizenId={citizenId}
+              aadhaarOnly={false}
+              fixedDocType="caste_certificate"
+              persistOcrDraft={false}
+              onApplyFields={(fields) => {
+                const category = String(fields.social_category || "").trim().toUpperCase();
+                const normalizedCategory = category === "GEN" || category === "GENERAL"
+                  ? "OPEN"
+                  : category;
+                if (SOCIAL_CATEGORIES.some((option) => option.value === normalizedCategory)) {
+                  nested("demographic", "social_category", normalizedCategory);
+                }
+              }}
+              onStageDocument={(staged) => setPendingCasteDoc(staged)}
+            />
 
             {draft.demographic?.disability_status !== "NONE" && (
               <div className="mt-4 p-4 border border-line rounded-md bg-paper space-y-4">

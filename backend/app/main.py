@@ -5,7 +5,7 @@ FastAPI application entry point.
 from contextlib import asynccontextmanager
 import logging
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
@@ -82,14 +82,27 @@ app = FastAPI(
 # compresslevel=4 cuts zlib CPU ~2x vs Starlette's default level 9 with ~9.4x ratio.
 app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=4)
 
-# CORS middleware for frontend communication
+# CORS middleware for frontend communication (supports HttpOnly credentials)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "Accept-Language"],
 )
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    """Attach standard browser & API cache-prevention security headers."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(self), geolocation=()")
+    if request.url.path.startswith(("/api/v1/auth", "/api/v1/citizens", "/api/v1/documents")):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
 
 # Include API v1 router
 app.include_router(api_router, prefix="/api/v1")
@@ -97,7 +110,7 @@ app.include_router(api_router, prefix="/api/v1")
 
 @app.get("/health", tags=["Health"])
 async def health_check():
-    """Health check endpoint with Redis and database diagnostics."""
+    """Health check endpoint with Redis diagnostics (credentials redacted)."""
     redis_health = await cache_service.health()
     return {
         "status": "ok",

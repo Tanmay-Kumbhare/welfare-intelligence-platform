@@ -74,7 +74,7 @@ if not exist "%FRONTEND_DIR%\node_modules" (
 
 :: 3. Start Backend using virtual environment
 echo Starting Backend Server (FastAPI / Uvicorn on port 8000)...
-start "VidyaSetu - Backend" /D "%BACKEND_DIR%" cmd /k "call "%BACKEND_DIR%\venv\Scripts\activate.bat" && python -m uvicorn app.main:app --host 127.0.0.1 --port 8000"
+start "VidyaSetu - Backend" /D "%BACKEND_DIR%" cmd /k "call "%BACKEND_DIR%\venv\Scripts\activate.bat" && python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload"
 
 :: 4. Start Frontend
 echo Starting Frontend Server (Vite on port 5173)...

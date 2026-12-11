@@ -6,12 +6,14 @@ import {
   attachAuthHeaders,
   clearAuth,
   getToken,
+  hasActiveSession,
 } from "./auth";
 
 const API_URL = import.meta.env.VITE_API_URL || "/api/v1";
 
 const api = axios.create({
   baseURL: API_URL,
+  withCredentials: true,
   headers: {
     "Content-Type": "application/json",
   },
@@ -28,7 +30,9 @@ api.interceptors.response.use(
     const status = error?.response?.status;
     const url = error?.config?.url || "";
     const hadAuth = Boolean(
-      error?.config?.headers?.Authorization || error?.config?.headers?.authorization
+      error?.config?.headers?.Authorization ||
+        error?.config?.headers?.authorization ||
+        hasActiveSession()
     );
     if (status === 401 && hadAuth && !url.includes("/auth/logout")) {
       clearAuth();
@@ -41,6 +45,7 @@ api.interceptors.response.use(
 // requests never get polluted by a stale token.
 export const authApi = axios.create({
   baseURL: API_URL,
+  withCredentials: true,
   headers: {
     "Content-Type": "application/json",
   },

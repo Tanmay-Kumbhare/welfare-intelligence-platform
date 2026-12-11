@@ -19,6 +19,18 @@ services:
         sync: false
       - key: CORS_ORIGINS
         sync: false
+      - key: AUTH_SECRET_KEY
+        generateValue: true
+      - key: DOCUMENT_ENCRYPTION_KEY
+        generateValue: true
+      - key: DATA_ENCRYPTION_KEY
+        generateValue: true
+      - key: AUTH_COOKIE_SAMESITE
+        value: none
+      - key: AUTH_COOKIE_SECURE
+        value: "true"
+      - key: DB_SSL_REQUIRE_REMOTE
+        value: "true"
       - key: GOOGLE_API_KEY
         sync: false
       - key: GROQ_API_KEY
@@ -35,6 +47,14 @@ services:
         value: openai/gpt-oss-20b
       - key: RAG_EMBEDDING_MODEL
         value: BAAI/bge-small-en-v1.5
+      - key: TRANSLATION_ENABLED
+        value: "true"
+      - key: TRANSLATION_PROVIDER
+        value: llm_free
+      - key: TRANSLATION_DAILY_CHAR_LIMIT
+        value: "2000000"
+      - key: TRANSLATION_MONTHLY_CHAR_LIMIT
+        value: "10000000"
 
   - type: web
     name: vidyasetu-frontend

@@ -21,6 +21,7 @@ import os
 import shutil
 import subprocess
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -29,12 +30,24 @@ from PIL import Image, UnidentifiedImageError
 import pymupdf
 import pytesseract
 
+from app.auth.crypto import (
+    decrypt_file_bytes,
+    is_encrypted_blob,
+    mask_aadhaar_in_text,
+)
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 
 SUPPORTED_IMAGE_EXTS = {".png", ".jpg", ".jpeg"}
 SUPPORTED_DOC_EXTS = {".pdf"}.union(SUPPORTED_IMAGE_EXTS)
+
+
+def _extract_with_local_rapidocr(image_bytes: bytes) -> tuple[str, float]:
+    """Reuse the app's local RapidOCR implementation when Tesseract is unavailable."""
+    from app.services.rag_service import _extract_with_rapidocr
+
+    return _extract_with_rapidocr(image_bytes)
 
 
 @dataclass
@@ -155,14 +168,34 @@ class OCRService:
         has_sufficient_text = total_chars >= min_chars
         return has_sufficient_text, combined_text, pages_to_check
 
+    def _read_decrypted_file(self, file_path: Path, citizen_id: uuid.UUID | None = None) -> bytes:
+        """Read document bytes from disk, transparently decrypting AES-256-GCM envelopes."""
+        raw_bytes = file_path.read_bytes()
+        if not is_encrypted_blob(raw_bytes):
+            return raw_bytes
+
+        aad: bytes | None = None
+        if citizen_id is not None:
+            aad = f"citizen:{citizen_id}".encode("utf-8")
+        else:
+            try:
+                parent_uuid = uuid.UUID(file_path.parent.name)
+                aad = f"citizen:{parent_uuid}".encode("utf-8")
+            except ValueError:
+                aad = None
+        return decrypt_file_bytes(raw_bytes, aad=aad)
+
     def extract_text_from_pdf(
         self,
         file_path: Path,
         max_pages: Optional[int] = None,
         timeout: Optional[int] = None,
+        *,
+        file_bytes: Optional[bytes] = None,
+        citizen_id: Optional[uuid.UUID] = None,
     ) -> OCRResult:
         """
-        Extract text from a PDF file.
+        Extract text from a PDF file (or pre-decrypted bytes).
         Attempts native PyMuPDF extraction first. Falls back to page rendering + Tesseract OCR
         if the document appears scanned or lacks sufficient digital text.
         """
@@ -171,22 +204,40 @@ class OCRService:
         ocr_timeout = timeout or self.settings.OCR_TIMEOUT_SECONDS
         min_chars = self.settings.OCR_MIN_DIGITAL_TEXT_CHARS
 
-        if not file_path.is_file():
-            return OCRResult(
-                status="FAILED",
-                error_message="Document file not found on disk.",
-                processing_time_ms=(time.perf_counter() - start_time) * 1000,
-            )
+        if file_bytes is None:
+            if not file_path.is_file():
+                return OCRResult(
+                    status="FAILED",
+                    error_message="Document file not found on disk.",
+                    processing_time_ms=(time.perf_counter() - start_time) * 1000,
+                )
 
-        if file_path.stat().st_size == 0:
-            return OCRResult(
-                status="FAILED",
-                error_message="Document file is empty (0 bytes).",
-                processing_time_ms=(time.perf_counter() - start_time) * 1000,
-            )
+            if file_path.stat().st_size == 0:
+                return OCRResult(
+                    status="FAILED",
+                    error_message="Document file is empty (0 bytes).",
+                    processing_time_ms=(time.perf_counter() - start_time) * 1000,
+                )
+
+            try:
+                pdf_bytes = self._read_decrypted_file(file_path, citizen_id=citizen_id)
+            except Exception as e:
+                return OCRResult(
+                    status="FAILED",
+                    error_message=f"Failed to decrypt PDF document. ({e.__class__.__name__})",
+                    processing_time_ms=(time.perf_counter() - start_time) * 1000,
+                )
+        else:
+            if not file_bytes:
+                return OCRResult(
+                    status="FAILED",
+                    error_message="Document file is empty (0 bytes).",
+                    processing_time_ms=(time.perf_counter() - start_time) * 1000,
+                )
+            pdf_bytes = file_bytes
 
         try:
-            doc = pymupdf.open(file_path)
+            doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
         except Exception as e:
             return OCRResult(
                 status="FAILED",
@@ -218,31 +269,50 @@ class OCRService:
             )
 
             if has_digital:
+                masked_digital = mask_aadhaar_in_text(digital_text) or digital_text
                 elapsed_ms = (time.perf_counter() - start_time) * 1000
                 logger.info(
                     "Digital PDF text extracted: pages=%d/%d, chars=%d, duration=%.2fms",
                     processed_pages,
                     total_pages,
-                    len(digital_text),
+                    len(masked_digital),
                     elapsed_ms,
                 )
                 return OCRResult(
                     status="COMPLETED",
-                    extracted_text=digital_text,
+                    extracted_text=masked_digital,
                     engine_used="pymupdf_native",
                     page_count=processed_pages,
-                    char_count=len(digital_text),
+                    char_count=len(masked_digital),
                     processing_time_ms=elapsed_ms,
                 )
 
             # Strategy 2: Scanned PDF fallback via Tesseract OCR
             if not self.is_tesseract_installed():
+                rapid_texts: list[str] = []
+                for page_idx in range(min(total_pages, pages_limit)):
+                    pix = doc[page_idx].get_pixmap(dpi=220)
+                    try:
+                        page_text, _confidence = _extract_with_local_rapidocr(pix.tobytes("png"))
+                    except Exception:
+                        page_text = ""
+                    if page_text.strip():
+                        rapid_texts.append(page_text.strip())
+                rapid_text = mask_aadhaar_in_text("\n\n".join(rapid_texts)) or ""
+                if rapid_text:
+                    return OCRResult(
+                        status="COMPLETED",
+                        extracted_text=rapid_text,
+                        engine_used="rapidocr_onnxruntime",
+                        page_count=min(total_pages, pages_limit),
+                        char_count=len(rapid_text),
+                        processing_time_ms=(time.perf_counter() - start_time) * 1000,
+                    )
                 return OCRResult(
                     status="FAILED",
                     error_message=(
-                        "Scanned PDF contains no digital text and requires Tesseract OCR engine, "
-                        "which is not installed or configured on the server. "
-                        "Please configure TESSERACT_CMD in backend/.env."
+                        "Scanned PDF text could not be read: neither the local RapidOCR fallback nor "
+                        "Tesseract OCR is available. Configure TESSERACT_CMD in backend/.env."
                     ),
                     page_count=processed_pages,
                     processing_time_ms=(time.perf_counter() - start_time) * 1000,
@@ -301,7 +371,7 @@ class OCRService:
                         processing_time_ms=(time.perf_counter() - start_time) * 1000,
                     )
 
-            combined_ocr = "\n\n".join(rendered_texts).strip()
+            combined_ocr = mask_aadhaar_in_text("\n\n".join(rendered_texts).strip()) or ""
             elapsed_ms = (time.perf_counter() - start_time) * 1000
 
             if not combined_ocr:
@@ -335,33 +405,54 @@ class OCRService:
         self,
         file_path: Path,
         timeout: Optional[int] = None,
+        *,
+        file_bytes: Optional[bytes] = None,
+        citizen_id: Optional[uuid.UUID] = None,
     ) -> OCRResult:
         """
         Extract text from an image file (PNG, JPG, JPEG) using Pillow preprocessing
-        and Tesseract OCR.
+        and Tesseract OCR. Supports encrypted-at-rest files and in-memory bytes.
         """
         start_time = time.perf_counter()
         ocr_timeout = timeout or self.settings.OCR_TIMEOUT_SECONDS
 
-        if not file_path.is_file():
-            return OCRResult(
-                status="FAILED",
-                error_message="Document file not found on disk.",
-                processing_time_ms=(time.perf_counter() - start_time) * 1000,
-            )
+        if file_bytes is None:
+            if not file_path.is_file():
+                return OCRResult(
+                    status="FAILED",
+                    error_message="Document file not found on disk.",
+                    processing_time_ms=(time.perf_counter() - start_time) * 1000,
+                )
 
-        if file_path.stat().st_size == 0:
-            return OCRResult(
-                status="FAILED",
-                error_message="Document file is empty (0 bytes).",
-                processing_time_ms=(time.perf_counter() - start_time) * 1000,
-            )
+            if file_path.stat().st_size == 0:
+                return OCRResult(
+                    status="FAILED",
+                    error_message="Document file is empty (0 bytes).",
+                    processing_time_ms=(time.perf_counter() - start_time) * 1000,
+                )
 
-        # Validate and open image
+            try:
+                img_bytes = self._read_decrypted_file(file_path, citizen_id=citizen_id)
+            except Exception as e:
+                return OCRResult(
+                    status="FAILED",
+                    error_message=f"Failed to decrypt image document. ({e.__class__.__name__})",
+                    processing_time_ms=(time.perf_counter() - start_time) * 1000,
+                )
+        else:
+            if not file_bytes:
+                return OCRResult(
+                    status="FAILED",
+                    error_message="Document file is empty (0 bytes).",
+                    processing_time_ms=(time.perf_counter() - start_time) * 1000,
+                )
+            img_bytes = file_bytes
+
+        # Validate and open image from decrypted memory buffer
         try:
-            with Image.open(file_path) as test_img:
+            with Image.open(io.BytesIO(img_bytes)) as test_img:
                 test_img.verify()
-            img = Image.open(file_path)
+            img = Image.open(io.BytesIO(img_bytes))
         except (UnidentifiedImageError, OSError, ValueError) as e:
             return OCRResult(
                 status="FAILED",
@@ -370,12 +461,25 @@ class OCRService:
             )
 
         if not self.is_tesseract_installed():
+            try:
+                rapid_text, _confidence = _extract_with_local_rapidocr(img_bytes)
+            except Exception:
+                rapid_text = ""
+            rapid_text = mask_aadhaar_in_text(rapid_text.strip()) or ""
+            if rapid_text:
+                return OCRResult(
+                    status="COMPLETED",
+                    extracted_text=rapid_text,
+                    engine_used="rapidocr_onnxruntime",
+                    page_count=1,
+                    char_count=len(rapid_text),
+                    processing_time_ms=(time.perf_counter() - start_time) * 1000,
+                )
             return OCRResult(
                 status="FAILED",
                 error_message=(
-                    "Image text extraction requires Tesseract OCR engine, "
-                    "which is not installed or configured on the server. "
-                    "Please configure TESSERACT_CMD in backend/.env."
+                    "Image text extraction failed with local RapidOCR, and Tesseract OCR is not "
+                    "installed or configured. Please configure TESSERACT_CMD in backend/.env."
                 ),
                 processing_time_ms=(time.perf_counter() - start_time) * 1000,
             )
@@ -392,7 +496,7 @@ class OCRService:
             extracted = pytesseract.image_to_string(
                 gray_img, lang=self.get_ocr_languages(), timeout=ocr_timeout
             )
-            clean_text = (extracted or "").strip()
+            clean_text = mask_aadhaar_in_text((extracted or "").strip()) or ""
             elapsed_ms = (time.perf_counter() - start_time) * 1000
 
             if not clean_text:
@@ -446,11 +550,15 @@ class OCRService:
         content_type: Optional[str] = None,
         max_pages: Optional[int] = None,
         timeout: Optional[int] = None,
+        *,
+        file_bytes: Optional[bytes] = None,
+        citizen_id: Optional[uuid.UUID] = None,
     ) -> OCRResult:
         """
         Dispatches text extraction according to the file extension or MIME content-type.
+        Supports both encrypted file paths and pre-decrypted byte streams.
         """
-        if not file_path.is_file():
+        if file_bytes is None and not file_path.is_file():
             return OCRResult(
                 status="FAILED",
                 error_message="Physical document file does not exist on disk.",
@@ -459,9 +567,20 @@ class OCRService:
         ext = file_path.suffix.lower()
 
         if ext == ".pdf" or content_type == "application/pdf":
-            return self.extract_text_from_pdf(file_path, max_pages=max_pages, timeout=timeout)
+            return self.extract_text_from_pdf(
+                file_path,
+                max_pages=max_pages,
+                timeout=timeout,
+                file_bytes=file_bytes,
+                citizen_id=citizen_id,
+            )
         elif ext in SUPPORTED_IMAGE_EXTS or (content_type and content_type.startswith("image/")):
-            return self.extract_text_from_image(file_path, timeout=timeout)
+            return self.extract_text_from_image(
+                file_path,
+                timeout=timeout,
+                file_bytes=file_bytes,
+                citizen_id=citizen_id,
+            )
         else:
             return OCRResult(
                 status="FAILED",

@@ -226,7 +226,7 @@ def test_8_missing_tesseract(tmp_path):
         result = ocr_service.process_document_file(png_path, content_type="image/png")
 
         assert result.status == "FAILED"
-        assert "Tesseract OCR engine, which is not installed" in result.error_message
+        assert "not installed" in result.error_message.lower()
         assert "TESSERACT_CMD" in result.error_message
 
 

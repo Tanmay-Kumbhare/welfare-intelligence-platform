@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import Depends, Header, HTTPException
+from fastapi import Cookie, Depends, Header, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -23,22 +23,31 @@ from app.services.auth_service import (
 )
 
 
+def _resolve_request_token(
+    authorization: str | None,
+    session_cookie: str | None,
+) -> str | None:
+    if isinstance(authorization, str) and authorization.strip():
+        raw = authorization.strip()
+        return raw[7:].strip() if raw.lower().startswith("bearer ") else raw
+    if isinstance(session_cookie, str) and session_cookie.strip():
+        return session_cookie.strip()
+    return None
+
+
 async def get_authenticated_user(
     authorization: str | None = Header(None, description="Bearer token"),
     db: AsyncSession = Depends(get_db),
+    session_cookie: str | None = Cookie(default=None, alias="vidyasetu_session"),
 ) -> UserAccount:
-    """Resolve the request's bearer token to a UserAccount or raise 401."""
-    if not authorization:
+    """Resolve the request's Bearer header or HttpOnly session cookie to a UserAccount or raise 401."""
+    token = _resolve_request_token(authorization, session_cookie)
+    if not token:
         raise HTTPException(
             status_code=401,
             detail="Not authenticated",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    token = (
-        authorization.removeprefix("Bearer ")
-        if authorization.startswith("Bearer ")
-        else authorization
-    )
     service = AuthService(db)
     try:
         return await service.get_authenticated_user(token)
@@ -53,15 +62,21 @@ async def get_authenticated_user(
 async def get_optional_user(
     authorization: str | None = Header(None, description="Bearer token"),
     db: AsyncSession = Depends(get_db),
+    session_cookie: str | None = Cookie(default=None, alias="vidyasetu_session"),
 ) -> UserAccount | None:
-    """Resolve the bearer token when one is present, else None (anonymous).
+    """Resolve the bearer token or cookie when present, else None (anonymous).
 
     A present-but-invalid token still raises 401 — anonymous fallback is
     never used to bypass a rejected credential.
     """
-    if not authorization:
+    token = _resolve_request_token(authorization, session_cookie)
+    if not token:
         return None
-    return await get_authenticated_user(authorization=authorization, db=db)
+    return await get_authenticated_user(
+        authorization=f"Bearer {token}",
+        db=db,
+        session_cookie=None,
+    )
 
 
 async def require_same_citizen(

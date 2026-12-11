@@ -440,7 +440,8 @@ def test_frontend_and_backend_ui_catalog_strict_parity():
 
 def test_indictrans2_default_provider_and_13_language_flores_mappings():
     default_settings = Settings(
-        DATABASE_URL="postgresql+asyncpg://postgres:postgres@localhost:5432/postgres"
+        _env_file=None,
+        DATABASE_URL="postgresql+asyncpg://postgres:postgres@localhost:5432/postgres",
     )
     assert default_settings.TRANSLATION_PROVIDER == "indictrans2"
     assert default_settings.INDICTRANS2_MODEL_ID == "ai4bharat/indictrans2-en-indic-dist-200M"
@@ -450,6 +451,12 @@ def test_indictrans2_default_provider_and_13_language_flores_mappings():
     provider = build_translation_provider(default_settings)
     assert isinstance(provider, IndicTrans2TranslationProvider)
     assert provider.name == "indictrans2"
+
+    # Zero-RAM free Gemini/Groq provider is selectable via TRANSLATION_PROVIDER=llm_free
+    llm_settings = _test_settings(TRANSLATION_PROVIDER="llm_free", GOOGLE_API_KEY="g-test", GROQ_API_KEY="q-test")
+    llm_provider = build_translation_provider(llm_settings)
+    assert llm_provider.name == "llm_free"
+    assert llm_provider.is_configured is True
 
     # Optional legacy Google Cloud provider remains selectable
     cloud_provider = build_translation_provider(
@@ -739,3 +746,57 @@ async def test_batch_sqlite_cache_hit_when_redis_unavailable(monkeypatch, tmp_pa
     assert cold["cache_misses"] == 0
     assert cold["translations"]["nav.home"] == "hi:Home"
     assert cold["translations"]["nav.explore_schemes"] == "hi:Explore Schemes"
+
+
+@pytest.mark.asyncio
+async def test_llm_free_provider_gemini_primary_groq_fallback_and_placeholders():
+    from app.services.translation_service import GeminiGroqTranslationProvider
+
+    seen_hosts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_hosts.append(request.url.host)
+        body = json.loads(request.content.decode("utf-8"))
+        if "generativelanguage.googleapis.com" in request.url.host:
+            return httpx.Response(503, json={"error": "overloaded"})
+        prompt_text = body["messages"][1]["content"]
+        items = json.loads(prompt_text)["items"]
+        out = []
+        for item in items:
+            if "{name}" in item:
+                out.append("नमस्ते {name}")
+            else:
+                out.append(f"HI:{item}")
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": json.dumps({"translations": out})}}]},
+        )
+
+    transport = httpx.MockTransport(handler)
+    provider = GeminiGroqTranslationProvider(
+        google_api_key="gem-key",
+        groq_api_key="groq-key",
+        transport=transport,
+    )
+    assert provider.is_configured is True
+
+    service = TranslationService(
+        db=None,
+        settings=_test_settings(TRANSLATION_PROVIDER="llm_free"),
+        provider=provider,
+    )
+    res = await service.resolve_translations(
+        target_lang="hi",
+        keys=["nav.home", "dash.welcome_back"],
+        scheme_ids=[],
+        include_all_active_schemes=False,
+        form_code=None,
+        client_key="127.0.0.1",
+    )
+
+    assert res["provider"] == "llm_free"
+    assert res["fallback_used"] is False
+    assert res["translations"]["nav.home"] == "HI:Home"
+    assert "{name}" in res["translations"]["dash.welcome_back"]
+    assert "generativelanguage.googleapis.com" in seen_hosts
+    assert "api.groq.com" in seen_hosts

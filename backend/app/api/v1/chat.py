@@ -17,6 +17,7 @@ from app.api.v1.deps import require_admin, require_same_citizen
 from app.config import get_settings
 from app.database import checkpoint_managed_session, get_db, release_managed_session
 from app.models.auth import UserAccount
+from app.services.auth_service import AuthService
 from app.services.rag_service import (
     extract_text_from_upload,
     generate_chat_response,
@@ -26,6 +27,7 @@ from app.utils.async_offload import ConcurrencyLimitExceededError
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 _ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
 
@@ -81,8 +83,24 @@ async def _resolve_chat_citizen_id(
         return requested_id
 
     if current_user is not None:
-        return getattr(current_user, "citizen_id", None)
+        citizen_id = getattr(current_user, "citizen_id", None)
+        if citizen_id is not None:
+            return citizen_id
+        citizen = await AuthService(db).get_citizen_for_user(current_user)
+        return citizen.citizen_id if citizen is not None else None
     return None
+
+
+def _has_valid_upload_signature(ext: str, data: bytes) -> bool:
+    if ext == ".pdf":
+        return data.startswith(b"%PDF-")
+    if ext == ".png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext in (".jpg", ".jpeg"):
+        return data.startswith(b"\xff\xd8\xff")
+    if ext == ".webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    return False
 
 
 @router.post("", response_model=ChatResponse)
@@ -114,12 +132,12 @@ async def chat_with_assistant(
             detail=str(exc),
             headers={"Retry-After": "2"},
         ) from exc
-    except Exception as exc:
+    except Exception:
         logger.exception("Assistant chat request failed")
         raise HTTPException(
             status_code=503,
             detail="Assistant temporarily unavailable. Please try again later.",
-        ) from exc
+        ) from None
 
 
 @router.post("/upload", response_model=ChatResponse)
@@ -146,6 +164,11 @@ async def chat_with_document(
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
     if len(file_bytes) > settings.MAX_DOCUMENT_FILE_SIZE_BYTES:
         raise HTTPException(status_code=413, detail="File exceeds 10 MB limit.")
+    if not _has_valid_upload_signature(ext, file_bytes):
+        raise HTTPException(
+            status_code=400,
+            detail=f"File signature does not match extension '{ext}'.",
+        )
 
     resolved_citizen_id = await _resolve_chat_citizen_id(citizen_id, current_user, db)
 
@@ -192,12 +215,12 @@ async def chat_with_document(
             detail=str(exc),
             headers={"Retry-After": "2"},
         ) from exc
-    except Exception as exc:
+    except Exception:
         logger.exception("Chat document processing failed")
         raise HTTPException(
             status_code=503,
             detail="Could not process the uploaded document right now. Please try again later.",
-        ) from exc
+        ) from None
 
 
 @router.post("/sync")

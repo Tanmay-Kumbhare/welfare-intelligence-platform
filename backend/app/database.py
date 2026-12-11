@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import time as _time
 from typing import Any, AsyncGenerator
+from urllib.parse import urlparse
 
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import (
@@ -56,15 +57,34 @@ def session_has_uncommitted_writes(db: Any) -> bool:
 
 settings = get_settings()
 
+_LOCAL_DB_HOSTS = {"localhost", "127.0.0.1", "::1", "db", "host.docker.internal"}
+
+
+def _build_connect_args(url: str) -> dict[str, Any]:
+    """Require TLS when connecting asyncpg to non-local PostgreSQL (e.g. Supabase)."""
+    if not getattr(settings, "DB_SSL_REQUIRE_REMOTE", True):
+        return {}
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if not host or host in _LOCAL_DB_HOSTS:
+        return {}
+    if "ssl=" in url or "sslmode=" in url:
+        return {}
+    return {"ssl": "require"}
+
+
 # ------------------------------------------------------------------
 # Engine
 # ------------------------------------------------------------------
 # Under test mode (TESTING=1 / APP_ENV=test), NullPool prevents cross-loop
 # asyncpg connection reuse across TestClient and pytest-asyncio event loops.
+_connect_args = _build_connect_args(settings.DATABASE_URL)
+
 if settings.is_testing:
     engine = create_async_engine(
         settings.DATABASE_URL,
         poolclass=NullPool,
+        connect_args=_connect_args,
         echo=False,
     )
 else:
@@ -75,6 +95,7 @@ else:
         pool_size=settings.DB_POOL_SIZE,
         max_overflow=settings.DB_MAX_OVERFLOW,
         pool_pre_ping=True,
+        connect_args=_connect_args,
         echo=settings.SQL_ECHO,
     )
 

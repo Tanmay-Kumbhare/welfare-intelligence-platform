@@ -10,14 +10,14 @@ export default function Input({
   return (
     <div className={`mb-5 ${error ? "" : ""}`}>
       {label && (
-        <label htmlFor={id} className="block text-[13px] font-medium text-ink mb-1.5">
+        <label htmlFor={id} className="block text-[0.8125rem] font-medium text-ink mb-1.5">
           {label}
           {required && <span className="text-excl-ink"> *</span>}
         </label>
       )}
       <input
         id={id}
-        className={`w-full h-[42px] font-sans text-sm px-3 py-2 bg-white text-ink border rounded-sm focus:outline-2 focus:outline-accent focus:outline-offset-1 ${
+        className={`w-full h-[2.625rem] font-sans text-sm px-3 py-2 bg-white text-ink border rounded-sm focus:outline-2 focus:outline-accent focus:outline-offset-1 ${
           error ? "border-excl-ink" : "border-line"
         } ${className}`}
         aria-invalid={!!error}
@@ -30,7 +30,7 @@ export default function Input({
         </p>
       )}
       {error && (
-        <p id={`${id}-error`} className="text-[13px] text-excl-ink mt-1.5">
+        <p id={`${id}-error`} className="text-[0.8125rem] text-excl-ink mt-1.5">
           {error}
         </p>
       )}

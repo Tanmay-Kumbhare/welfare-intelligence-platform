@@ -4,6 +4,7 @@ from sqlalchemy import String, Integer, DateTime, ForeignKey, Text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.auth.crypto import EncryptedSensitiveJSONB, EncryptedText
 from app.database import Base
 
 
@@ -37,9 +38,11 @@ class CitizenDocument(Base):
     storage_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     file_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
-    # OCR extraction fields (Phase 2)
+    # OCR extraction fields (Phase 2) — encrypted at rest (AES-256-GCM)
     # NOT_PROCESSED | PROCESSING | COMPLETED | FAILED
-    extracted_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    extracted_text: Mapped[str | None] = mapped_column(
+        EncryptedText(context="doc_ocr_text"), nullable=True
+    )
     ocr_status: Mapped[str] = mapped_column(
         String(50), default="NOT_PROCESSED", server_default="NOT_PROCESSED"
     )
@@ -48,9 +51,11 @@ class CitizenDocument(Base):
         DateTime(timezone=True), nullable=True
     )
 
-    # Structured data extraction fields
+    # Phase 3: Structured Data Extraction fields (sensitive IDs encrypted + Aadhaar masked)
     # NOT_PROCESSED | PROCESSING | COMPLETED | FAILED
-    extracted_data: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    extracted_data: Mapped[dict | None] = mapped_column(
+        EncryptedSensitiveJSONB, nullable=True
+    )
     extraction_status: Mapped[str] = mapped_column(
         String(50), default="NOT_PROCESSED", server_default="NOT_PROCESSED"
     )

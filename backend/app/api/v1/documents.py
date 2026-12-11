@@ -8,11 +8,11 @@ import time
 import uuid
 from typing import Any
 from pydantic import BaseModel
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import get_authenticated_user, require_same_citizen
+from app.auth.crypto import decrypt_file_bytes, is_encrypted_blob
 from app.cache import cache_service
 from app.config import get_settings
 from app.database import get_db, release_read_only_session
@@ -87,13 +87,25 @@ async def _enforce_ocr_preview_rate_limit(actor_key: str) -> None:
         bucket.append(now)
 
 
+def _has_valid_preview_signature(ext: str, data: bytes) -> bool:
+    if ext == ".pdf":
+        return data.startswith(b"%PDF-")
+    if ext == ".png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext in (".jpg", ".jpeg"):
+        return data.startswith(b"\xff\xd8\xff")
+    if ext == ".webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    return False
+
+
 @router.post("/ocr-preview")
 async def ocr_preview_for_profile(
     file: UploadFile = File(...),
     doc_type: str = Form(default="auto"),
     user: UserAccount = Depends(get_authenticated_user),
 ) -> Any:
-    """Stateless OCR + structured field extraction for auto-filling /profile."""
+    """Authenticated stateless OCR + structured field extraction for auto-filling /profile."""
     settings = get_settings()
     filename = file.filename or "document"
     ext = Path(filename).suffix.lower()
@@ -108,6 +120,11 @@ async def ocr_preview_for_profile(
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
     if len(file_bytes) > settings.MAX_DOCUMENT_FILE_SIZE_BYTES:
         raise HTTPException(status_code=413, detail="File exceeds 10 MB limit.")
+    if not _has_valid_preview_signature(ext, file_bytes):
+        raise HTTPException(
+            status_code=400,
+            detail=f"File signature does not match file extension '{ext}'.",
+        )
 
     if isinstance(user, UserAccount):
         await _enforce_ocr_preview_rate_limit(str(user.user_id))
@@ -243,6 +260,7 @@ async def _trigger_document_ocr_for_doc(
                 ocr_service.process_document_file,
                 file_path,
                 content_type=content_type,
+                citizen_id=doc.citizen_id,
             )
 
             doc.ocr_status = result.status
@@ -653,15 +671,38 @@ async def delete_document(
     return {"status": "deleted"}
 
 
+def _decrypted_document_response(
+    file_path: Path,
+    content_type: str,
+    filename: str,
+    disposition: str,
+    citizen_id: uuid.UUID,
+) -> Response:
+    raw_bytes = file_path.read_bytes()
+    plain_bytes = (
+        decrypt_file_bytes(raw_bytes, aad=f"citizen:{citizen_id}".encode("utf-8"))
+        if is_encrypted_blob(raw_bytes)
+        else raw_bytes
+    )
+    return Response(
+        content=plain_bytes,
+        media_type=content_type,
+        headers={
+            "Content-Disposition": f'{disposition}; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @router.get("/{document_id}")
 async def get_document_file(
     document_id: uuid.UUID,
     disposition: str = Query("inline", pattern="^(inline|attachment)$"),
     db: AsyncSession = Depends(get_db),
     user: UserAccount = Depends(get_authenticated_user),
-) -> FileResponse:
+) -> Response:
     """
-    Securely retrieve and stream an uploaded document file by document ID.
+    Securely retrieve, decrypt in memory, and stream an uploaded document file by document ID.
     Only the document owner or an authorized administrator may access the file.
     """
     doc_service = DocumentService(db)
@@ -678,12 +719,12 @@ async def get_document_file(
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Document file not found")
 
-    return FileResponse(
-        path=file_path,
-        media_type=content_type,
-        filename=filename,
-        content_disposition_type=disposition,
-    )
+    try:
+        return _decrypted_document_response(
+            file_path, content_type, filename, disposition, doc.citizen_id
+        )
+    except ValueError:
+        raise HTTPException(status_code=500, detail="Document decryption failed")
 
 
 # ---------------------------------------------------------------------------
@@ -744,9 +785,9 @@ async def get_citizen_document_file(
     disposition: str = Query("inline", pattern="^(inline|attachment)$"),
     db: AsyncSession = Depends(get_db),
     user: UserAccount = Depends(get_authenticated_user),
-) -> FileResponse:
+) -> Response:
     """
-    Securely retrieve and stream an uploaded document file scoped to a citizen profile.
+    Securely retrieve, decrypt in memory, and stream an uploaded document file scoped to a citizen profile.
     Only the document owner or an authorized administrator may access the file.
     """
     await require_same_citizen(user, citizen_id, db)
@@ -763,9 +804,9 @@ async def get_citizen_document_file(
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Document file not found")
 
-    return FileResponse(
-        path=file_path,
-        media_type=content_type,
-        filename=filename,
-        content_disposition_type=disposition,
-    )
+    try:
+        return _decrypted_document_response(
+            file_path, content_type, filename, disposition, citizen_id
+        )
+    except ValueError:
+        raise HTTPException(status_code=500, detail="Document decryption failed")

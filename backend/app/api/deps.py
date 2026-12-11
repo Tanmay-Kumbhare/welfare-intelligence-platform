@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Cookie, Depends, Header, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -18,13 +18,18 @@ from app.services.auth_service import (
 )
 
 
-def _extract_bearer_token(authorization: str | None) -> str | None:
-    if not authorization:
-        return None
-    trimmed = authorization.strip()
-    if trimmed.lower().startswith("bearer "):
-        return trimmed[7:].strip()
-    return trimmed
+def _extract_bearer_token(
+    authorization: str | None,
+    session_cookie: str | None = None,
+) -> str | None:
+    if isinstance(authorization, str) and authorization.strip():
+        trimmed = authorization.strip()
+        if trimmed.lower().startswith("bearer "):
+            return trimmed[7:].strip()
+        return trimmed
+    if isinstance(session_cookie, str) and session_cookie.strip():
+        return session_cookie.strip()
+    return None
 
 
 async def _resolve_current_user(
@@ -32,8 +37,9 @@ async def _resolve_current_user(
     db: AsyncSession,
     *,
     load_roles: bool,
+    session_cookie: str | None = None,
 ) -> UserAccount:
-    token = _extract_bearer_token(authorization)
+    token = _extract_bearer_token(authorization, session_cookie)
     if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -57,33 +63,40 @@ async def _resolve_current_user(
 async def get_current_user(
     authorization: str | None = Header(None, description="Bearer <session_token>"),
     db: AsyncSession = Depends(get_db),
+    session_cookie: str | None = Cookie(default=None, alias="vidyasetu_session"),
 ) -> UserAccount:
     """
-    Standard dependency resolving the authenticated UserAccount from the session token.
-    Raises 401 if missing, invalid, or expired.
+    Standard dependency resolving the authenticated UserAccount from the Bearer
+    header or HttpOnly session cookie. Raises 401 if missing, invalid, or expired.
     """
-    return await _resolve_current_user(authorization, db, load_roles=True)
+    return await _resolve_current_user(
+        authorization, db, load_roles=True, session_cookie=session_cookie
+    )
 
 
 async def get_current_user_light(
     authorization: str | None = Header(None, description="Bearer <session_token>"),
     db: AsyncSession = Depends(get_db),
+    session_cookie: str | None = Cookie(default=None, alias="vidyasetu_session"),
 ) -> UserAccount:
     """
     Lightweight dependency resolving UserAccount without eagerly loading roles.
     For identity endpoints (e.g., GET /auth/me) that do not inspect roles.
     """
-    return await _resolve_current_user(authorization, db, load_roles=False)
+    return await _resolve_current_user(
+        authorization, db, load_roles=False, session_cookie=session_cookie
+    )
 
 
 async def get_current_user_optional(
     authorization: Optional[str] = Header(None, description="Optional Bearer <session_token>"),
     db: AsyncSession = Depends(get_db),
+    session_cookie: str | None = Cookie(default=None, alias="vidyasetu_session"),
 ) -> Optional[UserAccount]:
     """
     Optional user dependency. Returns None if unauthenticated instead of raising 401.
     """
-    token = _extract_bearer_token(authorization)
+    token = _extract_bearer_token(authorization, session_cookie)
     if not token:
         return None
 

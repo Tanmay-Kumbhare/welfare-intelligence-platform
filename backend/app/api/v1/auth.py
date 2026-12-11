@@ -23,7 +23,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Query, Response, status
 from pydantic import BaseModel, EmailStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -44,11 +44,14 @@ from app.auth.oauth import (
     store_pkce_verifier,
     verify_oauth_state,
 )
+from app.auth.session import enforce_auth_rate_limit
 from app.cache import defer_admin_stats_invalidation
+from app.config import get_settings
 from app.database import get_db, release_read_only_session
 from app.models.auth import UserAccount
 from app.schemas.citizen import CitizenCreate
 from app.services.auth_service import (
+    DEFAULT_SESSION_TTL_HOURS,
     AuthService,
     AuthServiceError,
     InvalidCredentialsError,
@@ -110,13 +113,54 @@ def _citizen_body_from_create(citizen_create: CitizenCreate) -> dict:
     }
 
 
+def _set_session_cookie(response: Response, token: str) -> None:
+    """Issue HttpOnly session cookie (Secure in production, configurable SameSite)."""
+    settings = get_settings()
+    secure = (
+        settings.AUTH_COOKIE_SECURE
+        if settings.AUTH_COOKIE_SECURE is not None
+        else (not settings.is_development and not settings.is_testing)
+    )
+    response.set_cookie(
+        key=settings.AUTH_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=bool(secure),
+        samesite=settings.AUTH_COOKIE_SAMESITE,
+        max_age=int(DEFAULT_SESSION_TTL_HOURS * 3600),
+        path="/",
+    )
+
+
+def _clear_session_cookie(response: Response) -> None:
+    settings = get_settings()
+    secure = (
+        settings.AUTH_COOKIE_SECURE
+        if settings.AUTH_COOKIE_SECURE is not None
+        else (not settings.is_development and not settings.is_testing)
+    )
+    response.delete_cookie(
+        key=settings.AUTH_COOKIE_NAME,
+        httponly=True,
+        secure=bool(secure),
+        samesite=settings.AUTH_COOKIE_SAMESITE,
+        path="/",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Email & Password Flow
 # ---------------------------------------------------------------------------
 
-@router.post("/register", status_code=status.HTTP_201_CREATED, response_model=TokenResponse)
+@router.post(
+    "/register",
+    status_code=status.HTTP_201_CREATED,
+    response_model=TokenResponse,
+    dependencies=[Depends(enforce_auth_rate_limit)],
+)
 async def register(
     body: RegisterRequest,
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     service = AuthService(db)
@@ -131,6 +175,7 @@ async def register(
 
     user, token, roles = await service.login(body.email, body.password)
     defer_admin_stats_invalidation(db)
+    _set_session_cookie(response, token)
     return TokenResponse(
         token=token,
         user_id=user.user_id,
@@ -139,9 +184,14 @@ async def register(
     )
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post(
+    "/login",
+    response_model=TokenResponse,
+    dependencies=[Depends(enforce_auth_rate_limit)],
+)
 async def login(
     body: LoginRequest,
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     service = AuthService(db)
@@ -150,6 +200,7 @@ async def login(
     except InvalidCredentialsError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
+    _set_session_cookie(response, token)
     return TokenResponse(
         token=token,
         user_id=user.user_id,
@@ -178,9 +229,14 @@ async def google_auth_url(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
-@router.post("/google/callback", response_model=TokenResponse)
+@router.post(
+    "/google/callback",
+    response_model=TokenResponse,
+    dependencies=[Depends(enforce_auth_rate_limit)],
+)
 async def google_callback(
     body: OAuthCallbackRequest,
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Handle Google OAuth code exchange, verify ID token, and create application session."""
@@ -217,6 +273,7 @@ async def google_callback(
 
     roles = await service.get_roles_for_user(user)
     defer_admin_stats_invalidation(db)
+    _set_session_cookie(response, token)
     return TokenResponse(
         token=token,
         user_id=user.user_id,
@@ -245,9 +302,14 @@ async def digilocker_auth_url(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
-@router.post("/digilocker/callback", response_model=TokenResponse)
+@router.post(
+    "/digilocker/callback",
+    response_model=TokenResponse,
+    dependencies=[Depends(enforce_auth_rate_limit)],
+)
 async def digilocker_callback(
     body: OAuthCallbackRequest,
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Handle DigiLocker OAuth code exchange, verify user details, and create application session."""
@@ -297,6 +359,7 @@ async def digilocker_callback(
 
     roles = await service.get_roles_for_user(user)
     defer_admin_stats_invalidation(db)
+    _set_session_cookie(response, token)
     return TokenResponse(
         token=token,
         user_id=user.user_id,
@@ -330,12 +393,15 @@ async def me(
 
 @router.post("/logout", response_model=None)
 async def logout(
-    authorization: str = Header(..., description="Bearer token to invalidate"),
+    response: Response,
+    authorization: str | None = Header(None, description="Bearer token to invalidate"),
+    session_cookie: str | None = Cookie(default=None, alias="vidyasetu_session"),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Invalidate current session token."""
-    token = _extract_bearer_token(authorization)
+    """Invalidate current session token (header or HttpOnly cookie) and clear cookie."""
+    token = _extract_bearer_token(authorization, session_cookie)
     if token:
         service = AuthService(db)
         await service.logout(token)
+    _clear_session_cookie(response)
     return {"ok": True}

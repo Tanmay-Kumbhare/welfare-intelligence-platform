@@ -123,7 +123,7 @@ describe("Phase 4C P1D-B — Route Lazy Loading, Guards & Error Boundary", () =>
     render(<App />);
 
     expect(
-      await screen.findByRole("heading", { name: /Know exactly why, not just whether/i })
+      await screen.findByRole("heading", { name: /Discover government schemes that are right for you/i })
     ).toBeInTheDocument();
     expect(authService.me).not.toHaveBeenCalled();
     expect(adminService.stats).not.toHaveBeenCalled();

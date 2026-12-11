@@ -14,6 +14,7 @@ import {
   clearAuth,
   getToken,
   getUser,
+  hasActiveSession,
   mergeUserWithMe,
   saveToken,
   saveUser,
@@ -36,7 +37,7 @@ function hasHydratedCitizen(user) {
 }
 
 function purgeOrphanedStorageIfMissingToken() {
-  if (getToken()) return false;
+  if (hasActiveSession()) return false;
   if (getUser()) {
     clearAuth();
   } else {
@@ -46,9 +47,10 @@ function purgeOrphanedStorageIfMissingToken() {
 }
 
 export function AuthProvider({ children }) {
+  const initialSession = hasActiveSession();
   const initialToken = getToken();
   const [authState, setAuthState] = useState(() => {
-    if (!initialToken) {
+    if (!initialSession) {
       purgeOrphanedStorageIfMissingToken();
       return { status: "guest", user: null, error: null };
     }
@@ -62,8 +64,7 @@ export function AuthProvider({ children }) {
   authStateRef.current = authState;
 
   const verifySession = useCallback(async ({ force = false, throwOnTransientError = false } = {}) => {
-    const token = getToken();
-    if (!token) {
+    if (!hasActiveSession()) {
       verifySeqRef.current += 1;
       inFlightVerifyRef.current = null;
       activeTokenRef.current = null;
@@ -71,6 +72,7 @@ export function AuthProvider({ children }) {
       setAuthState({ status: "guest", user: null, error: null });
       return null;
     }
+    const token = getToken();
 
     if (!force && inFlightVerifyRef.current) {
       return inFlightVerifyRef.current;
@@ -93,7 +95,7 @@ export function AuthProvider({ children }) {
     const request = authService
       .me()
       .then((response) => {
-        if (getToken() !== tokenAtStart || seq !== verifySeqRef.current) {
+        if (!hasActiveSession() || getToken() !== tokenAtStart || seq !== verifySeqRef.current) {
           return null;
         }
         const merged = mergeUserWithMe(response.data, getUser());
@@ -107,7 +109,7 @@ export function AuthProvider({ children }) {
         return merged;
       })
       .catch((err) => {
-        if (getToken() !== tokenAtStart || seq !== verifySeqRef.current) {
+        if (!hasActiveSession() || getToken() !== tokenAtStart || seq !== verifySeqRef.current) {
           return null;
         }
         const code = err?.response?.status;
@@ -139,7 +141,7 @@ export function AuthProvider({ children }) {
     if (current.status === "authenticated" && hasHydratedCitizen(current.user)) {
       return current.user;
     }
-    if (!getToken()) {
+    if (!hasActiveSession()) {
       return null;
     }
     if (current.status === "error" && current.error) {
@@ -148,9 +150,9 @@ export function AuthProvider({ children }) {
     return verifySession({ throwOnTransientError: true });
   }, [verifySession]);
 
-  // Verify existing token once on mount
+  // Verify existing session (in-memory token or HttpOnly cookie) once on mount
   useEffect(() => {
-    if (getToken()) {
+    if (hasActiveSession()) {
       verifySession();
     }
   }, [verifySession]);
@@ -168,7 +170,7 @@ export function AuthProvider({ children }) {
       const currentToken = getToken();
       const storedUser = getUser();
 
-      if (!currentToken) {
+      if (!hasActiveSession()) {
         handleCleared();
         return;
       }
@@ -201,16 +203,17 @@ export function AuthProvider({ children }) {
       if (
         event.key &&
         event.key !== "vidyasetu.auth_token" &&
+        event.key !== "vidyasetu.session_active" &&
         event.key !== "vidyasetu.auth_user"
       ) {
         return;
       }
       const currentToken = getToken();
-      if (!currentToken) {
+      if (!hasActiveSession()) {
         handleCleared();
         return;
       }
-      if (currentToken !== activeTokenRef.current) {
+      if (currentToken !== activeTokenRef.current || event.key === "vidyasetu.session_active") {
         activeTokenRef.current = null;
         verifySession({ force: true });
       }
@@ -260,7 +263,7 @@ export function AuthProvider({ children }) {
     inFlightVerifyRef.current = null;
     activeTokenRef.current = null;
     try {
-      if (getToken()) {
+      if (hasActiveSession()) {
         await authService.logout().catch(() => {});
       }
     } finally {

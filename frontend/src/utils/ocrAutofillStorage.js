@@ -141,6 +141,11 @@ export function applyOcrFieldsToProfileDraft(base, ocrFields) {
     },
     location: {
       ...base.location,
+      address_line_1:
+        ocrFields.address_line_1 || ocrFields.address || base.location.address_line_1,
+      pincode: ocrFields.pincode
+        ? String(ocrFields.pincode).replace(/\D/g, "").slice(0, 6)
+        : base.location.pincode,
       state: ocrFields.state || base.location.state,
       district: ocrFields.district || base.location.district,
       village_city: ocrFields.village_or_city || base.location.village_city,

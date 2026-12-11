@@ -7,9 +7,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.crypto import (
+    decrypt_file_bytes,
+    encrypt_file_bytes,
+    is_encrypted_blob,
+    mask_aadhaar_in_text,
+)
 from app.cache import invalidate_recommendations_for_citizen
 from app.config import get_settings
 from app.models.citizen import CitizenMaster
@@ -189,11 +196,19 @@ def resolve_safe_storage_path(base_dir: Path, relative_path: str) -> Path:
     return resolved_target
 
 
-def write_physical_file(base_dir: Path, relative_path: str, data: bytes) -> Path:
-    """Safely write bytes to disk under the base storage directory."""
+def write_physical_file(
+    base_dir: Path,
+    relative_path: str,
+    data: bytes,
+    *,
+    aad: bytes | None = None,
+    encrypt: bool = True,
+) -> Path:
+    """Safely encrypt (AES-256-GCM) and write bytes to disk under the base storage directory."""
     target_path = resolve_safe_storage_path(base_dir, relative_path)
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    target_path.write_bytes(data)
+    payload = encrypt_file_bytes(data, aad=aad) if encrypt else data
+    target_path.write_bytes(payload)
     return target_path
 
 
@@ -249,7 +264,7 @@ class DocumentClassifier:
             return "DOMICILE_CERTIFICATE"
         if "address" in text_to_search:
             return "ADDRESS_PROOF"
-        if "aadhaar" in text_to_search or "aadhar" in text_to_search:
+        if "aadhaar" in text_to_search or "aadhar" in text_to_search or "adhar" in text_to_search:
             return "AADHAAR"
         if "voter" in text_to_search or "epic" in text_to_search:
             return "VOTER_ID"
@@ -576,8 +591,16 @@ class DocumentService:
         storage_filename = f"{uuid.uuid4()}{ext.lower()}"
         relative_storage_path = f"{citizen_id}/{storage_filename}"
 
-        # 1. Write the new physical file first (off event loop)
-        await run_io_bound(write_physical_file, base_dir, relative_storage_path, file_bytes)
+        # 1. Encrypt with AES-256-GCM bound to citizen AAD and write to disk (off event loop)
+        aad = f"citizen:{citizen_id}".encode("utf-8")
+        await run_io_bound(
+            write_physical_file,
+            base_dir,
+            relative_storage_path,
+            file_bytes,
+            aad=aad,
+            encrypt=True,
+        )
 
         # 2. Query existing document(s) for replacement
         existing = await self.db.execute(
@@ -699,3 +722,28 @@ class DocumentService:
         safe_filename = sanitize_filename(document.original_filename)
 
         return file_path, content_type, safe_filename
+
+    def read_document_bytes(
+        self,
+        document: CitizenDocument,
+    ) -> tuple[bytes, str, str]:
+        """
+        Resolve and decrypt a citizen document's physical file in memory.
+        Verifies AES-256-GCM integrity (with citizen AAD) and stored SHA-256 hash.
+        """
+        file_path, content_type, safe_filename = self.resolve_document_file(document)
+        raw_bytes = file_path.read_bytes()
+
+        if is_encrypted_blob(raw_bytes):
+            aad = f"citizen:{document.citizen_id}".encode("utf-8")
+            plain_bytes = decrypt_file_bytes(raw_bytes, aad=aad)
+        else:
+            plain_bytes = raw_bytes
+
+        expected_hash = getattr(document, "file_hash", None)
+        if expected_hash and isinstance(expected_hash, str) and len(expected_hash) == 64:
+            actual_hash = hashlib.sha256(plain_bytes).hexdigest()
+            if actual_hash != expected_hash:
+                raise ValueError("Document integrity check failed: file hash mismatch.")
+
+        return plain_bytes, content_type, safe_filename

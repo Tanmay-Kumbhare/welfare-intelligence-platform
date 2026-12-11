@@ -6,12 +6,22 @@ const STORAGE_KEY = "vidyasetu.a11y";
 const MIN_STEP = -2;
 const MAX_STEP = 2;
 const STEP_TO_PERCENT = {
-  "-2": "87.5%",
-  "-1": "93.75%",
-  "0": "100%",
-  "1": "109.375%",
-  "2": "118.75%",
+  "-2": 87.5,
+  "-1": 93.75,
+  "0": 100,
+  "1": 109.375,
+  "2": 118.75,
 };
+
+function getDesktopBaseMultiplier() {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return 1;
+  }
+  if (window.matchMedia("(min-width: 1320px)").matches) return 1.25;
+  if (window.matchMedia("(min-width: 1280px)").matches) return 1.1875;
+  if (window.matchMedia("(min-width: 1024px)").matches) return 1.0625;
+  return 1;
+}
 
 function readStoredPreferences() {
   if (typeof window === "undefined") {
@@ -39,7 +49,9 @@ function applyDocumentPreferences(fontStep, highContrast) {
   if (fontStep === 0) {
     root.style.removeProperty("font-size");
   } else {
-    root.style.fontSize = STEP_TO_PERCENT[String(fontStep)] || "100%";
+    const pct = STEP_TO_PERCENT[String(fontStep)] ?? 100;
+    const scaled = Number((pct * getDesktopBaseMultiplier()).toFixed(5));
+    root.style.fontSize = `${scaled}%`;
   }
   if (highContrast) {
     root.setAttribute("data-contrast", "high");
@@ -61,6 +73,10 @@ export default function AccessibilityToolbar() {
     } catch {
       // Ignore storage quota errors in restricted browser contexts.
     }
+    if (prefs.fontStep === 0 || typeof window === "undefined") return undefined;
+    const onResize = () => applyDocumentPreferences(prefs.fontStep, prefs.highContrast);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
   }, [prefs]);
 
   useEffect(() => {

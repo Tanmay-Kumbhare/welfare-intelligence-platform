@@ -1,18 +1,21 @@
 import { useState, useRef } from "react";
+import { useLanguage } from "../../i18n/LanguageContext";
 import { documentService } from "../../services/api";
 import { getStoredCitizenId } from "../../utils/citizenStorage";
 import { mergeOcrAutofillDraft, updateOcrAutofillFields } from "../../utils/ocrAutofillStorage";
 
+const AADHAAR_DOC = { id: "aadhaar", label: "Aadhaar Card", reqType: "IDENTITY_PROOF" };
+
 const DOC_TYPES = [
-  { id: "aadhaar", label: "Aadhaar Card", reqType: "AADHAAR" },
-  { id: "marksheet_10", label: "10th Marksheet", reqType: "MARKSHEET_10" },
-  { id: "marksheet_12", label: "12th Marksheet", reqType: "MARKSHEET_12" },
+  AADHAAR_DOC,
+  { id: "marksheet_10", label: "10th Marksheet", reqType: "10TH_MARKSHEET" },
+  { id: "marksheet_12", label: "12th Marksheet", reqType: "12TH_MARKSHEET" },
   { id: "income_certificate", label: "Income Certificate", reqType: "INCOME_CERTIFICATE" },
   { id: "caste_certificate", label: "Caste Certificate", reqType: "CASTE_CERTIFICATE" },
   { id: "pan", label: "PAN / Voter ID", reqType: "IDENTITY_PROOF" },
 ];
 
-const fileToBase64 = (file) =>
+export const fileToBase64 = (file) =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.readAsDataURL(file);
@@ -20,19 +23,32 @@ const fileToBase64 = (file) =>
     reader.onerror = (err) => reject(err);
   });
 
-export default function DocumentAutofillPanel({ onApplyFields, defaultOpen = false }) {
+export default function DocumentAutofillPanel({
+  citizenId: propCitizenId = null,
+  onApplyFields,
+  onStageDocument,
+  onDocumentUploaded,
+  aadhaarOnly = true,
+  fixedDocType = null,
+  persistOcrDraft = true,
+  defaultOpen = false,
+}) {
+  const { t } = useLanguage();
   const [open, setOpen] = useState(defaultOpen);
-  const [selectedDocType, setSelectedDocType] = useState("aadhaar");
+  const [selectedDocType, setSelectedDocType] = useState(fixedDocType || "aadhaar");
   const [loading, setLoading] = useState(false);
   const [savingDoc, setSavingDoc] = useState(false);
   const [error, setError] = useState("");
   const [savedNotice, setSavedNotice] = useState("");
   const [result, setResult] = useState(null);
   const [editableFields, setEditableFields] = useState({});
+  const [editableMarksheet, setEditableMarksheet] = useState(null);
   const [isEditing, setIsEditing] = useState(false);
   const [uploadedFileMeta, setUploadedFileMeta] = useState(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const fileRef = useRef(null);
+
+  const activeDocType = aadhaarOnly ? "aadhaar" : fixedDocType || selectedDocType;
 
   const handleUpload = async (e) => {
     const file = e.target.files?.[0];
@@ -42,6 +58,7 @@ export default function DocumentAutofillPanel({ onApplyFields, defaultOpen = fal
     setError("");
     setSavedNotice("");
     setResult(null);
+    setEditableMarksheet(null);
     setIsEditing(false);
     setLoading(true);
     const previewUrl = URL.createObjectURL(file);
@@ -53,20 +70,33 @@ export default function DocumentAutofillPanel({ onApplyFields, defaultOpen = fal
     });
 
     try {
-      const res = await documentService.ocrPreview(file, selectedDocType);
+      const res = await documentService.ocrPreview(file, activeDocType);
       setResult(res.data);
       setEditableFields(res.data?.profile_fields || {});
-      mergeOcrAutofillDraft({
-        docType: res.data?.detected_doc_type || selectedDocType,
-        filename: file.name,
-        confidence: typeof res.data?.confidence === "number" ? res.data.confidence : 0.78,
-        fields: res.data?.profile_fields || {},
-        marksheetData: res.data?.marksheet_data || null,
+      setEditableMarksheet(res.data?.marksheet_data || null);
+      if (persistOcrDraft) {
+        mergeOcrAutofillDraft({
+          docType: res.data?.detected_doc_type || activeDocType,
+          filename: file.name,
+          confidence: typeof res.data?.confidence === "number" ? res.data.confidence : 0.78,
+          fields: res.data?.profile_fields || {},
+          marksheetData: res.data?.marksheet_data || null,
+        });
+      }
+      onStageDocument?.({
+        file,
+        name: file.name,
+        type: file.type || "application/octet-stream",
+        doc_type: activeDocType,
+        requirement_type: (DOC_TYPES.find((d) => d.id === activeDocType) || AADHAAR_DOC).reqType,
       });
     } catch (err) {
       setError(
         err?.response?.data?.detail ||
-          "Could not extract fields from this file. Please try a clearer image or PDF."
+          t(
+            "doc_autofill.extract_error",
+            "Could not extract fields from this file. Please try a clearer image or PDF."
+          )
       );
     } finally {
       setLoading(false);
@@ -77,39 +107,117 @@ export default function DocumentAutofillPanel({ onApplyFields, defaultOpen = fal
     setEditableFields((prev) => ({ ...prev, [key]: val }));
   };
 
+  const handleMarksheetFieldChange = (key, val) => {
+    setEditableMarksheet((prev) => ({ ...(prev || {}), [key]: val }));
+  };
+
+  const handleSubjectChange = (index, key, val) => {
+    setEditableMarksheet((prev) => ({
+      ...(prev || {}),
+      subjects: (prev?.subjects || []).map((subject, subjectIndex) =>
+        subjectIndex === index ? { ...subject, [key]: val } : subject
+      ),
+    }));
+  };
+
+  const handleAddSubject = () => {
+    setEditableMarksheet((prev) => ({
+      ...(prev || {}),
+      subjects: [...(prev?.subjects || []), { subject_name: "", max_marks: "", total_marks: "", grade: "" }],
+    }));
+  };
+
+  const handleRemoveSubject = (index) => {
+    setEditableMarksheet((prev) => ({
+      ...(prev || {}),
+      subjects: (prev?.subjects || []).filter((_, subjectIndex) => subjectIndex !== index),
+    }));
+  };
+
   const handleApply = async () => {
     if (!result) return;
-    updateOcrAutofillFields(editableFields);
-    onApplyFields?.(editableFields, result.marksheet_data);
+    if (persistOcrDraft) updateOcrAutofillFields(editableFields);
+    try {
+      await onApplyFields?.(editableFields, editableMarksheet || result.marksheet_data);
+    } catch (err) {
+      setError(err?.message || "Could not save the extracted details. Please try again.");
+      return;
+    }
 
-    // If citizen already exists in DB, persist the uploaded document to tbl_citizen_document
-    const citizenId = getStoredCitizenId();
-    if (citizenId && uploadedFileMeta?.file) {
+    const activeCitizenId = propCitizenId || getStoredCitizenId();
+    const docCfg = DOC_TYPES.find((d) => d.id === activeDocType) || AADHAAR_DOC;
+    const reqType = docCfg.reqType || "IDENTITY_PROOF";
+    const documentLabel = docCfg.label;
+
+    if (activeCitizenId && uploadedFileMeta?.file && documentService?.upload) {
       setSavingDoc(true);
       try {
         const b64 = await fileToBase64(uploadedFileMeta.file);
-        const docCfg = DOC_TYPES.find((d) => d.id === selectedDocType);
-        const uploadRes = await documentService.upload(citizenId, {
-          requirement_type: docCfg?.reqType || selectedDocType.toUpperCase(),
+        const uploadRes = await documentService.upload(activeCitizenId, {
+          requirement_type: reqType,
           filename: uploadedFileMeta.name,
           content_type: uploadedFileMeta.type,
           content_base64: b64,
         });
         const docId = uploadRes?.data?.document_id;
+        let processingNotice = "";
         if (docId) {
-          // Trigger OCR persistence in DB in background
-          documentService.triggerOCR(citizenId, docId).catch(() => {});
+          try {
+            const ocrResult = await documentService.triggerOCR?.(activeCitizenId, docId);
+            if (ocrResult?.data?.ocr_status === "COMPLETED") {
+              const extractionResult = await documentService.extractData?.(activeCitizenId, docId);
+              processingNotice = extractionResult?.data?.extraction_status === "COMPLETED"
+                ? " OCR text and structured details were extracted."
+                : " OCR text was saved; structured details can be retried from Documents.";
+            } else {
+              processingNotice = " The file was saved; text extraction can be retried from Documents.";
+            }
+          } catch {
+            processingNotice = " The file was saved; text extraction can be retried from Documents.";
+          }
         }
-        setSavedNotice("Applied to profile & saved document to your Documents vault.");
+        onStageDocument?.(null, activeDocType);
+        onDocumentUploaded?.();
+        setSavedNotice(aadhaarOnly
+          ? `${t("doc_autofill.saved_vault", "Applied to profile & saved Aadhaar card to your Documents vault.")}${processingNotice}`
+          : `Applied the extracted details and saved the ${documentLabel} to Documents.${processingNotice}`);
       } catch {
-        setSavedNotice("Applied to profile. (You can also upload this file in the Documents tab.)");
+        onStageDocument?.({
+          file: uploadedFileMeta.file,
+          name: uploadedFileMeta.name,
+          type: uploadedFileMeta.type,
+          doc_type: activeDocType,
+          requirement_type: reqType,
+        });
+        setSavedNotice(aadhaarOnly
+          ? t("doc_autofill.saved_fallback", "Applied to profile. Your Aadhaar card will be saved to Documents when you continue or save.")
+          : `Applied the extracted details. The ${documentLabel} will be saved to Documents when you save your profile.`);
       } finally {
         setSavingDoc(false);
       }
+    } else if (uploadedFileMeta?.file) {
+      onStageDocument?.({
+        file: uploadedFileMeta.file,
+        name: uploadedFileMeta.name,
+        type: uploadedFileMeta.type,
+        doc_type: activeDocType,
+        requirement_type: reqType,
+      });
+      setSavedNotice(aadhaarOnly
+        ? t("doc_autofill.saved_staged", "Applied to profile! Your Aadhaar card and extra details will be saved automatically when you click Next Step or Save.")
+        : `Applied the extracted details. The ${documentLabel} will be saved to Documents when you save your profile.`);
     } else {
-      setSavedNotice("Applied to profile! Save your profile to store documents in the Documents tab.");
+      setSavedNotice(
+        t("doc_autofill.saved_generic", "Applied extracted details to your profile.")
+      );
     }
     setOpen(false);
+  };
+
+  const handleDiscard = () => {
+    setResult(null);
+    setUploadedFileMeta(null);
+    onStageDocument?.(null, activeDocType);
   };
 
   return (
@@ -118,14 +226,28 @@ export default function DocumentAutofillPanel({ onApplyFields, defaultOpen = fal
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3.5 py-2.5">
             <div className="text-xs text-amber-950">
-              <span className="font-semibold">Save time:</span> Upload Aadhaar, 10th/12th marksheet, or Income/Caste certificate to auto-fill your profile.
+              <span className="font-semibold">
+                {t("doc_autofill.quick_fill", "Quick Fill:")}
+              </span>{" "}
+              {fixedDocType
+                ? fixedDocType === "income_certificate"
+                  ? "Upload an income certificate to fill annual family income and save it in Documents."
+                  : fixedDocType === "caste_certificate"
+                    ? "Upload a caste certificate to fill your social category and save it in Documents."
+                    : `Upload a ${DOC_TYPES.find((d) => d.id === fixedDocType)?.label || "document"} to fill education details and save it in Documents.`
+                : t(
+                    "doc_autofill.quick_fill_desc",
+                    "Upload your Aadhaar Card to auto-fill basic details, store extra address fields, and save Aadhaar in Documents."
+                  )}
             </div>
             <button
               type="button"
               onClick={() => setOpen(true)}
               className="rounded-md bg-amber-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-900 transition-colors"
             >
-              Auto-fill from Document
+              {fixedDocType
+                ? `Upload ${DOC_TYPES.find((d) => d.id === fixedDocType)?.label || "Document"} to Auto-fill`
+                : t("doc_autofill.upload_btn", "Upload Aadhaar to Auto-fill")}
             </button>
           </div>
           {savedNotice && (
@@ -139,10 +261,34 @@ export default function DocumentAutofillPanel({ onApplyFields, defaultOpen = fal
           <div className="flex items-center justify-between">
             <div>
               <h3 className="text-sm font-semibold text-ink">
-                Auto-fill Profile from Document (OCR)
+                {aadhaarOnly
+                  ? t(
+                      "doc_autofill.title_aadhaar",
+                      "Upload Aadhaar Card (Auto-fill & Save to Documents)"
+                    )
+                : fixedDocType
+                ? `${DOC_TYPES.find((d) => d.id === fixedDocType)?.label || "Document"} (Auto-fill & Save to Documents)`
+                : t(
+                    "doc_autofill.title_generic",
+                    "Auto-fill Profile from Document (OCR)"
+                  )}
               </h3>
               <p className="text-xs text-ink-soft">
-                Select document type and upload a clear photo or PDF. You can edit any extracted field before applying.
+                {aadhaarOnly
+                  ? t(
+                      "doc_autofill.desc_aadhaar",
+                      "Upload a clear photo or PDF of your Aadhaar card. Basic fields fill this step, any extra details save to your profile, and your Aadhaar is stored securely in Documents."
+                    )
+                : fixedDocType
+                ? fixedDocType === "income_certificate"
+                  ? "Upload a clear PDF or image. Review the extracted annual income before applying; the certificate will be saved in Documents."
+                  : fixedDocType === "caste_certificate"
+                    ? "Upload a clear PDF or image. Review the extracted category before applying; the certificate will be saved in Documents."
+                    : "Upload a clear PDF or image. Review the extracted education details before applying; the marksheet will be saved in Documents."
+                : t(
+                    "doc_autofill.desc_generic",
+                    "Select document type and upload a clear photo or PDF. You can edit any extracted field before applying."
+                  )}
               </p>
             </div>
             <button
@@ -150,26 +296,28 @@ export default function DocumentAutofillPanel({ onApplyFields, defaultOpen = fal
               onClick={() => setOpen(false)}
               className="text-xs text-stone-600 hover:text-stone-900 px-2 py-1"
             >
-              Close
+              {t("common.close", "Close")}
             </button>
           </div>
 
-          <div className="flex flex-wrap gap-1.5">
-            {DOC_TYPES.map((dt) => (
-              <button
-                key={dt.id}
-                type="button"
-                onClick={() => setSelectedDocType(dt.id)}
-                className={`rounded-full px-3 py-1 text-xs font-medium border transition-colors ${
-                  selectedDocType === dt.id
-                    ? "bg-amber-800 text-white border-amber-800"
-                    : "bg-white text-stone-700 border-stone-300 hover:bg-stone-100"
-                }`}
-              >
-                {dt.label}
-              </button>
-            ))}
-          </div>
+          {!aadhaarOnly && !fixedDocType && (
+            <div className="flex flex-wrap gap-1.5">
+              {DOC_TYPES.map((dt) => (
+                <button
+                  key={dt.id}
+                  type="button"
+                  onClick={() => setSelectedDocType(dt.id)}
+                  className={`rounded-full px-3 py-1 text-xs font-medium border transition-colors ${
+                    activeDocType === dt.id
+                      ? "bg-amber-800 text-white border-amber-800"
+                      : "bg-white text-stone-700 border-stone-300 hover:bg-stone-100"
+                  }`}
+                >
+                  {dt.label}
+                </button>
+              ))}
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-3">
             <input
@@ -185,7 +333,13 @@ export default function DocumentAutofillPanel({ onApplyFields, defaultOpen = fal
               onClick={() => fileRef.current?.click()}
               className="rounded-md border border-amber-800 bg-white px-3.5 py-1.5 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
             >
-              {loading ? "Extracting details..." : "Choose File & Extract"}
+              {loading
+                ? t("doc_autofill.extracting", "Extracting Aadhaar details...")
+                : aadhaarOnly
+                ? t("doc_autofill.choose_aadhaar", "Choose Aadhaar PDF / Image")
+                : fixedDocType
+                ? `Choose ${DOC_TYPES.find((d) => d.id === fixedDocType)?.label || "Document"} PDF / Image`
+                : t("doc_autofill.choose_generic", "Choose File & Extract")}
             </button>
 
             {uploadedFileMeta && (
@@ -193,15 +347,21 @@ export default function DocumentAutofillPanel({ onApplyFields, defaultOpen = fal
                 type="button"
                 onClick={() => setPreviewOpen(true)}
                 className="text-xs text-amber-900 underline hover:text-amber-950 font-medium"
-                title="Click to preview uploaded document"
+                title="Click to preview uploaded Aadhaar document"
               >
-                Preview: {uploadedFileMeta.name}
+                {t("doc_autofill.preview_prefix", "Preview:")} {uploadedFileMeta.name}
               </button>
             )}
 
             {loading && (
               <span className="text-xs text-amber-900 animate-pulse">
-                Running OCR &amp; field extraction...
+                {fixedDocType === "income_certificate"
+                  ? "Running OCR and extracting income details..."
+                  : fixedDocType === "caste_certificate"
+                    ? "Running OCR and extracting certificate details..."
+                    : fixedDocType
+                    ? "Running OCR and extracting marksheet details..."
+                  : t("doc_autofill.running_ocr", "Running OCR & extracting Aadhaar fields...")}
               </span>
             )}
           </div>
@@ -214,14 +374,21 @@ export default function DocumentAutofillPanel({ onApplyFields, defaultOpen = fal
 
           {result && (
             <div className="rounded-md border border-stone-200 bg-white p-3 space-y-2.5 text-xs">
+              {result.document_fields?.document_number && (
+                <div className="rounded bg-amber-50 px-2 py-1.5 text-stone-700">
+                  Aadhaar number (masked): <strong>{result.document_fields.document_number}</strong>
+                </div>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 pb-2">
                 <div className="flex items-center gap-2">
                   <span className="font-semibold text-stone-800">
-                    Detected: {result.detected_doc_type || selectedDocType}
+                    {t("doc_autofill.detected", "Detected:")} {result.detected_doc_type || activeDocType}
                   </span>
                   {typeof result.confidence === "number" && (
                     <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-medium text-emerald-800">
-                      Confidence: {Math.round(result.confidence * 100)}%
+                      {t("doc_autofill.confidence", {
+                        pct: Math.round(result.confidence * 100),
+                      })}
                     </span>
                   )}
                 </div>
@@ -230,9 +397,66 @@ export default function DocumentAutofillPanel({ onApplyFields, defaultOpen = fal
                   onClick={() => setIsEditing((prev) => !prev)}
                   className="rounded border border-stone-300 bg-stone-50 hover:bg-stone-100 px-2.5 py-1 text-[11px] font-medium text-stone-800"
                 >
-                  {isEditing ? "Done Editing" : "Edit Extracted Details"}
+                  {isEditing
+                    ? t("doc_autofill.done_editing", "Done Editing")
+                    : t("doc_autofill.edit_details", "Edit Extracted Details")}
                 </button>
               </div>
+
+              {editableMarksheet && Array.isArray(editableMarksheet.subjects) && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-stone-700">
+                    {(editableMarksheet.board || isEditing) && <span>Board: <strong>{editableMarksheet.board || "—"}</strong></span>}
+                    {(editableMarksheet.examination_name || isEditing) && <span>Exam: <strong>{editableMarksheet.examination_name || "—"}</strong></span>}
+                    {(editableMarksheet.stream || isEditing) && <span>Stream: <strong>{editableMarksheet.stream || "—"}</strong></span>}
+                    {(editableMarksheet.passing_year || isEditing) && <span>Exam year: <strong>{editableMarksheet.passing_year || "—"}</strong></span>}
+                    {(editableMarksheet.examination_month || isEditing) && <span>Exam month: <strong>{editableMarksheet.examination_month || "—"}</strong></span>}
+                    {(editableMarksheet.seat_number || isEditing) && <span>Seat no.: <strong>{editableMarksheet.seat_number || "—"}</strong></span>}
+                    {(editableMarksheet.overall_result || isEditing) && <span>Result: <strong>{editableMarksheet.overall_result || "—"}</strong></span>}
+                    {(editableMarksheet.total_marks !== null && editableMarksheet.total_marks !== undefined || isEditing) && (
+                      <span>Total: <strong>{editableMarksheet.total_marks ?? "—"}/{editableMarksheet.max_marks ?? "—"}</strong></span>
+                    )}
+                    {(editableMarksheet.percentage !== null && editableMarksheet.percentage !== undefined || isEditing) && (
+                      <span>Percentage: <strong>{editableMarksheet.percentage ?? "—"}%</strong></span>
+                    )}
+                  </div>
+                  {isEditing && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded bg-amber-50/60 p-2">
+                      {[["total_marks", "Total marks"], ["max_marks", "Maximum marks"], ["percentage", "Percentage"], ["passing_year", "Passing year"]].map(([key, label]) => (
+                        <label key={key} className="text-[10px] text-stone-600">
+                          {label}
+                          <input aria-label={label} type="number" min="0" value={editableMarksheet[key] ?? ""} onChange={(e) => handleMarksheetFieldChange(key, e.target.value)} className="mt-0.5 w-full rounded border border-stone-300 bg-white px-1.5 py-1 text-xs" />
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                  <div className="overflow-x-auto rounded border border-stone-200">
+                    <table className="w-full text-left border-collapse">
+                      <thead className="bg-stone-100 text-stone-700">
+                        <tr>
+                          <th className="px-2 py-1.5">Subject</th>
+                          <th className="px-2 py-1.5">Max marks</th>
+                          <th className="px-2 py-1.5">Marks obtained</th>
+                          <th className="px-2 py-1.5">Grade</th>
+                          {isEditing && <th className="px-2 py-1.5">Action</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-stone-100">
+                        {editableMarksheet.subjects.map((subject, index) => (
+                          <tr key={`${subject.subject_code || subject.subject_name || subject.name}-${index}`}>
+                            <td className="px-2 py-1.5">{isEditing ? <input aria-label={`Subject ${index + 1} name`} value={subject.subject_name || subject.name || ""} onChange={(e) => handleSubjectChange(index, "subject_name", e.target.value)} className="w-full min-w-24 rounded border border-stone-300 px-1.5 py-1" /> : subject.subject_name || subject.name || "—"}</td>
+                            <td className="px-2 py-1.5">{isEditing ? <input aria-label={`Subject ${index + 1} maximum marks`} type="number" min="0" value={subject.max_marks ?? ""} onChange={(e) => handleSubjectChange(index, "max_marks", e.target.value)} className="w-20 rounded border border-stone-300 px-1.5 py-1" /> : subject.max_marks ?? "—"}</td>
+                            <td className="px-2 py-1.5">{isEditing ? <input aria-label={`Subject ${index + 1} marks obtained`} type="number" min="0" value={subject.total_marks ?? subject.marks_obtained ?? subject.marks ?? ""} onChange={(e) => handleSubjectChange(index, "total_marks", e.target.value)} className="w-20 rounded border border-stone-300 px-1.5 py-1" /> : subject.total_marks ?? subject.marks_obtained ?? subject.marks ?? "—"}</td>
+                            <td className="px-2 py-1.5">{isEditing ? <input aria-label={`Subject ${index + 1} grade`} value={subject.grade || ""} onChange={(e) => handleSubjectChange(index, "grade", e.target.value)} className="w-20 rounded border border-stone-300 px-1.5 py-1" /> : subject.grade || "—"}</td>
+                            {isEditing && <td className="px-2 py-1.5"><button type="button" onClick={() => handleRemoveSubject(index)} className="text-red-700 underline">Remove</button></td>}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {isEditing && <button type="button" onClick={handleAddSubject} className="rounded border border-stone-300 px-2.5 py-1 text-[11px] font-medium text-stone-700 hover:bg-stone-50">Add subject</button>}
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 {Object.entries(editableFields)
@@ -258,21 +482,13 @@ export default function DocumentAutofillPanel({ onApplyFields, defaultOpen = fal
                   ))}
               </div>
 
-              {result.marksheet_data?.percentage && (
-                <div className="text-xs text-stone-700 bg-amber-50/60 rounded px-2.5 py-1.5">
-                  <strong>Marksheet:</strong> {result.marksheet_data.board || "Board"} —{" "}
-                  {result.marksheet_data.total_marks}/{result.marksheet_data.max_marks} (
-                  {result.marksheet_data.percentage}%)
-                </div>
-              )}
-
               <div className="flex justify-end gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setResult(null)}
+                  onClick={handleDiscard}
                   className="rounded px-3 py-1 text-xs text-stone-600 hover:bg-stone-100"
                 >
-                  Discard
+                  {t("doc_autofill.discard", "Discard")}
                 </button>
                 <button
                   type="button"
@@ -280,7 +496,9 @@ export default function DocumentAutofillPanel({ onApplyFields, defaultOpen = fal
                   onClick={handleApply}
                   className="rounded bg-amber-800 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-amber-900 disabled:opacity-50"
                 >
-                  {savingDoc ? "Saving & Applying..." : "Apply to Profile"}
+                  {savingDoc
+                    ? t("doc_autofill.saving_applying", "Saving & Applying...")
+                    : t("doc_autofill.apply", "Apply to Profile")}
                 </button>
               </div>
             </div>

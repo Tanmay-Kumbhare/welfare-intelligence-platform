@@ -433,7 +433,7 @@ export default function ResultsPage() {
       <header className="border-b border-line pb-7 mb-8">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <h1 className="text-[32px] leading-tight mb-2">{t("results.title")}</h1>
+            <h1 className="text-[2rem] leading-tight mb-2">{t("results.title")}</h1>
             <p className="max-w-[68ch] mb-2 text-ink-soft">
               {t("results.subtitle")}
             </p>

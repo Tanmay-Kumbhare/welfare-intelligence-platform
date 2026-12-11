@@ -1,8 +1,11 @@
 # PROJECT_STATE.md — Welfare Intelligence Platform (VidyaSetu)
 
-**Status:** V2 and eligibility-insight features merged. Phase 3B source/resource
-admin foundation is in progress; operational ingestion is not complete.
-**Last updated:** 2026-10-16.
+**Status:** Integrated `origin/feat/integrated-documents` (Phase 3B–3D ingestion,
+structured extraction, multilingual NLP, AST rule/metadata candidates, review
+bundles, coordinated scheme publishing, and citizen document provenance) with
+security/RLS (`0028_security_rls_policies`), AES-256-GCM encryption, HttpOnly
+cookie persistence, offline i18n locale bundles, and RAG/OCR hardening on `main`.
+**Last updated:** 2026-12-11.
 
 This is the **authoritative implementation-state document**. Every future coding
 agent must read it (see `AGENTS.md`) before changing anything. It deliberately
@@ -256,10 +259,14 @@ its evidence; the engine must stay deterministic.
   confirms grant/revoke with a dialog and disables self-revocation. No
   audit-log read UI yet — that and candidate-rule review belong to later
   chunks.
-- **3C — candidate extraction + validation:** extracted candidate rules and
-  evidence, human validation workflow.
-- **3D — immutable published versions:** publish workflow, versioned scheme
-  records; evaluations pinned to the version used.
+- **3B–3D (integrated pipeline) now implemented:** SSRF-hardened manual source
+  ingestion (`0019_raw_url_and_pdf_storage`), structured HTML/PDF/OCR extraction
+  (`0020_extraction_evidence`), multilingual language detection & translation
+  provenance (`0021_language_metadata`), scheme metadata & document candidate
+  extraction (`0022_metadata_candidates`), evidence-grounded AST rule extraction
+  (`0023_rule_candidate_ast`), unified scheme candidate review bundles
+  (`0024_scheme_candidate_linking`), and coordinated immutable scheme
+  publication/rollback versions (`0025_scheme_publication_versions`).
 - **3E — fact registry + deterministic DSL:** rule DSL over the profile-fact
   registry; engine consumes published DSL, remains explainable.
 - **3F — recommendation intelligence:** ranking/explanation layer, separate
@@ -267,14 +274,12 @@ its evidence; the engine must stay deterministic.
   gap analysis, alternative-scheme suggestions, what-if simulation, and
   read-only profile auditing are now implemented. These features do not alter
   stored eligibility outcomes; simulation is in-memory, and ranking remains a
-  presentation layer. This is not completion of all planned Phase 3 work.
+  presentation layer.
 
-**Explicitly NOT IMPLEMENTED anywhere:** operational live government scheme
-ingestion, scheduled crawling, candidate extraction, a review/publish workflow,
-immutable published scheme versions, the published-rule DSL, tri-state
-eligibility evaluation (ELIGIBLE / NOT_ELIGIBLE / POTENTIALLY_ELIGIBLE status
-columns exist but the engine still emits boolean results), and live-source-
-backed recommendations.
+**Explicitly NOT IMPLEMENTED anywhere:** automated/scheduled background crawling
+(manual ingestion only), tri-state eligibility persisted via published-rule DSL
+only (tri-state eligibility evaluation and insights are active), and live
+external government portal submission.
 
 ## 13. Next step after this checkpoint
 
@@ -311,9 +316,17 @@ Chain: `0001` (V1 core) → `0002` (V1 indexes/refinements) → `0003` (Phase 1/
 foundation) → `0004_auth_user_and_ownership` → `0005` (citizen profile types) →
 `0006_domain_documents` → `0007_oauth_and_linking` → `0008_education_records`
 → `0009_location_address_fields` → `0010_citizen_timestamps` →
-`0011_source_resource_foundation` →
-`0012_admin_audit_log`. Future schema changes require new additive
-Alembic migrations with working `upgrade()` and `downgrade()` functions.
+`0011_source_resource_foundation` → `0012_admin_audit_log` →
+`0013_scheme_rule_candidate` → `0014_scheme_rule_version` →
+`0015_citizen_document_storage` → `0016_document_ocr_fields` →
+`0017_rag_document_chunks` → `0018_foreign_key_indexes` →
+`0019_raw_url_and_pdf_storage` → `0020_extraction_evidence` →
+`0021_language_metadata` → `0022_metadata_candidates` →
+`0023_rule_candidate_ast` → `0024_scheme_candidate_linking` →
+`0025_scheme_publication_versions` → `0026_doc_extraction_comparison` →
+`0027_fact_provenance` → `0028_security_rls_policies`. Future schema changes
+require new additive Alembic migrations with working `upgrade()` and
+`downgrade()` functions.
 
 ---
 ## 16. CHECKPOINT — CHUNK 2: EXISTING ADMIN FEATURES HARDENING & LIST UX
@@ -678,3 +691,24 @@ Implemented and verified the Admin Audit Log Explorer on top of the existing app
 ### 19.5 Known Limitations
 - Audit logs capture administrative events only; citizen assessment computations remain separate in `tbl_eligibility_assessment` with per-rule evaluation details as designed.
 - Target entity links in the detail modal navigate to existing admin screens (schemes, sources, resources, ingestion runs, snapshots, users); entity types without standalone detail screens (e.g. rules, documents, questions) display their entity ID without dead links.
+
+---
+## 20. Checkpoint — Integrated Documents, Security/RLS, Offline i18n & End-to-End Verification
+
+**Date:** 2026-12-11 · **Branch:** `main` · **Status:** Integrated and verified.
+
+### 20.1 Integrated Features
+- **Merged `origin/feat/integrated-documents` (`687e2b5`) & `origin/main` (`f51c8c6`):**
+  - SSRF-hardened manual source ingestion, PDF snapshot storage, structured HTML/PDF/OCR extraction (`document_extraction_service.py` for scheme sources; `citizen_document_extraction_service.py` for citizen documents), multilingual NLP & translation provenance, metadata/AST rule candidate extraction, unified candidate review bundles, coordinated scheme publishing/rollback (`tbl_scheme_publication_version`), admin fact verification, DB/Redis/async offload performance hardening, and frontend route lazy-loading + `AuthContext`.
+- **Security & Cryptography (`0028_security_rls_policies`):**
+  - `app/auth/crypto.py`: AES-256-GCM binary document envelope encryption with citizen AAD binding, encrypted ORM field types (`EncryptedText`, `EncryptedSensitiveJSONB`), UIDAI Aadhaar masking (`XXXX XXXX <last4>`), and `redact_pii_for_llm` scrubbing before external LLM/RAG calls.
+  - HttpOnly `vidyasetu_session` cookie authentication (`withCredentials: true`), auth rate limiting (`enforce_auth_rate_limit`), `DB_SSL_REQUIRE_REMOTE`, and non-secret `vidyasetu.session_active` session marker so page refreshes re-hydrate via `/auth/me` without storing bearer tokens in `localStorage`.
+  - PostgreSQL Row-Level Security (`0028_security_rls_policies`) enabled across user, citizen, document, fact, submission, assessment, and audit tables.
+- **Multilingual & OCR/RAG:**
+  - `GeminiGroqTranslationProvider` (`llm_free`) alongside `IndicTrans2IndicToEnglishProvider`, plus lazy static locale bundles (`frontend/src/i18n/locales/*.json`) with `staticBundleReady` gating in `useTranslatedData.js`.
+  - In-memory RAG `/chat/upload` OCR processing with PII redaction and Maharashtra marksheet/income table extraction improvements in `citizen_document_extraction_service.py`.
+
+### 20.2 Verification Results
+- **Database Migrations:** Linear Alembic chain `0001 -> ... -> 0028_security_rls_policies (head)` verified and applied to the configured Supabase database.
+- **Frontend Tests & Build:** `npx vitest run` passed **40/40 test files (307/307 tests)**; `npm run build` (`vite build`) succeeded cleanly.
+- **Backend Unit/Service Suites:** 19 non-conftest/unit suites passed **297/297 tests** (full `conftest.py` DB-isolated suite requires `TEST_DATABASE_URL` pointing to a dedicated local test PostgreSQL DB).

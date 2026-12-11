@@ -235,10 +235,18 @@ async def test_upload_document_creates_uuid_storage_and_physical_file(temp_stora
     assert str(parsed_uuid) == file_stem
     assert stored_filename.endswith(".pdf")
 
-    # 10. Verify physical file exists on disk with identical content
+    # 10. Verify physical file exists on disk in encrypted AES-256-GCM envelope (never plaintext)
+    from app.auth.crypto import decrypt_file_bytes, is_encrypted_blob
     physical_path = temp_storage / doc.storage_path
     assert physical_path.is_file()
-    assert physical_path.read_bytes() == content_bytes
+    raw_disk = physical_path.read_bytes()
+    assert raw_disk != content_bytes
+    assert is_encrypted_blob(raw_disk)
+    assert decrypt_file_bytes(raw_disk, aad=f"citizen:{citizen_id}".encode("utf-8")) == content_bytes
+    plain_bytes, media_type, fname = service.read_document_bytes(doc)
+    assert plain_bytes == content_bytes
+    assert media_type == "application/pdf"
+    assert fname == "my_aadhaar.pdf"
     assert doc.file_hash == hashlib.sha256(content_bytes).hexdigest()
     assert doc.file_size == len(content_bytes)
 
@@ -292,10 +300,14 @@ async def test_upload_document_replacement_and_old_file_cleanup(temp_storage):
     # 11 & 12. Old physical file was removed from disk
     assert not old_file_path.exists()
 
-    # New physical file exists
+    # New physical file exists and is encrypted on disk
+    from app.auth.crypto import decrypt_file_bytes, is_encrypted_blob
     new_physical_path = temp_storage / new_doc.storage_path
     assert new_physical_path.is_file()
-    assert new_physical_path.read_bytes() == new_bytes
+    raw_new = new_physical_path.read_bytes()
+    assert raw_new != new_bytes
+    assert is_encrypted_blob(raw_new)
+    assert decrypt_file_bytes(raw_new, aad=f"citizen:{citizen_id}".encode("utf-8")) == new_bytes
 
 
 @pytest.mark.asyncio

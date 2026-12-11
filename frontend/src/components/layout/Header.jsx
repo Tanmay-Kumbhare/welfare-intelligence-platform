@@ -17,7 +17,7 @@ const PRIMARY_LINKS = [
 ];
 
 function navClasses({ isActive }) {
-  return `font-sans text-[13px] px-2.5 py-1.5 border-b-2 transition-colors whitespace-nowrap ${
+  return `font-sans text-[0.8125rem] px-2.5 py-1.5 border-b-2 transition-colors whitespace-nowrap ${
     isActive
       ? "text-[#0F1E36] border-[#B4691E] font-semibold"
       : "text-ink-soft border-transparent hover:text-[#0F1E36]"
@@ -190,7 +190,7 @@ export default function Header() {
           <NavLink
             to="/help"
             className={({ isActive }) =>
-              `flex items-center gap-1 font-sans text-[13px] px-2.5 py-1.5 border-b-2 transition-colors whitespace-nowrap ${
+              `flex items-center gap-1 font-sans text-[0.8125rem] px-2.5 py-1.5 border-b-2 transition-colors whitespace-nowrap ${
                 isActive
                   ? "text-ink border-accent font-semibold"
                   : "text-ink-soft border-transparent hover:text-ink"

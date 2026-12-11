@@ -118,6 +118,7 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
   const [processingExtraction, setProcessingExtraction] = useState(false);
   const [fetchingExtraction, setFetchingExtraction] = useState(false);
   const [extractionModalOpen, setExtractionModalOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [extractedData, setExtractedData] = useState(null);
   const [processingComparison, setProcessingComparison] = useState(false);
   const [fetchingComparison, setFetchingComparison] = useState(false);
@@ -127,6 +128,24 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
   const [uploadSuccess, setUploadSuccess] = useState(null);
   const doc = requirement.document;
   const reqName = language === "en" ? (requirement.name || documentLabel(requirement.type, t)) : (documentLabel(requirement.type, t) || requirement.name);
+
+  useEffect(() => {
+    let active = true;
+    if (!detailsOpen || !doc?.document_id || doc.extraction_status !== "COMPLETED") {
+      return () => { active = false; };
+    }
+    if (extractedData !== null || typeof documentService.getExtraction !== "function") {
+      return () => { active = false; };
+    }
+    Promise.resolve(documentService.getExtraction(citizenId, doc.document_id))
+      .then((response) => {
+        if (active) setExtractedData(response?.data?.extracted_data || {});
+      })
+      .catch(() => {
+        if (active) setExtractedData(null);
+      });
+    return () => { active = false; };
+  }, [detailsOpen, citizenId, doc?.document_id, doc?.extraction_status, extractedData]);
 
   const handleTriggerOCR = async () => {
     if (!doc?.document_id || processingOcr || uploading || deleting) return;
@@ -295,14 +314,29 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
     setUploadSuccess(null);
     try {
       const base64 = await fileToBase64(file);
-      await documentService.upload(citizenId, {
+      const uploadResponse = await documentService.upload(citizenId, {
         requirement_type: requirement.type,
         filename: file.name,
         content_type: file.type || "application/octet-stream",
         content_base64: base64,
       });
+      const documentId = uploadResponse?.data?.document_id;
       setFile(null);
-      setUploadSuccess(t("docs.upload_success"));
+      let successMessage = t("docs.upload_success");
+      if (documentId) {
+        try {
+          const ocrResponse = await documentService.triggerOCR(citizenId, documentId);
+          if (ocrResponse.data?.ocr_status === "COMPLETED") {
+            const extractionResponse = await documentService.extractData(citizenId, documentId);
+            if (extractionResponse.data?.extraction_status === "COMPLETED") {
+              successMessage = "Document uploaded and extracted details saved.";
+            }
+          }
+        } catch {
+          successMessage = "Document uploaded. Text or data extraction needs attention.";
+        }
+      }
+      setUploadSuccess(successMessage);
       onUploadComplete();
     } catch (err) {
       setError(err?.response?.data?.detail || t("docs.upload_failed"));
@@ -438,6 +472,46 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
                     )}
                   </div>
                 </div>
+                {doc.extraction_status === "COMPLETED" && (
+                  <details
+                    className="mt-3 rounded-md border border-line bg-white p-3"
+                    onToggle={(e) => setDetailsOpen(e.currentTarget.open)}
+                  >
+                    <summary className="cursor-pointer text-sm font-semibold text-ink">Complete extracted result</summary>
+                    {detailsOpen && (!extractedData ? (
+                      <p className="mt-2 text-xs text-ink-soft">Loading saved extraction...</p>
+                    ) : (
+                      <div className="mt-3 space-y-3">
+                        {Object.entries(extractedData)
+                          .filter(([key, value]) => !["subjects", "subject_marks"].includes(key) && value !== null && value !== undefined && value !== "")
+                          .length > 0 && (
+                          <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 text-xs">
+                            {Object.entries(extractedData)
+                              .filter(([key, value]) => !["subjects", "subject_marks"].includes(key) && value !== null && value !== undefined && value !== "")
+                              .map(([key, value]) => (
+                                <div key={key} className="flex justify-between gap-3 border-b border-line/70 pb-1">
+                                  <dt className="font-medium text-ink-soft">{FIELD_LABELS[key] || key.replace(/_/g, " ")}</dt>
+                                  <dd className="text-right text-ink break-words">{key === "annual_income" && typeof value === "number" ? `₹${value.toLocaleString("en-IN")}` : typeof value === "object" ? JSON.stringify(value) : String(value)}</dd>
+                                </div>
+                              ))}
+                          </dl>
+                        )}
+                        {(() => {
+                          const subjects = extractedData.subjects || extractedData.subject_marks || [];
+                          if (!subjects.length) return null;
+                          return (
+                            <div className="overflow-x-auto rounded border border-line">
+                              <table className="w-full text-xs text-left">
+                                <thead className="bg-paper text-ink-soft"><tr><th className="p-2">Subject</th><th className="p-2">Max marks</th><th className="p-2">Marks obtained</th><th className="p-2">Grade</th></tr></thead>
+                                <tbody className="divide-y divide-line">{subjects.map((subject, index) => <tr key={`${subject.subject_code || subject.subject_name || index}-${index}`}><td className="p-2">{subject.subject_name || subject.name || "—"}</td><td className="p-2">{subject.max_marks ?? "—"}</td><td className="p-2">{subject.total_marks ?? subject.marks_obtained ?? subject.marks ?? "—"}</td><td className="p-2">{subject.grade || "—"}</td></tr>)}</tbody>
+                              </table>
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    ))}
+                  </details>
+                )}
               </div>
             ) : (
               <p className="text-sm text-ink-soft flex items-center gap-2">
@@ -1098,7 +1172,7 @@ export default function DocumentsPage() {
   return (
     <div className="max-w-[1040px]">
       <header className="border-b border-line pb-7 mb-8">
-        <h1 className="text-[32px] leading-tight mb-3">{t("docs.title", "Your Documents")}</h1>
+        <h1 className="text-[2rem] leading-tight mb-3">{t("docs.title", "Your Documents")}</h1>
         <p className="max-w-[68ch] mb-3">
           {t("docs.ocr_intro")}
         </p>

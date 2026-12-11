@@ -70,6 +70,25 @@
   }
 }
 
+/* Default 125% desktop visual scale while keeping mobile/tablet (< 1024px) at native 100% */
+@media (min-width: 1024px) {
+  html {
+    font-size: 106.25%;
+  }
+}
+
+@media (min-width: 1280px) {
+  html {
+    font-size: 118.75%;
+  }
+}
+
+@media (min-width: 1320px) {
+  html {
+    font-size: 125%;
+  }
+}
+
 @layer utilities {
   .no-scrollbar::-webkit-scrollbar {
     display: none;

@@ -72,7 +72,7 @@ export default function SchemeDetailPage() {
           <Badge variant={displayScheme.status === "ACTIVE" ? "ok" : "excl"}>{t(`status.${displayScheme.status}`, displayScheme.status)}</Badge>
           {displayScheme.target_persona && <Badge variant="neutral">{t("scheme_detail.for_citizens", { persona: displayScheme.target_persona.toLowerCase() })}</Badge>}
         </div>
-        <h1 className="text-[32px] leading-tight mb-3">{displayScheme.scheme_name}</h1>
+        <h1 className="text-[2rem] leading-tight mb-3">{displayScheme.scheme_name}</h1>
         {displayScheme.department_name && <p className="mb-3">{displayScheme.department_name}</p>}
         {displayScheme.benefit_description && (
           <div className="bg-accent-tint border border-line rounded-sm p-4 max-w-[75ch]">

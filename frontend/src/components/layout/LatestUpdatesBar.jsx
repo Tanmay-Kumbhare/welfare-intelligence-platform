@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
+import { ChevronLeft, ChevronRight, Megaphone, Pause, Play } from "lucide-react";
 import { getActiveAnnouncements } from "../../data/announcements";
 import { useLanguage } from "../../i18n/LanguageContext";
 
@@ -53,29 +53,30 @@ export default function LatestUpdatesBar({ items }) {
   };
 
   const controlBtnClass =
-    "inline-flex items-center justify-center h-6 w-6 rounded-md text-white opacity-75 hover:opacity-100 hover:bg-white/15 transition-all focus-visible:outline-2 focus-visible:outline-amber-300";
+    "inline-flex items-center justify-center h-6 w-6 rounded-md text-ink-soft hover:text-ink hover:bg-ink/10 transition-colors focus-visible:outline-2 focus-visible:outline-accent";
 
   return (
     <section
       aria-label={t("updates.region_label", "Latest updates and announcements")}
-      className="bg-ink text-white border-b border-ink/80"
+      className="bg-accent-tint text-ink border-b border-line"
     >
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center gap-2 sm:gap-3 min-h-[34px]">
-        {/* Amber Latest Updates pill badge */}
-        <div className="inline-flex items-center bg-accent text-white text-xs font-semibold px-3 py-1 rounded-e-full shrink-0 -ms-4 sm:-ms-6 lg:-ms-8 ps-4 sm:ps-6 lg:ps-8">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-1.5 flex items-center gap-2.5 sm:gap-3 min-h-[38px]">
+        {/* Civic warm-pill Latest Updates badge */}
+        <div className="inline-flex items-center gap-1.5 bg-paper-raised text-accent-ink border border-accent/30 rounded-full px-2.5 py-0.5 text-[11px] sm:text-xs font-semibold shrink-0">
+          <Megaphone className="h-3.5 w-3.5 text-accent shrink-0" aria-hidden="true" />
           <span className="whitespace-nowrap">{t("updates.label", "Latest Updates")}</span>
         </div>
 
         {/* Announcement message */}
         <div
-          className="flex-1 min-w-0 py-1.5 flex items-center gap-2 text-xs sm:text-[13px] text-white/95"
+          className="flex-1 min-w-0 flex items-center gap-2 text-xs sm:text-[13px] text-ink"
           aria-live={manualLive ? "polite" : "off"}
         >
-          <span className="truncate">{message}</span>
+          <span className="truncate font-medium">{message}</span>
           {current.to && linkLabel && (
             <Link
               to={current.to}
-              className="shrink-0 font-semibold text-amber-300 hover:text-amber-200 underline underline-offset-2 whitespace-nowrap"
+              className="shrink-0 font-semibold text-accent-ink hover:text-ink underline underline-offset-2 whitespace-nowrap transition-colors"
             >
               {linkLabel}
             </Link>
@@ -85,7 +86,7 @@ export default function LatestUpdatesBar({ items }) {
               href={current.href}
               target="_blank"
               rel="noreferrer"
-              className="shrink-0 font-semibold text-amber-300 hover:text-amber-200 underline underline-offset-2 whitespace-nowrap"
+              className="shrink-0 font-semibold text-accent-ink hover:text-ink underline underline-offset-2 whitespace-nowrap transition-colors"
             >
               {linkLabel}
             </a>
@@ -95,7 +96,7 @@ export default function LatestUpdatesBar({ items }) {
         {/* Rotation controls */}
         {count > 1 && (
           <div className="flex items-center gap-0.5 shrink-0">
-            <span className="hidden md:inline text-[11px] text-white/75 tabular-nums me-1">
+            <span className="hidden md:inline text-[11px] font-medium text-ink-soft tabular-nums me-1">
               {safeIndex + 1}/{count}
             </span>
             <button

@@ -103,7 +103,7 @@ export default function WhyExcludedPage() {
       </Link>
       <header className="border-b border-line pb-7 mb-8">
         <p className="font-mono text-xs text-accent-ink mb-2">{t("why_excluded.kicker", "V1 ELIGIBILITY EXPLANATION")}</p>
-        <h1 className="text-[32px] leading-tight mb-3">{t("why_excluded.title", "Why excluded?")}</h1>
+        <h1 className="text-[2rem] leading-tight mb-3">{t("why_excluded.title", "Why excluded?")}</h1>
         <p className="max-w-[68ch] mb-0">
           {t("why_excluded.subtitle", "This explains eligibility-rule exclusion only. It does not diagnose application status or document discrepancies.")}
         </p>

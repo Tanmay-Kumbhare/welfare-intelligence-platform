@@ -5,9 +5,12 @@ import Header from "../../components/layout/Header";
 import LanguageSelector from "../../components/layout/LanguageSelector";
 import { clearAuth, saveToken, saveUser } from "../../services/auth";
 import { translationService } from "../../services/api";
+import { DEFAULT_UI_CATALOG, UI_CATALOG_KEYS } from "../defaultCatalog";
 import { LanguageProvider, useLanguage } from "../LanguageContext";
 import { LANGUAGE_STORAGE_KEY, SUPPORTED_LANGUAGES } from "../languages";
 import { useTranslatedForm, useTranslatedSchemes } from "../useTranslatedData";
+import fs from "node:fs";
+import path from "node:path";
 
 vi.mock("../../services/api", async () => {
   const actual = await vi.importActual("../../services/api");
@@ -23,6 +26,10 @@ vi.mock("../../services/api", async () => {
     },
   };
 });
+
+function TestLanguageProvider(props) {
+  return <LanguageProvider preferStaticBundles={false} {...props} />;
+}
 
 function NavigationHarness() {
   const navigate = useNavigate();
@@ -110,9 +117,9 @@ describe("Multilingual Foundation", () => {
   it("supports Urdu RTL and restores LTR for other languages", async () => {
     render(
       <MemoryRouter>
-        <LanguageProvider>
+        <TestLanguageProvider>
           <NavigationHarness />
-        </LanguageProvider>
+        </TestLanguageProvider>
       </MemoryRouter>
     );
 
@@ -136,9 +143,9 @@ describe("Multilingual Foundation", () => {
   it("persists selected language across navigation, login/logout, and remount (refresh)", async () => {
     const { unmount } = render(
       <MemoryRouter initialEntries={["/"]}>
-        <LanguageProvider>
+        <TestLanguageProvider>
           <NavigationHarness />
-        </LanguageProvider>
+        </TestLanguageProvider>
       </MemoryRouter>
     );
 
@@ -171,9 +178,9 @@ describe("Multilingual Foundation", () => {
     unmount();
     render(
       <MemoryRouter initialEntries={["/"]}>
-        <LanguageProvider>
+        <TestLanguageProvider>
           <NavigationHarness />
-        </LanguageProvider>
+        </TestLanguageProvider>
       </MemoryRouter>
     );
     expect(screen.getByRole("combobox")).toHaveValue("mr");
@@ -181,20 +188,20 @@ describe("Multilingual Foundation", () => {
   });
 
   it("falls back safely to English when backend translation fails", async () => {
-    translationService.resolve.mockRejectedValueOnce(new Error("Network offline"));
+    translationService.resolve.mockRejectedValue(new Error("Network offline"));
 
     render(
       <MemoryRouter>
-        <LanguageProvider>
+        <TestLanguageProvider>
           <NavigationHarness />
-        </LanguageProvider>
+        </TestLanguageProvider>
       </MemoryRouter>
     );
 
     fireEvent.change(screen.getByLabelText("Select language"), { target: { value: "gu" } });
 
     await waitFor(() => {
-      expect(translationService.resolve).toHaveBeenCalledTimes(1);
+      expect(translationService.resolve).toHaveBeenCalledTimes(2);
     });
     expect(screen.getByTestId("nav-sample")).toHaveTextContent("Schemes");
   });
@@ -204,9 +211,9 @@ describe("Multilingual Foundation", () => {
 
     render(
       <MemoryRouter>
-        <LanguageProvider>
+        <TestLanguageProvider>
           <NavigationHarness />
-        </LanguageProvider>
+        </TestLanguageProvider>
       </MemoryRouter>
     );
 
@@ -268,9 +275,9 @@ describe("Multilingual Foundation", () => {
 
     render(
       <MemoryRouter>
-        <LanguageProvider>
+        <TestLanguageProvider>
           <WelcomeHarness />
-        </LanguageProvider>
+        </TestLanguageProvider>
       </MemoryRouter>
     );
 
@@ -399,9 +406,9 @@ describe("Multilingual Foundation", () => {
 
     render(
       <MemoryRouter>
-        <LanguageProvider>
+        <TestLanguageProvider>
           <DynamicDataHarness />
-        </LanguageProvider>
+        </TestLanguageProvider>
       </MemoryRouter>
     );
 
@@ -432,9 +439,9 @@ describe("Multilingual Foundation", () => {
 
     render(
       <MemoryRouter>
-        <LanguageProvider>
+        <TestLanguageProvider>
           <NavigationHarness />
-        </LanguageProvider>
+        </TestLanguageProvider>
       </MemoryRouter>
     );
 
@@ -442,5 +449,70 @@ describe("Multilingual Foundation", () => {
       expect(translationService.resolve).toHaveBeenCalledTimes(1);
       expect(screen.getByTestId("nav-sample")).toHaveTextContent("योजनाएं");
     });
+  });
+
+  it("translates UI and seeded schemes from lazy static JSON bundles with zero backend calls", async () => {
+    const schemeId = "22222222-2222-2222-2222-222222222222";
+    const seededSchemes = [
+      {
+        scheme_id: schemeId,
+        scheme_name: "PM Kisan Samman Nidhi (PM-KISAN)",
+        department_name: "Ministry of Agriculture & Farmers Welfare",
+        scheme_category: "AGRICULTURE",
+        target_persona: "FARMER",
+        status: "ACTIVE",
+      },
+    ];
+
+    function StaticHarness() {
+      const { t, setLanguage } = useLanguage();
+      const translatedSchemes = useTranslatedSchemes(seededSchemes);
+      return (
+        <div>
+          <button type="button" onClick={() => setLanguage("hi")}>Load HI Static</button>
+          <span data-testid="hero-title">{t("home.hero_title")}</span>
+          <span data-testid="seeded-scheme">{translatedSchemes[0].scheme_name}</span>
+        </div>
+      );
+    }
+
+    render(
+      <MemoryRouter>
+        <LanguageProvider>
+          <StaticHarness />
+        </LanguageProvider>
+      </MemoryRouter>
+    );
+
+    fireEvent.click(screen.getByText("Load HI Static"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("hero-title")).toHaveTextContent(
+        "जानें कौन-सी सरकारी योजनाएँ आपके लिए हैं।"
+      );
+      expect(screen.getByTestId("seeded-scheme")).not.toHaveTextContent(
+        "PM Kisan Samman Nidhi (PM-KISAN)"
+      );
+    });
+    expect(translationService.resolve).not.toHaveBeenCalled();
+  });
+
+  it("ships valid lazy JSON locale bundles with full UI key parity and intact placeholders", () => {
+    const localesDir = path.resolve(__dirname, "..", "locales");
+    const nonEnglishCodes = SUPPORTED_LANGUAGES.map((l) => l.code).filter((c) => c !== "en");
+    for (const code of nonEnglishCodes) {
+      const bundlePath = path.join(localesDir, `${code}.json`);
+      expect(fs.existsSync(bundlePath), `Missing bundle ${code}.json`).toBe(true);
+      const parsed = JSON.parse(fs.readFileSync(bundlePath, "utf-8"));
+      expect(parsed.lang).toBe(code);
+      for (const key of UI_CATALOG_KEYS) {
+        expect(typeof parsed.ui?.[key]).toBe("string");
+        expect(parsed.ui[key].length).toBeGreaterThan(0);
+        const placeholders = DEFAULT_UI_CATALOG[key].match(/\{[a-zA-Z0-9_]+\}/g) || [];
+        for (const token of placeholders) {
+          expect(parsed.ui[key]).toContain(token);
+        }
+      }
+    }
   });
 });

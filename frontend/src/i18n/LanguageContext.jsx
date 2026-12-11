@@ -22,6 +22,10 @@ import {
   loadStoredLanguage,
   saveStoredLanguage,
 } from "./languages";
+import {
+  getCachedStaticLocaleBundle,
+  loadStaticLocaleBundle,
+} from "./localeBundles";
 
 const CACHE_PREFIX = "vidyasetu.i18n_cache.";
 const SCHEME_CACHE_PREFIX = "vidyasetu.i18n_schemes.";
@@ -65,9 +69,12 @@ function writeJsonCache(storageKey, data, version = null) {
   }
 }
 
-async function resolveWithRetry(payload, { timeout = 20000, retries = 1 } = {}) {
+async function resolveWithRetry(payload, { timeout = 20000, retries = 1, isCancelled = null } = {}) {
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
+    if (isCancelled && isCancelled()) {
+      throw lastErr || new Error("Cancelled");
+    }
     try {
       return await translationService.resolve(payload, { timeout });
     } catch (err) {
@@ -110,28 +117,56 @@ const FALLBACK_CONTEXT = {
   fallbackReason: null,
   schemeTranslations: {},
   formTranslations: null,
+  staticStrings: null,
+  staticBundleReady: true,
   translatePublicSchemes: async () => ({ schemes: {}, fallbackUsed: true }),
   translatePublicForm: async () => ({ form: null, fallbackUsed: true }),
 };
 
 const LanguageContext = createContext(FALLBACK_CONTEXT);
 
-export function LanguageProvider({ children, initialLanguage }) {
+export function LanguageProvider({
+  children,
+  initialLanguage,
+  preferStaticBundles = true,
+}) {
   const [language, setLanguageState] = useState(() =>
     isSupportedLanguage(initialLanguage) ? initialLanguage : loadStoredLanguage()
   );
   const activeLanguageRef = useRef(language);
   activeLanguageRef.current = language;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [catalogByLang, setCatalogByLang] = useState(() => {
     const initial = new Map([[DEFAULT_LANGUAGE, DEFAULT_UI_CATALOG]]);
     if (isSupportedLanguage(language) && language !== DEFAULT_LANGUAGE) {
-      const cached = readJsonCache(`${CACHE_PREFIX}${language}`, UI_CATALOG_VERSION);
-      if (hasAllCatalogKeys(cached)) initial.set(language, cached);
+      const staticBundle = preferStaticBundles ? getCachedStaticLocaleBundle(language) : null;
+      if (staticBundle?.ui && hasAllCatalogKeys(staticBundle.ui)) {
+        initial.set(language, { ...DEFAULT_UI_CATALOG, ...staticBundle.ui });
+      } else {
+        const cached = readJsonCache(`${CACHE_PREFIX}${language}`, UI_CATALOG_VERSION);
+        if (hasAllCatalogKeys(cached)) initial.set(language, cached);
+      }
     }
     return initial;
   });
 
+  const [stringsByLang, setStringsByLang] = useState(() => {
+    const initial = new Map();
+    if (preferStaticBundles && isSupportedLanguage(language) && language !== DEFAULT_LANGUAGE) {
+      const staticBundle = getCachedStaticLocaleBundle(language);
+      if (staticBundle?.strings) {
+        initial.set(language, staticBundle.strings);
+      }
+    }
+    return initial;
+  });
   const [schemesByLang, setSchemesByLang] = useState(() => new Map());
   const [formsByLang, setFormsByLang] = useState(() => new Map());
   const [translating, setTranslating] = useState(false);
@@ -165,7 +200,8 @@ export function LanguageProvider({ children, initialLanguage }) {
     return () => window.removeEventListener("storage", onStorage);
   }, []);
 
-  // Fetch server-controlled UI translations whenever non-English language is selected.
+  // Fetch lazy static locale bundle first (<10ms, zero API load); only fall back
+  // to backend /translate/resolve for uncovered keys or when static bundles are disabled.
   useEffect(() => {
     const reqLang = language;
     if (reqLang === DEFAULT_LANGUAGE) {
@@ -174,13 +210,14 @@ export function LanguageProvider({ children, initialLanguage }) {
       return;
     }
 
-    if (hasAllCatalogKeys(catalogByLang.get(reqLang))) {
+    const staticReady = !preferStaticBundles || stringsByLang.has(reqLang);
+    if (hasAllCatalogKeys(catalogByLang.get(reqLang)) && staticReady) {
       setTranslating(false);
       return;
     }
 
     const cached = readJsonCache(`${CACHE_PREFIX}${reqLang}`, UI_CATALOG_VERSION);
-    if (hasAllCatalogKeys(cached)) {
+    if (hasAllCatalogKeys(cached) && staticReady) {
       setCatalogByLang((prev) => {
         const next = new Map(prev);
         next.set(reqLang, { ...DEFAULT_UI_CATALOG, ...cached });
@@ -196,32 +233,71 @@ export function LanguageProvider({ children, initialLanguage }) {
 
     setTranslating(true);
 
-    const request = resolveWithRetry(
-      {
-        target_lang: reqLang,
-        keys: UI_CATALOG_KEYS,
-      },
-      { timeout: 20000, retries: 1 }
-    )
-      .then((res) => {
-        const data = res?.data || {};
-        const translations = data.translations || DEFAULT_UI_CATALOG;
-        const usedFallback = Boolean(data.fallback_used);
-        if (!usedFallback) {
-          writeJsonCache(`${CACHE_PREFIX}${reqLang}`, translations, UI_CATALOG_VERSION);
-        }
-        setCatalogByLang((prev) => {
+    const request = (async () => {
+      let keysToFetch = UI_CATALOG_KEYS;
+      let mergedBase = {};
+
+      if (preferStaticBundles) {
+        const bundle = await loadStaticLocaleBundle(reqLang);
+        setStringsByLang((prev) => {
           const next = new Map(prev);
-          next.set(reqLang, { ...DEFAULT_UI_CATALOG, ...translations });
+          next.set(
+            reqLang,
+            bundle?.strings && typeof bundle.strings === "object" ? bundle.strings : {}
+          );
           return next;
         });
-        if (activeLanguageRef.current === reqLang) {
-          setFallbackState({
-            used: usedFallback,
-            reason: data.fallback_reason || null,
+        if (bundle?.ui && typeof bundle.ui === "object") {
+          mergedBase = bundle.ui;
+          setCatalogByLang((prev) => {
+            const next = new Map(prev);
+            next.set(reqLang, { ...DEFAULT_UI_CATALOG, ...mergedBase });
+            return next;
           });
+          keysToFetch = UI_CATALOG_KEYS.filter(
+            (k) => typeof mergedBase[k] !== "string" || mergedBase[k].length === 0
+          );
         }
-      })
+      }
+
+      if (keysToFetch.length === 0) {
+        writeJsonCache(
+          `${CACHE_PREFIX}${reqLang}`,
+          { ...DEFAULT_UI_CATALOG, ...mergedBase },
+          UI_CATALOG_VERSION
+        );
+        if (activeLanguageRef.current === reqLang) {
+          setFallbackState({ used: false, reason: null });
+        }
+        return;
+      }
+
+      const res = await resolveWithRetry(
+        {
+          target_lang: reqLang,
+          keys: keysToFetch,
+        },
+        { timeout: 20000, retries: 1, isCancelled: () => !mountedRef.current }
+      );
+      const data = res?.data || {};
+      const translations = { ...mergedBase, ...(data.translations || {}) };
+      const resolvedUi = Object.keys(translations).length > 0 ? translations : DEFAULT_UI_CATALOG;
+      const usedFallback = Boolean(data.fallback_used);
+      if (!usedFallback) {
+        writeJsonCache(`${CACHE_PREFIX}${reqLang}`, resolvedUi, UI_CATALOG_VERSION);
+      }
+      setCatalogByLang((prev) => {
+        const next = new Map(prev);
+        next.set(reqLang, { ...DEFAULT_UI_CATALOG, ...resolvedUi });
+        return next;
+      });
+      if (activeLanguageRef.current === reqLang) {
+        setFallbackState({
+          used: usedFallback,
+          reason: data.fallback_reason || null,
+        });
+      }
+    })()
       .catch(() => {
         if (activeLanguageRef.current === reqLang) {
           setFallbackState({ used: true, reason: "network_or_unavailable" });
@@ -235,7 +311,7 @@ export function LanguageProvider({ children, initialLanguage }) {
       });
 
     inFlightUiRef.current.set(reqLang, request);
-  }, [language, catalogByLang]);
+  }, [language, catalogByLang, stringsByLang, preferStaticBundles]);
 
   const setLanguage = useCallback((nextLang) => {
     const persisted = saveStoredLanguage(nextLang);
@@ -264,7 +340,7 @@ export function LanguageProvider({ children, initialLanguage }) {
 
   // Only allowlisted public scheme IDs are sent — never citizen PII or user input.
   const translatePublicSchemes = useCallback(
-    async ({ schemeIds = [], includeAllActive = false } = {}) => {
+    async ({ schemeIds = [], includeAllActive = false, schemeVersions = null } = {}) => {
       const reqLang = language;
       if (reqLang === DEFAULT_LANGUAGE) {
         return { schemes: {}, fallbackUsed: false, fallbackReason: null };
@@ -273,7 +349,14 @@ export function LanguageProvider({ children, initialLanguage }) {
       const existingMap = schemesByLang.get(reqLang) || readJsonCache(`${SCHEME_CACHE_PREFIX}${reqLang}`) || {};
       const missingIds = includeAllActive
         ? []
-        : schemeIds.filter((id) => id && !existingMap[id]);
+        : schemeIds.filter((id) => {
+            if (!id) return false;
+            const cachedEntry = existingMap[id];
+            if (!cachedEntry) return true;
+            const expectedVer = schemeVersions?.[String(id)];
+            if (expectedVer && cachedEntry._sourceVersion !== expectedVer) return true;
+            return false;
+          });
 
       if (!includeAllActive && missingIds.length === 0 && Object.keys(existingMap).length > 0) {
         if (!schemesByLang.has(reqLang)) {
@@ -295,7 +378,12 @@ export function LanguageProvider({ children, initialLanguage }) {
         })
         .then((res) => {
           const data = res?.data || {};
-          const incoming = data.schemes || {};
+          const incomingRaw = data.schemes || {};
+          const incoming = {};
+          for (const [sid, sData] of Object.entries(incomingRaw)) {
+            const ver = schemeVersions?.[String(sid)];
+            incoming[sid] = ver ? { ...sData, _sourceVersion: ver } : sData;
+          }
           const usedFallback = Boolean(data.fallback_used);
           const merged = { ...existingMap, ...incoming };
           if (!usedFallback && Object.keys(incoming).length > 0) {
@@ -325,7 +413,7 @@ export function LanguageProvider({ children, initialLanguage }) {
 
   // Only allowlisted public form codes are sent — never citizen answers.
   const translatePublicForm = useCallback(
-    async (formCode = "GENERAL_CITIZEN_PROFILE") => {
+    async (formCode = "GENERAL_CITIZEN_PROFILE", expectedVersion = null) => {
       const reqLang = language;
       if (reqLang === DEFAULT_LANGUAGE) {
         return { form: null, fallbackUsed: false, fallbackReason: null };
@@ -333,7 +421,11 @@ export function LanguageProvider({ children, initialLanguage }) {
 
       const cacheKey = `${reqLang}:${formCode}`;
       const existing = formsByLang.get(cacheKey) || readJsonCache(`${FORM_CACHE_PREFIX}${cacheKey}`);
-      if (existing) {
+      const versionMatches =
+        expectedVersion == null ||
+        existing?.version == null ||
+        String(existing.version) === String(expectedVersion);
+      if (existing && versionMatches) {
         if (!formsByLang.has(cacheKey)) {
           setFormsByLang((prev) => new Map(prev).set(cacheKey, existing));
         }
@@ -390,6 +482,19 @@ export function LanguageProvider({ children, initialLanguage }) {
     [formsByLang, language]
   );
 
+  const staticStrings = useMemo(
+    () => stringsByLang.get(language) || null,
+    [stringsByLang, language]
+  );
+
+  const staticBundleReady = useMemo(
+    () =>
+      language === DEFAULT_LANGUAGE ||
+      !preferStaticBundles ||
+      stringsByLang.has(language),
+    [language, preferStaticBundles, stringsByLang]
+  );
+
   const value = useMemo(
     () => ({
       language,
@@ -404,6 +509,8 @@ export function LanguageProvider({ children, initialLanguage }) {
       fallbackReason: fallbackState.reason,
       schemeTranslations,
       formTranslations,
+      staticStrings,
+      staticBundleReady,
       translatePublicSchemes,
       translatePublicForm,
     }),
@@ -418,6 +525,8 @@ export function LanguageProvider({ children, initialLanguage }) {
       fallbackState,
       schemeTranslations,
       formTranslations,
+      staticStrings,
+      staticBundleReady,
       translatePublicSchemes,
       translatePublicForm,
     ]

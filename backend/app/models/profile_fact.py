@@ -35,6 +35,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
+from app.auth.crypto import EncryptedText
 from app.database import Base
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -88,9 +89,8 @@ class ProfileFact(Base):
     )
     # e.g. ANNUAL_INCOME, DATE_OF_BIRTH, AGE, SOCIAL_CATEGORY
     fact_code: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
-    # Native typed value of the fact. Stored as TEXT plus data_type;
-    # typed accessors convert at read time (keeps one value column for all types).
-    fact_value: Mapped[str | None] = mapped_column(Text)
+    # Native typed value of the fact. Encrypted at rest (AES-256-GCM) when persisted.
+    fact_value: Mapped[str | None] = mapped_column(EncryptedText(context="profile_fact"))
     data_type: Mapped[str] = mapped_column(String(20), nullable=False)
     # USER_INPUT | DOCUMENT | OCR | GOVERNMENT_API | EXTERNAL_VERIFICATION |
     # ADMIN_VERIFIED | SYSTEM_DERIVED
@@ -142,8 +142,8 @@ class ProfileFactProvenance(Base):
     source_type: Mapped[str] = mapped_column(String(30), nullable=False)
     # Opaque pointer to the origin: file path, record ID, endpoint name, etc.
     source_reference: Mapped[str | None] = mapped_column(String(255))
-    # Verbatim excerpt the value was taken from (for explainability).
-    source_text: Mapped[str | None] = mapped_column(Text)
+    # Verbatim excerpt the value was taken from (encrypted at rest).
+    source_text: Mapped[str | None] = mapped_column(EncryptedText(context="provenance_text"))
     # Optional links into the evidence chain.
     document_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     form_answer_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -157,9 +157,13 @@ class ProfileFactProvenance(Base):
         nullable=False, server_default=func.now()
     )
 
-    # Audit & change tracking
-    previous_value: Mapped[str | None] = mapped_column(Text, nullable=True)
-    new_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Audit & change tracking (Phase 4) — values encrypted at rest
+    previous_value: Mapped[str | None] = mapped_column(
+        EncryptedText(context="provenance_val"), nullable=True
+    )
+    new_value: Mapped[str | None] = mapped_column(
+        EncryptedText(context="provenance_val"), nullable=True
+    )
     action_performed: Mapped[str | None] = mapped_column(String(50), nullable=True)
     acting_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)

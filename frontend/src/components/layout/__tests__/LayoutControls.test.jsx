@@ -1,8 +1,12 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import AccessibilityToolbar from "../AccessibilityToolbar";
 import LatestUpdatesBar from "../LatestUpdatesBar";
+import Layout from "../Layout";
+
+vi.mock("../Header", () => ({ default: () => null }));
+vi.mock("../Footer", () => ({ default: () => null }));
 
 vi.mock("../../../i18n/LanguageContext", () => ({
   useLanguage: () => ({
@@ -54,6 +58,31 @@ describe("AccessibilityToolbar", () => {
     expect(decBtn).toBeEnabled();
     expect(resetBtn).toBeTruthy();
   });
+
+  it("scales relative to the 125% desktop baseline when wide desktop media query matches", () => {
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query) => ({
+      matches: query === "(min-width: 1320px)",
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    try {
+      render(<AccessibilityToolbar />);
+      expect(document.documentElement.style.fontSize).toBe("");
+
+      fireEvent.click(screen.getAllByRole("button", { name: /increase text size/i })[0]);
+      expect(document.documentElement.style.fontSize).toBe("136.71875%");
+
+      fireEvent.click(screen.getAllByRole("button", { name: /reset text size/i })[0]);
+      expect(document.documentElement.style.fontSize).toBe("");
+
+      fireEvent.click(screen.getAllByRole("button", { name: /decrease text size/i })[0]);
+      expect(document.documentElement.style.fontSize).toBe("117.1875%");
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
 });
 
 describe("LatestUpdatesBar", () => {
@@ -85,5 +114,32 @@ describe("LatestUpdatesBar", () => {
     const pauseBtn = screen.getByRole("button", { name: /pause updates/i });
     fireEvent.click(pauseBtn);
     expect(screen.getByRole("button", { name: /resume updates/i })).toBeInTheDocument();
+  });
+});
+
+describe("Citizen Layout latest updates placement", () => {
+  it("shows the updates bar on home only", () => {
+    const { unmount } = render(
+      <MemoryRouter initialEntries={["/"]}>
+        <Routes>
+          <Route element={<Layout />}>
+            <Route path="/" element={<div>Home content</div>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    );
+    expect(screen.getByText("Latest Updates")).toBeInTheDocument();
+
+    unmount();
+    render(
+      <MemoryRouter initialEntries={["/profile"]}>
+        <Routes>
+          <Route element={<Layout />}>
+            <Route path="/profile" element={<div>Profile content</div>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    );
+    expect(screen.queryByText("Latest Updates")).not.toBeInTheDocument();
   });
 });

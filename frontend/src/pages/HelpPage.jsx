@@ -21,7 +21,7 @@ export default function HelpPage() {
     <div className="max-w-4xl mx-auto space-y-10 pb-12">
       {/* Header */}
       <header className="border-b border-line pb-6">
-        <h1 className="text-[32px] font-bold text-ink mb-3">{t("help.title")}</h1>
+        <h1 className="text-[2rem] font-bold text-ink mb-3">{t("help.title")}</h1>
         <p className="text-base text-ink-soft max-w-[70ch] leading-relaxed">
           {t("help.intro")}
         </p>

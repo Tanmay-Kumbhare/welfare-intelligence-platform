@@ -460,18 +460,18 @@ class DocumentExtractionService:
 
     @classmethod
     def extract_aadhaar_number(cls, text: str) -> Optional[str]:
-        """Extracts 12-digit or masked Aadhaar number (ignores 16-digit VID)."""
+        """
+        Extracts Aadhaar number in UIDAI-compliant masked format 'XXXX XXXX <last4>'
+        (ignores 16-digit VID). Unmasked 12-digit Aadhaar numbers are immediately masked.
+        """
         cleaned_text = re.sub(r"\bVID\s*[:\-–]?\s*\d[\d\s\-]{14,22}", "", text, flags=re.IGNORECASE)
-        match = re.search(r"\b(\d{4}[\s\-]\d{4}[\s\-]\d{4})\b", cleaned_text)
+        match = re.search(r"\b(\d{4}[ \t\-]\d{4}[ \t\-](\d{4}))\b", cleaned_text)
         if match:
-            digits = re.sub(r"[^\d]", "", match.group(1))
-            if len(digits) == 12:
-                return f"{digits[:4]} {digits[4:8]} {digits[8:]}"
+            return f"XXXX XXXX {match.group(2)}"
 
-        match_cont = re.search(r"(?<!\d)(\d{12})(?!\d)", cleaned_text)
+        match_cont = re.search(r"(?<!\d)(\d{8}(\d{4}))(?!\d)", cleaned_text)
         if match_cont:
-            val = match_cont.group(1)
-            return f"{val[:4]} {val[4:8]} {val[8:]}"
+            return f"XXXX XXXX {match_cont.group(2)}"
 
         # Masked e-Aadhaar / myAadhaar format (e.g. "XXXXXXXX6970", "XXXX XXXX 6970", "******4%6970")
         masked = re.search(
@@ -742,7 +742,7 @@ class DocumentExtractionService:
         """Extracts overall exam result (PASS / FAIL / COMPARTMENT / QUALIFIED / ATKT)."""
         m = re.search(
             r"(?:(?:Cumulative\s+)?Result(?:\s*Status)?|परिणाम)\s*[:\-–]?\s*"
-            r"(PASS|FAIL|COMPARTMENT|QUALIFIED|PASSED|ATKT|pags|pacs|paas)",
+            r"[|]?\s*(PASS|FAIL|COMPARTMENT|QUALIFIED|PASSED|ATKT|pags|pacs|paas)",
             text,
             re.IGNORECASE,
         )
@@ -784,6 +784,38 @@ class DocumentExtractionService:
         )
         for line in text.splitlines():
             clean_l = line.strip()
+            # OCR can preserve a Maharashtra marksheet table as pipe-separated columns:
+            # "01ENGLISH | ENG | 100 | 065 | SIXTYFIVE".
+            columns = [part.strip() for part in clean_l.split("|")]
+            if len(columns) >= 4:
+                numeric_columns = [
+                    (idx, int(part))
+                    for idx, part in enumerate(columns)
+                    if re.fullmatch(r"\d{2,3}", part)
+                ]
+                if len(numeric_columns) >= 2:
+                    code = None
+                    subject_name = columns[0]
+                    code_match = re.match(r"^((?:\d[A-Z]|[A-Z]\d|\d{2}))\s*([A-Z].+)$", subject_name, re.IGNORECASE)
+                    if code_match:
+                        code, subject_name = code_match.group(1), code_match.group(2)
+                    max_m, obtained_m = numeric_columns[-2][1], numeric_columns[-1][1]
+                    if max_m in (50, 100, 150, 200) and obtained_m <= max_m and len(subject_name) >= 3:
+                        name = re.sub(r"\s+", " ", subject_name.replace("&", " & ")).strip()
+                        key = name.upper()
+                        if key not in seen_names:
+                            seen_names.add(key)
+                            subjects.append({
+                                "subject_code": code,
+                                "subject_name": name,
+                                "theory_marks": None,
+                                "practical_marks": None,
+                                "max_marks": max_m,
+                                "total_marks": obtained_m,
+                                "grade": None,
+                            })
+                    continue
+
             m_row = mh_row_re.match(clean_l)
             if m_row:
                 code = m_row.group(1)
@@ -1105,7 +1137,7 @@ class DocumentExtractionService:
     def extract_percentage(cls, text: str, subjects: Optional[list[dict[str, Any]]] = None) -> Optional[float]:
         """Extracts marks percentage or derives it from explicit 'Total: X / Y' or scored max_marks rows."""
         patterns = [
-            r"(?:Percentage|Aggregate(?:\s*Percentage)?|Percent|Percentage\s*of\s*Marks)\s*[:\-–]?\s*(\d{1,3}(?:\.\d{1,2})?)\s*%?",
+            r"(?:Percentage|Aggregate(?:\s*Percentage)?|Percent|Percentage\s*of\s*Marks)\s*[:\-–]?\s*[|]?\s*(\d{1,3}(?:\.\d{1,2})?)\s*%?",
             r"\b(\d{1,2}\.\d{1,2})\s*%",
         ]
         for pat in patterns:
@@ -1208,6 +1240,25 @@ class DocumentExtractionService:
                         return val
                 except ValueError:
                     continue
+
+        # Some Maharashtra income certificates place the financial year and
+        # annual amount in adjacent cells on one OCR line (e.g. "2025-2026 | 80,000").
+        # OCR often misses the Marathi column heading, so use this constrained
+        # table pattern only after the labelled income patterns above fail.
+        for line in text.splitlines():
+            if re.search(r"20\d{2}\s*[-–/]\s*(?:20)?\d{2}", line):
+                amount_match = re.search(
+                    r"20\d{2}\s*[-–/]\s*(?:20)?\d{2}\s*[|¦]\s*(?:Rs\.?|INR|₹)?\s*([\d,]+(?:\.\d{1,2})?)",
+                    line,
+                    re.IGNORECASE,
+                )
+                if amount_match:
+                    try:
+                        value = float(amount_match.group(1).replace(",", ""))
+                        if 1000 <= value <= 100000000:
+                            return value
+                    except ValueError:
+                        pass
 
         # Multiline Marathi / Hindi / English income table fallback:
         # e.g. "वा षक उ प न (₹)\nअ री ( पये)\n2024 - 2025\n80,000"

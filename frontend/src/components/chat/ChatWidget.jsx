@@ -1,5 +1,4 @@
 import { useState, useRef, useEffect } from "react";
-import { MessageSquare } from "lucide-react";
 import { useLanguage } from "../../i18n/LanguageContext";
 import { chatService } from "../../services/api";
 import { getUser } from "../../services/auth";
@@ -204,6 +203,37 @@ function renderFormattedMessage(text) {
   return <div className="space-y-1">{blocks}</div>;
 }
 
+function VidyaSetuAiIcon({ className = "h-5 w-5" }) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 32 32"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+    >
+      {/* AI Four-Point Spark */}
+      <path
+        d="M16 2.5 L17.6 6.9 L22 8.5 L17.6 10.1 L16 14.5 L14.4 10.1 L10 8.5 L14.4 6.9 Z"
+        fill="#F58220"
+      />
+      <circle cx="8" cy="11.5" r="2" fill="#0B2C52" />
+      <circle cx="24" cy="11.5" r="2" fill="#138808" />
+      {/* Bridge Arch & Pillars */}
+      <path
+        d="M3.5 21 C10 13.5, 22 13.5, 28.5 21 C21.8 16.4, 10.2 16.4, 3.5 21 Z"
+        fill="#0B2C52"
+      />
+      <rect x="9" y="18.2" width="1.9" height="5" rx="0.4" fill="#0B2C52" />
+      <rect x="15.05" y="17.2" width="1.9" height="5.5" rx="0.4" fill="#0B2C52" />
+      <rect x="21.1" y="18.2" width="1.9" height="5" rx="0.4" fill="#0B2C52" />
+      {/* Tricolor Sweep */}
+      <path d="M6.5 26.5 C12.5 23, 19.5 21.8, 26.5 22.2 C19.8 23.2, 13.2 24.6, 7.5 27.4 Z" fill="#F58220" />
+      <path d="M11 27.8 C16 25.2, 21 24, 25.5 24 C21.2 25, 16.8 26.3, 12.2 28.5 Z" fill="#138808" />
+    </svg>
+  );
+}
+
 export default function ChatWidget() {
   const { t } = useLanguage();
   const [open, setOpen] = useState(false);
@@ -392,11 +422,16 @@ export default function ChatWidget() {
               : "w-[360px] sm:w-[420px] h-[540px]"
           }`}
         >
-          <div className="bg-amber-900 text-amber-50 px-4 py-3 flex items-center justify-between">
-            <div>
-              <div className="font-semibold text-sm">{t("chat.title")}</div>
-              <div className="text-[11px] text-amber-200">
-                {t("chat.subtitle")}
+          <div className="bg-[#0B2C52] border-b-2 border-[#F58220] text-white px-4 py-3 flex items-center justify-between">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="inline-flex items-center justify-center h-8 w-8 rounded-full bg-white shadow-xs shrink-0">
+                <VidyaSetuAiIcon className="h-5 w-5" />
+              </span>
+              <div className="min-w-0">
+                <div className="font-semibold text-sm truncate">{t("chat.title")}</div>
+                <div className="text-[11px] text-amber-200 truncate">
+                  {t("chat.subtitle")}
+                </div>
               </div>
             </div>
             <div className="flex items-center gap-2">
@@ -613,9 +648,11 @@ export default function ChatWidget() {
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="bg-[#B4691E] hover:bg-[#9A5512] text-white font-semibold text-xs sm:text-sm px-4 py-2.5 rounded-full shadow-lg shadow-[#0F1E36]/20 hover:scale-[1.02] flex items-center gap-2 transition-all"
+          className="bg-[#0B2C52] hover:bg-[#123A69] text-white font-semibold text-xs sm:text-sm pl-2.5 pr-4 py-2 rounded-full shadow-lg shadow-[#0B2C52]/30 ring-2 ring-[#F58220]/80 hover:scale-[1.02] flex items-center gap-2 transition-all"
         >
-          <MessageSquare className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="inline-flex items-center justify-center h-7 w-7 rounded-full bg-white shrink-0">
+            <VidyaSetuAiIcon className="h-5 w-5" />
+          </span>
           <span>{t("chat.ask_ai")}</span>
         </button>
       )}

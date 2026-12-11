@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import { useLanguage } from "../../i18n/LanguageContext";
 import { chatService } from "../../services/api";
 import { getUser } from "../../services/auth";
@@ -376,8 +376,9 @@ export default function ChatWidget() {
   const speechPendingRef = useRef(new Map());
   const speechRequestRef = useRef(0);
   const speechReadyRef = useRef(null);
+  const speechLanguageRef = useRef(language);
 
-  const stopSpeech = () => {
+  const stopSpeech = useCallback(() => {
     speechRunRef.current += 1;
     window.speechSynthesis?.cancel();
     try { speechSourceRef.current?.stop?.(); } catch { /* The audio may have ended already. */ }
@@ -395,9 +396,9 @@ export default function ChatWidget() {
     setSpeakingOccurrence(-1);
     setSpeechStatus("");
     setSpeechStatusIndex(null);
-  };
+  }, []);
 
-  const ensureIndicSpeechWorker = () => {
+  const ensureIndicSpeechWorker = useCallback(() => {
     if (speechReadyRef.current) return speechReadyRef.current;
     speechReadyRef.current = new Promise((resolve, reject) => {
       const worker = new Worker(`${import.meta.env.BASE_URL}mithi/worker.mjs`, { type: "module" });
@@ -449,7 +450,17 @@ export default function ChatWidget() {
       });
     });
     return speechReadyRef.current;
-  };
+  }, []);
+
+  useEffect(() => {
+    if (speechLanguageRef.current === language) return;
+    speechLanguageRef.current = language;
+    if (!({ en: 1, hi: 1, mr: 1, gu: 1, bn: 1, kn: 1, ml: 1, or: 1, pa: 1, ta: 1, te: 1 })[language]) return;
+    setSpeechStatus("Preparing voice…");
+    ensureIndicSpeechWorker().catch((error) => {
+      setSpeechStatus(error.message || "Could not prepare the speech model.");
+    });
+  }, [language, ensureIndicSpeechWorker]);
 
   useEffect(() => {
     try {
@@ -536,7 +547,7 @@ export default function ChatWidget() {
       speechWorkerRef.current?.terminate();
       speechAudioRef.current?.close?.();
     };
-  }, []);
+  }, [stopSpeech]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -548,7 +559,7 @@ export default function ChatWidget() {
     };
     document.addEventListener("pointerdown", handleOutsidePointer);
     return () => document.removeEventListener("pointerdown", handleOutsidePointer);
-  }, [open, previewItem]);
+  }, [open, previewItem, stopSpeech]);
 
   const toggleSpeech = async (message, messageIndex) => {
     if (speakingIndex === messageIndex) {

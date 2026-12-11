@@ -1,19 +1,25 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import { useLanguage } from "../../i18n/LanguageContext";
 import { chatService } from "../../services/api";
 import { getUser } from "../../services/auth";
 import { getStoredCitizenId } from "../../utils/citizenStorage";
 import { Maximize2, Minimize2, Volume2, Square } from "lucide-react";
 
-function highlightSpokenWord(text, activeWord) {
-  const word = String(activeWord || "").trim();
-  if (!word) return text;
-  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return String(text).split(new RegExp(`(${escaped})`, "ig")).map((part, idx) =>
-    part.toLocaleLowerCase() === word.toLocaleLowerCase()
+function normalizeSpeechToken(value) {
+  return String(value || "").normalize("NFKC").toLocaleLowerCase().match(/[\p{L}\p{N}_'-]+/gu)?.join("") || "";
+}
+
+function highlightSpokenWord(text, activeWord, activeOccurrence, occurrenceRef) {
+  const token = normalizeSpeechToken(activeWord);
+  if (!token || activeOccurrence < 0) return text;
+  return String(text).split(/([\p{L}\p{N}_'-]+)/gu).map((part, idx) => {
+    if (normalizeSpeechToken(part) !== token) return part;
+    const occurrence = occurrenceRef.current;
+    occurrenceRef.current += 1;
+    return occurrence === activeOccurrence
       ? <mark key={`spoken-${idx}`} className="rounded bg-amber-200 text-amber-950 px-0.5">{part}</mark>
-      : part
-  );
+      : part;
+  });
 }
 
 const WELCOME_MESSAGES = {
@@ -34,6 +40,45 @@ const WELCOME_MESSAGES = {
 
 function getWelcomeMessage(language) {
   return WELCOME_MESSAGES[language] || WELCOME_MESSAGES.en;
+}
+
+function splitSpeechIntoChunks(text, maxLength = 180) {
+  const source = String(text || "").trim();
+  if (!source) return [];
+  const sentences = typeof Intl.Segmenter === "function"
+    ? [...new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(source)].map((part) => part.segment)
+    : source.match(/[^.!?।॥]+[.!?।॥]?/gu) || [source];
+  const chunks = [];
+  let current = "";
+  const flush = () => {
+    if (current.trim()) chunks.push(current.trim());
+    current = "";
+  };
+
+  for (const sentence of sentences) {
+    const value = sentence.trim();
+    if (!value) continue;
+    if (value.length <= maxLength && `${current} ${value}`.trim().length <= maxLength) {
+      current = `${current} ${value}`.trim();
+      continue;
+    }
+    flush();
+    if (value.length <= maxLength) {
+      current = value;
+      continue;
+    }
+    let piece = "";
+    for (const word of value.split(/\s+/u)) {
+      if (piece && `${piece} ${word}`.length > maxLength) {
+        chunks.push(piece);
+        piece = "";
+      }
+      piece = `${piece} ${word}`.trim();
+    }
+    current = piece;
+  }
+  flush();
+  return chunks;
 }
 
 const CHAT_HISTORY_KEY = "vidyasetu.chat.history.v1";
@@ -69,7 +114,7 @@ function loadPanelRect() {
   return null;
 }
 
-function renderInlineTokens(text, activeWord = "") {
+function renderInlineTokens(text, activeWord = "", activeOccurrence = -1, occurrenceRef = { current: 0 }) {
   // Handle <br>, [label](url), **bold**, __bold__, *italic*, and `code`
   const tokenRegex =
     /(<br\s*\/?>|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*]+\*\*|__[^_]+__|\*[^*\n]+\*|`[^`\n]+`)/gi;
@@ -92,7 +137,7 @@ function renderInlineTokens(text, activeWord = "") {
           rel="noopener noreferrer"
           className="underline font-medium text-amber-800 hover:text-amber-950 break-words"
         >
-          {highlightSpokenWord(linkMatch[1], activeWord)}
+          {highlightSpokenWord(linkMatch[1], activeWord, activeOccurrence, occurrenceRef)}
         </a>
       );
     }
@@ -101,7 +146,7 @@ function renderInlineTokens(text, activeWord = "") {
     if (boldMatch) {
       return (
         <strong key={idx} className="font-semibold text-stone-900">
-          {highlightSpokenWord(boldMatch[1] || boldMatch[2], activeWord)}
+          {highlightSpokenWord(boldMatch[1] || boldMatch[2], activeWord, activeOccurrence, occurrenceRef)}
         </strong>
       );
     }
@@ -110,7 +155,7 @@ function renderInlineTokens(text, activeWord = "") {
     if (italicMatch) {
       return (
         <em key={idx} className="italic text-stone-700">
-          {highlightSpokenWord(italicMatch[1], activeWord)}
+          {highlightSpokenWord(italicMatch[1], activeWord, activeOccurrence, occurrenceRef)}
         </em>
       );
     }
@@ -122,12 +167,12 @@ function renderInlineTokens(text, activeWord = "") {
           key={idx}
           className="bg-stone-100 text-stone-800 px-1 py-0.5 rounded text-[12px] font-mono"
         >
-          {highlightSpokenWord(codeMatch[1], activeWord)}
+          {highlightSpokenWord(codeMatch[1], activeWord, activeOccurrence, occurrenceRef)}
         </code>
       );
     }
 
-    return <span key={idx}>{highlightSpokenWord(part, activeWord)}</span>;
+    return <span key={idx}>{highlightSpokenWord(part, activeWord, activeOccurrence, occurrenceRef)}</span>;
   });
 }
 
@@ -146,9 +191,10 @@ function isTableLine(line) {
   return trimmed.startsWith("|") && trimmed.includes("|", 1);
 }
 
-function renderFormattedMessage(text, activeWord = "") {
+function renderFormattedMessage(text, activeWord = "", activeOccurrence = -1) {
   const lines = String(text || "").split("\n");
   const blocks = [];
+  const occurrenceRef = { current: 0 };
   let i = 0;
 
   while (i < lines.length) {
@@ -195,7 +241,7 @@ function renderFormattedMessage(text, activeWord = "") {
                     key={hIdx}
                     className="px-2.5 py-2 font-semibold whitespace-nowrap"
                   >
-                  {renderInlineTokens(h, activeWord)}
+                  {renderInlineTokens(h, activeWord, activeOccurrence, occurrenceRef)}
                   </th>
                 ))}
               </tr>
@@ -205,7 +251,7 @@ function renderFormattedMessage(text, activeWord = "") {
                 <tr key={rIdx} className={rIdx % 2 === 1 ? "bg-stone-50/70" : ""}>
                   {headers.map((_, cIdx) => (
                     <td key={cIdx} className="px-2.5 py-2 align-top text-stone-700">
-                      {renderInlineTokens(row[cIdx] ?? "", activeWord)}
+                      {renderInlineTokens(row[cIdx] ?? "", activeWord, activeOccurrence, occurrenceRef)}
                     </td>
                   ))}
                 </tr>
@@ -225,7 +271,7 @@ function renderFormattedMessage(text, activeWord = "") {
           key={`h-${i}`}
           className="font-semibold text-stone-900 pt-1.5 text-[14px]"
         >
-          {renderInlineTokens(headingMatch[1], activeWord)}
+          {renderInlineTokens(headingMatch[1], activeWord, activeOccurrence, occurrenceRef)}
         </div>
       );
       i += 1;
@@ -240,7 +286,7 @@ function renderFormattedMessage(text, activeWord = "") {
           <span className="font-semibold text-amber-900 shrink-0 min-w-[1.1rem]">
             {numMatch[1]}.
           </span>
-          <span className="flex-1">{renderInlineTokens(numMatch[2], activeWord)}</span>
+          <span className="flex-1">{renderInlineTokens(numMatch[2], activeWord, activeOccurrence, occurrenceRef)}</span>
         </div>
       );
       i += 1;
@@ -253,7 +299,7 @@ function renderFormattedMessage(text, activeWord = "") {
       blocks.push(
         <div key={`ul-${i}`} className="flex items-start gap-2 pl-1">
           <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-amber-700 shrink-0" />
-          <span className="flex-1">{renderInlineTokens(bulletMatch[1], activeWord)}</span>
+          <span className="flex-1">{renderInlineTokens(bulletMatch[1], activeWord, activeOccurrence, occurrenceRef)}</span>
         </div>
       );
       i += 1;
@@ -261,7 +307,7 @@ function renderFormattedMessage(text, activeWord = "") {
     }
 
     // Regular paragraph line
-    blocks.push(<div key={`p-${i}`}>{renderInlineTokens(line, activeWord)}</div>);
+    blocks.push(<div key={`p-${i}`}>{renderInlineTokens(line, activeWord, activeOccurrence, occurrenceRef)}</div>);
     i += 1;
   }
 
@@ -310,6 +356,9 @@ export default function ChatWidget() {
   const [listening, setListening] = useState(false);
   const [speakingIndex, setSpeakingIndex] = useState(null);
   const [speakingWord, setSpeakingWord] = useState("");
+  const [speakingOccurrence, setSpeakingOccurrence] = useState(-1);
+  const [speechStatus, setSpeechStatus] = useState("");
+  const [speechStatusIndex, setSpeechStatusIndex] = useState(null);
   const [messages, setMessages] = useState(() => loadChatHistory(language));
   const [panelRect, setPanelRect] = useState(loadPanelRect);
   const endRef = useRef(null);
@@ -319,6 +368,99 @@ export default function ChatWidget() {
   const widgetRef = useRef(null);
   const panelRef = useRef(null);
   const resizeRef = useRef(null);
+  const speechRunRef = useRef(0);
+  const speechWorkerRef = useRef(null);
+  const speechAudioRef = useRef(null);
+  const speechSourceRef = useRef(null);
+  const speechProgressRef = useRef(null);
+  const speechPendingRef = useRef(new Map());
+  const speechRequestRef = useRef(0);
+  const speechReadyRef = useRef(null);
+  const speechLanguageRef = useRef(language);
+
+  const stopSpeech = useCallback(() => {
+    speechRunRef.current += 1;
+    window.speechSynthesis?.cancel();
+    try { speechSourceRef.current?.stop?.(); } catch { /* The audio may have ended already. */ }
+    speechSourceRef.current = null;
+    if (speechProgressRef.current) window.clearInterval(speechProgressRef.current);
+    speechProgressRef.current = null;
+    speechWorkerRef.current?.postMessage({ type: "stop" });
+    for (const pending of speechPendingRef.current.values()) {
+      pending.rejectPlan?.(new Error("Speech stopped."));
+      pending.reject(new Error("Speech stopped."));
+    }
+    speechPendingRef.current.clear();
+    setSpeakingIndex(null);
+    setSpeakingWord("");
+    setSpeakingOccurrence(-1);
+    setSpeechStatus("");
+    setSpeechStatusIndex(null);
+  }, []);
+
+  const ensureIndicSpeechWorker = useCallback(() => {
+    if (speechReadyRef.current) return speechReadyRef.current;
+    speechReadyRef.current = new Promise((resolve, reject) => {
+      const worker = new Worker(`${import.meta.env.BASE_URL}mithi/worker.mjs`, { type: "module" });
+      speechWorkerRef.current = worker;
+      let ready = false;
+      worker.onmessage = ({ data }) => {
+        if (data.type === "progress") {
+          const loaded = Math.max(0, Number(data.loaded) || 0);
+          const total = Math.max(1, Number(data.total) || 1);
+          setSpeechStatus(data.stage?.startsWith("Downloading")
+            ? `Preparing voice (${Math.min(99, Math.round(loaded * 100 / total))}%)…`
+            : "Preparing voice…");
+        } else if (data.type === "ready") {
+          ready = true;
+          setSpeechStatus("");
+          resolve(worker);
+        } else if (data.type === "error") {
+          const pending = speechPendingRef.current.get(data.id);
+          if (pending) {
+            speechPendingRef.current.delete(data.id);
+            const error = new Error(data.message || "Speech generation failed.");
+            pending.rejectPlan?.(error);
+            pending.reject(error);
+          } else if (!ready) {
+            speechReadyRef.current = null;
+            reject(new Error(data.message || "Could not prepare the speech model."));
+          }
+        } else if (data.type === "plan") {
+          const pending = speechPendingRef.current.get(data.id);
+          if (pending) pending.resolvePlan(data);
+        } else if (data.type === "chunk") {
+          speechPendingRef.current.get(data.id)?.chunks.push(data);
+        } else if (data.type === "done") {
+          const pending = speechPendingRef.current.get(data.id);
+          if (pending) {
+            speechPendingRef.current.delete(data.id);
+            pending.resolve({ plan: pending.plan, chunks: pending.chunks });
+          }
+        }
+      };
+      worker.onerror = (event) => {
+        speechReadyRef.current = null;
+        reject(event.error || new Error("Could not load the speech model."));
+      };
+      worker.postMessage({
+        type: "init",
+        base: "https://huggingface.co/Oomni/mithi-v1-edge/resolve/main/",
+        threads: 2,
+      });
+    });
+    return speechReadyRef.current;
+  }, []);
+
+  useEffect(() => {
+    if (speechLanguageRef.current === language) return;
+    speechLanguageRef.current = language;
+    if (!({ en: 1, hi: 1, mr: 1, gu: 1, bn: 1, kn: 1, ml: 1, or: 1, pa: 1, ta: 1, te: 1 })[language]) return;
+    setSpeechStatus("Preparing voice…");
+    ensureIndicSpeechWorker().catch((error) => {
+      setSpeechStatus(error.message || "Could not prepare the speech model.");
+    });
+  }, [language, ensureIndicSpeechWorker]);
 
   useEffect(() => {
     try {
@@ -401,54 +543,145 @@ export default function ChatWidget() {
   useEffect(() => {
     return () => {
       recognitionRef.current?.stop();
-      window.speechSynthesis?.cancel();
+      stopSpeech();
+      speechWorkerRef.current?.terminate();
+      speechAudioRef.current?.close?.();
     };
-  }, []);
+  }, [stopSpeech]);
 
   useEffect(() => {
     if (!open) return undefined;
     const handleOutsidePointer = (event) => {
       if (!widgetRef.current?.contains(event.target) && !previewItem) {
-        window.speechSynthesis?.cancel();
-        setSpeakingIndex(null);
-        setSpeakingWord("");
+        stopSpeech();
         setOpen(false);
       }
     };
     document.addEventListener("pointerdown", handleOutsidePointer);
     return () => document.removeEventListener("pointerdown", handleOutsidePointer);
-  }, [open, previewItem]);
+  }, [open, previewItem, stopSpeech]);
 
-  const toggleSpeech = (message, messageIndex) => {
-    if (!window.speechSynthesis || typeof window.SpeechSynthesisUtterance !== "function") {
-      return;
-    }
+  const toggleSpeech = async (message, messageIndex) => {
     if (speakingIndex === messageIndex) {
-      window.speechSynthesis.cancel();
-      setSpeakingIndex(null);
-      setSpeakingWord("");
+      stopSpeech();
       return;
     }
-    window.speechSynthesis.cancel();
+    if (speakingIndex !== null || speechStatus) stopSpeech();
+    const runId = speechRunRef.current + 1;
+    speechRunRef.current = runId;
     setSpeakingWord("");
+    setSpeakingOccurrence(-1);
+    setSpeakingIndex(messageIndex);
+    setSpeechStatus("Preparing voice…");
+    setSpeechStatusIndex(messageIndex);
     const speechText = String(message || "")
         .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1")
         .replace(/[#*_`>|]/g, " ")
         .replace(/\s+/g, " ")
         .trim();
-    const utterance = new window.SpeechSynthesisUtterance(speechText);
-    const voiceLanguage = { en: "en-IN", hi: "hi-IN", mr: "mr-IN", bn: "bn-IN", ta: "ta-IN", te: "te-IN", gu: "gu-IN", kn: "kn-IN", ml: "ml-IN", pa: "pa-IN", or: "or-IN", ur: "ur-IN" };
-    utterance.lang = voiceLanguage[language] || language || navigator.language || "en-IN";
-    utterance.onstart = () => setSpeakingIndex(messageIndex);
-    utterance.onboundary = (event) => {
-      if (event.name !== "word") return;
-      const start = speechText.lastIndexOf(" ", event.charIndex) + 1;
-      const word = speechText.slice(start).match(/^[\p{L}\p{N}_'-]+/u)?.[0] || "";
-      setSpeakingWord(word);
-    };
-    utterance.onend = () => { setSpeakingIndex(null); setSpeakingWord(""); };
-    utterance.onerror = () => { setSpeakingIndex(null); setSpeakingWord(""); };
-    window.speechSynthesis.speak(utterance);
+    const langCode = ({ en: "en", hi: "hi", mr: "mr", gu: "gu", bn: "bn", kn: "kn", ml: "ml", or: "or", pa: "pa", ta: "ta", te: "te" })[language];
+    if (!speechText || !langCode) {
+      setSpeechStatus("Speech is unavailable for this language.");
+      setSpeakingIndex(null);
+      return;
+    }
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextClass) throw new Error("This browser does not support audio playback.");
+      if (!speechAudioRef.current || speechAudioRef.current.state === "closed") {
+        speechAudioRef.current = new AudioContextClass({ sampleRate: 24000 });
+      }
+      await speechAudioRef.current.resume();
+      const worker = await ensureIndicSpeechWorker();
+      if (speechRunRef.current !== runId) return;
+      const id = ++speechRequestRef.current;
+      let resolvePlan;
+      let rejectPlan;
+      const planPromise = new Promise((resolve, reject) => { resolvePlan = resolve; rejectPlan = reject; });
+      let resolveDone;
+      let rejectDone;
+      const donePromise = new Promise((resolve, reject) => { resolveDone = resolve; rejectDone = reject; });
+      speechPendingRef.current.set(id, { plan: null, chunks: [], resolvePlan: (plan) => { speechPendingRef.current.get(id).plan = plan; resolvePlan(plan); }, rejectPlan, resolve: resolveDone, reject: rejectDone });
+      worker.postMessage({ type: "synth", id, text: speechText, lang: langCode, voice: "jahnavi", opts: { speed: 1 } });
+      const plan = await planPromise;
+      speechPendingRef.current.get(id).plan = plan;
+      setSpeechStatus("Generating speech…");
+      const result = await donePromise;
+      if (speechRunRef.current !== runId) return;
+
+      const ordered = [...result.chunks].sort((a, b) => a.piece - b.piece);
+      const pieceChunks = [];
+      for (const chunk of ordered) (pieceChunks[chunk.piece] ||= []).push(chunk);
+      const pieceOffsets = [];
+      let sampleCount = 0;
+      for (let piece = 0; piece < pieceChunks.length; piece += 1) {
+        if (piece > 0) sampleCount += 3600;
+        pieceOffsets[piece] = sampleCount;
+        sampleCount += pieceChunks[piece].reduce((total, chunk) => total + chunk.audio.length, 0);
+      }
+      const audioData = new Float32Array(sampleCount);
+      const wordTimes = [];
+      for (let piece = 0; piece < pieceChunks.length; piece += 1) {
+        let cursor = pieceOffsets[piece];
+        for (const chunk of pieceChunks[piece]) {
+          audioData.set(chunk.audio, cursor);
+          cursor += chunk.audio.length;
+          for (const [wordIndex, seconds] of chunk.words || []) wordTimes[piece] ||= [], wordTimes[piece][wordIndex] = seconds;
+        }
+      }
+      const audioBuffer = speechAudioRef.current.createBuffer(1, audioData.length, 24000);
+      audioBuffer.copyToChannel(audioData, 0);
+      const source = speechAudioRef.current.createBufferSource();
+      source.buffer = audioBuffer;
+      source.connect(speechAudioRef.current.destination);
+      speechSourceRef.current = source;
+      setSpeechStatus("");
+      setSpeechStatusIndex(null);
+      const phraseList = plan.text || [];
+      const startAt = speechAudioRef.current.currentTime + 0.05;
+      speechProgressRef.current = window.setInterval(() => {
+        if (speechRunRef.current !== runId) return;
+        const elapsed = speechAudioRef.current.currentTime - startAt;
+        let activePiece = -1;
+        for (let piece = pieceOffsets.length - 1; piece >= 0; piece -= 1) {
+          if (elapsed >= pieceOffsets[piece] / 24000) { activePiece = piece; break; }
+        }
+        const phrase = phraseList[activePiece];
+        if (phrase) {
+          const localTime = elapsed - pieceOffsets[activePiece] / 24000;
+          const words = wordTimes[activePiece] || [];
+          const activeWord = words.reduce((best, time, index) => Number.isFinite(time) && time <= localTime ? index : best, -1);
+          const spokenToken = normalizeSpeechToken(phrase.words?.[activeWord]);
+          if (spokenToken) {
+            const occurrence = phraseList.slice(0, activePiece).reduce((total, item) =>
+              total + (item.words || []).filter((word) => normalizeSpeechToken(word) === spokenToken).length, 0)
+              + (phrase.words || []).slice(0, activeWord).filter((word) => normalizeSpeechToken(word) === spokenToken).length;
+            setSpeakingWord(phrase.words[activeWord]);
+            setSpeakingOccurrence(occurrence);
+          } else {
+            setSpeakingWord("");
+            setSpeakingOccurrence(-1);
+          }
+        }
+      }, 100);
+      source.onended = () => {
+        if (speechRunRef.current !== runId) return;
+        if (speechProgressRef.current) window.clearInterval(speechProgressRef.current);
+        speechProgressRef.current = null;
+        speechSourceRef.current = null;
+        setSpeakingIndex(null);
+        setSpeakingWord("");
+        setSpeakingOccurrence(-1);
+        setSpeechStatus("");
+        setSpeechStatusIndex(null);
+      };
+      source.start(startAt);
+    } catch (error) {
+      if (speechRunRef.current !== runId) return;
+      setSpeakingIndex(null);
+      setSpeechStatus(error.message || "Could not generate speech.");
+      setSpeechStatusIndex(messageIndex);
+    }
   };
 
   useEffect(() => {
@@ -656,9 +889,7 @@ export default function ChatWidget() {
               <button
                 type="button"
                 onClick={() => {
-                  window.speechSynthesis?.cancel();
-                  setSpeakingIndex(null);
-                  setSpeakingWord("");
+                  stopSpeech();
                   setOpen(false);
                 }}
                 className="text-amber-100 hover:text-white text-lg leading-none px-1"
@@ -704,9 +935,14 @@ export default function ChatWidget() {
                   <div>
                     {m.role === "user"
                       ? m.content
-                      : renderFormattedMessage(m.content, speakingIndex === idx ? speakingWord : "")}
+                      : renderFormattedMessage(
+                          m.content,
+                          speakingIndex === idx ? speakingWord : "",
+                          speakingIndex === idx ? speakingOccurrence : -1
+                        )}
                   </div>
                   {m.role === "assistant" && m.content && (
+                    <>
                     <button
                       type="button"
                       onClick={() => toggleSpeech(m.content, idx)}
@@ -716,6 +952,10 @@ export default function ChatWidget() {
                     >
                       {speakingIndex === idx ? <Square className="h-3.5 w-3.5" aria-hidden="true" /> : <Volume2 className="h-4 w-4" aria-hidden="true" />}
                     </button>
+                    {speechStatus && speechStatusIndex === idx && (
+                      <span className="ml-2 text-[11px] text-stone-500" role="status">{speechStatus}</span>
+                    )}
+                    </>
                   )}
                 </div>
 

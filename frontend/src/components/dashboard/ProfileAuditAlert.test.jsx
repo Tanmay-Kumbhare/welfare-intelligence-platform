@@ -143,16 +143,15 @@ describe("ProfileAuditAlert", () => {
     });
   });
 
-  it("renders healthy state when profile has no issues", async () => {
+  it("renders nothing when profile has no issues", async () => {
     citizenService.audit.mockResolvedValue(mockHealthyResponse);
-    render(<ProfileAuditAlert citizenId="cit-1" />);
+    const { container } = render(<ProfileAuditAlert citizenId="cit-1" />);
 
     await waitFor(() => {
-      expect(screen.getByText(/Profile Consistent & Up-to-Date/i)).toBeInTheDocument();
-      expect(
-        screen.getByText(/Profile is completely consistent and up to date/i)
-      ).toBeInTheDocument();
+      expect(citizenService.audit).toHaveBeenCalledWith("cit-1");
+      expect(container.firstChild).toBeNull();
     });
+    expect(screen.queryByText(/Profile Consistent & Up-to-Date/i)).not.toBeInTheDocument();
   });
 
   it("renders attention banner and summary pills when issues exist", async () => {

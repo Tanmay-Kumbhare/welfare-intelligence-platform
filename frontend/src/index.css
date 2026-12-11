@@ -70,6 +70,41 @@
   }
 }
 
+/* Indic scripts have taller glyphs and combining marks than Latin. Use the
+   matching Noto face and roomier line boxes instead of the Latin-first display
+   stack and tight heading leading. The locale bundle is loaded in index.html. */
+html[lang="kn"] { --font-sans: "Noto Sans Kannada", "Noto Sans", sans-serif; --font-display: "Noto Sans Kannada", "Noto Sans", sans-serif; }
+html[lang="ml"] { --font-sans: "Noto Sans Malayalam", "Noto Sans", sans-serif; --font-display: "Noto Sans Malayalam", "Noto Sans", sans-serif; }
+html[lang="or"] { --font-sans: "Noto Sans Oriya", "Noto Sans", sans-serif; --font-display: "Noto Sans Oriya", "Noto Sans", sans-serif; }
+html[lang="ta"] { --font-sans: "Noto Sans Tamil", "Noto Sans", sans-serif; --font-display: "Noto Sans Tamil", "Noto Sans", sans-serif; }
+html[lang="te"] { --font-sans: "Noto Sans Telugu", "Noto Sans", sans-serif; --font-display: "Noto Sans Telugu", "Noto Sans", sans-serif; }
+
+html[lang="kn"] body *,
+html[lang="ml"] body *,
+html[lang="or"] body *,
+html[lang="ta"] body *,
+html[lang="te"] body * {
+  line-height: 1.7;
+}
+
+html[lang="kn"] h1,
+html[lang="kn"] h2,
+html[lang="kn"] h3,
+html[lang="ml"] h1,
+html[lang="ml"] h2,
+html[lang="ml"] h3,
+html[lang="or"] h1,
+html[lang="or"] h2,
+html[lang="or"] h3,
+html[lang="ta"] h1,
+html[lang="ta"] h2,
+html[lang="ta"] h3,
+html[lang="te"] h1,
+html[lang="te"] h2,
+html[lang="te"] h3 {
+  line-height: 1.5;
+}
+
 /* Default 125% desktop visual scale while keeping mobile/tablet (< 1024px) at native 100% */
 @media (min-width: 1024px) {
   html {

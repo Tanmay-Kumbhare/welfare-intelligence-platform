@@ -102,7 +102,10 @@ function UserMenu({ user, onLogout, t, isAdmin }) {
 }
 
 export default function Header() {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
+  // Several translated page labels are too long for the fixed desktop row.
+  // Keep those locales in the same accessible menu used at tablet widths.
+  const compactLocaleNavigation = ["kn", "ml", "or", "ta", "te"].includes(language);
   const auth = useAuth();
   const [fallbackUser, setFallbackUser] = useState(getUser);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -172,7 +175,10 @@ export default function Header() {
         </NavLink>
 
         {/* Desktop single-row navigation */}
-        <nav aria-label="Site pages" className="hidden lg:flex items-center gap-0.5 min-w-0">
+        <nav
+          aria-label="Site pages"
+          className={`${compactLocaleNavigation ? "hidden" : "hidden lg:flex"} items-center gap-0.5 min-w-0`}
+        >
           {!isAdmin && PRIMARY_LINKS.map((link) => (
             <NavLink key={link.to} to={link.to} end={link.end} className={navClasses}>
               {t(link.key, link.label)}
@@ -267,7 +273,7 @@ export default function Header() {
             onClick={() => setMobileMenuOpen((prev) => !prev)}
             aria-expanded={mobileMenuOpen}
             aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
-            className="lg:hidden inline-flex items-center justify-center h-11 w-11 rounded-sm border border-line bg-paper-raised text-ink hover:border-accent"
+            className={`${compactLocaleNavigation ? "" : "lg:hidden"} inline-flex items-center justify-center h-11 w-11 rounded-sm border border-line bg-paper-raised text-ink hover:border-accent`}
           >
             {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
           </button>
@@ -278,7 +284,7 @@ export default function Header() {
       {mobileMenuOpen && (
         <nav
           aria-label="Mobile navigation"
-          className="lg:hidden border-t border-line bg-paper-raised px-4 py-3 space-y-1 shadow-sm"
+          className={`${compactLocaleNavigation ? "" : "lg:hidden"} border-t border-line bg-paper-raised px-4 py-3 space-y-1 shadow-sm`}
         >
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
             {!isAdmin && PRIMARY_LINKS.map((link) => (

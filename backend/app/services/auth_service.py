@@ -12,13 +12,14 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import inspect as sa_inspect
+from sqlalchemy import inspect as sa_inspect, select
 from sqlalchemy.exc import NoInspectionAvailable
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.password import hash_password, verify_password
 from app.auth.session import issue_raw_token
 from app.models.auth import UserAccount
+from app.models.admin_access_request import AdminAccessRequest
 from app.models.citizen import CitizenMaster
 from app.repositories.auth_repository import AuthRepository
 from app.repositories.citizen_repository import CitizenRepository
@@ -91,6 +92,49 @@ class AuthService:
 
         return user, citizen
 
+    async def request_admin_access(
+        self, *, email: str, password: str, full_name: str, reason: str
+    ) -> AdminAccessRequest:
+        """Create/reuse a password account and queue an auditable admin request.
+
+        New requesters receive no platform role and no session. Existing users
+        must prove account ownership with their password before requesting a
+        role change.
+        """
+        user = await self.users.get_by_email(email)
+        if user is None:
+            user = await self.users.create_user(
+                email=email,
+                password_hash=hash_password(password),
+                provider="EMAIL_PASSWORD",
+                full_name=full_name,
+                email_verified=False,
+            )
+        else:
+            if not user.password_hash or not verify_password(password, user.password_hash):
+                raise InvalidCredentialsError(
+                    detail="This email already has an account. Sign in with its password to request administrator access."
+                )
+            roles = await self.users.get_roles(user.user_id)
+            if "ADMIN" in roles:
+                raise AuthServiceError(detail="This account already has administrator access.", status_code=409)
+            if full_name and not user.full_name:
+                user.full_name = full_name
+
+        pending = await self.db.execute(
+            select(AdminAccessRequest.request_id).where(
+                AdminAccessRequest.user_id == user.user_id,
+                AdminAccessRequest.status == "PENDING",
+            ).limit(1)
+        )
+        if pending.scalar_one_or_none():
+            raise AuthServiceError(detail="An administrator access request is already pending for this account.", status_code=409)
+
+        request = AdminAccessRequest(user_id=user.user_id, reason=reason.strip())
+        self.db.add(request)
+        await self.db.flush()
+        return request
+
     async def login(self, email: str, password: str) -> tuple[UserAccount, str, list[str]]:
         user = await self.users.get_by_email(email)
         if user is None:
@@ -107,6 +151,11 @@ class AuthService:
             raise InvalidCredentialsError()
 
         roles = await self.users.get_roles(user.user_id)
+        if not roles:
+            raise AuthServiceError(
+                detail="This account has no active access role. Administrator access requests must be approved before sign-in.",
+                status_code=403,
+            )
         token = issue_raw_token()
         await self.users.create_session(
             user.user_id,

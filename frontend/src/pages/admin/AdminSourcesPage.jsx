@@ -228,6 +228,21 @@ export default function AdminSourcesPage() {
         <AddSourceForm onCreated={list.reload} />
       </div>
 
+      <div className="grid md:grid-cols-4 gap-3 mb-6" aria-label="Scheme intake workflow">
+        {[
+          ["01", "Register authority", "Record the government department and official portal."],
+          ["02", "Add scheme pages", "Choose official URLs or upload a government PDF/GR."],
+          ["03", "Snapshot and extract", "Keep the source evidence, then create rule candidates."],
+          ["04", "Review and publish", "Verify candidates and preview the version before publishing."],
+        ].map(([number, title, detail]) => (
+          <div key={number} className="rounded-xl border border-line bg-paper-raised p-4">
+            <span className="text-xs font-semibold text-accent-ink">{number}</span>
+            <h2 className="text-sm font-semibold mt-2 mb-1">{title}</h2>
+            <p className="text-xs text-ink-soft">{detail}</p>
+          </div>
+        ))}
+      </div>
+
       <div className="flex gap-3 items-end mb-5 flex-wrap">
         <div className="w-full md:w-72">
           <Input

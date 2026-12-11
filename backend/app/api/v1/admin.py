@@ -73,7 +73,8 @@ from app.cache import (
 from app.config import get_settings
 from app.database import get_db, release_read_only_session, session_has_uncommitted_writes
 from app.models.admin_audit import AdminAuditLog
-from app.models.auth import UserAccount, UserRole
+from app.models.auth import UserAccount, UserRole, UserSession
+from app.models.admin_access_request import AdminAccessRequest
 from app.models.citizen import CitizenMaster
 from app.models.assessment import EligibilityAssessment
 from app.models.form import FormDefinition, FormQuestion, FormSection
@@ -501,6 +502,21 @@ class RolesUpdate(BaseModel):
     roles: list[str]
 
 
+class AdminAccessDecision(BaseModel):
+    decision: str
+    review_notes: str | None = None
+
+
+class AdminAccessRequestOut(BaseModel):
+    request_id: uuid.UUID
+    user_id: uuid.UUID
+    email: str
+    full_name: str | None = None
+    reason: str
+    status: str
+    requested_at: Any
+
+
 def admin_revocation_denial(
     actor_user_id: uuid.UUID,
     target_user_id: uuid.UUID,
@@ -533,6 +549,76 @@ _REVOCATION_DENIALS = {
         "account first.",
     ),
 }
+
+
+@router.get("/users/admin-access-requests", response_model=list[AdminAccessRequestOut])
+async def admin_list_access_requests(
+    status_filter: str = Query("PENDING", alias="status"),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    if status_filter not in {"PENDING", "APPROVED", "REJECTED", "ALL"}:
+        raise HTTPException(status_code=400, detail="status must be PENDING, APPROVED, REJECTED, or ALL")
+    stmt = select(AdminAccessRequest, UserAccount).join(
+        UserAccount, UserAccount.user_id == AdminAccessRequest.user_id
+    )
+    if status_filter != "ALL":
+        stmt = stmt.where(AdminAccessRequest.status == status_filter)
+    rows = (await db.execute(stmt.order_by(AdminAccessRequest.requested_at.desc()))).all()
+    return [
+        AdminAccessRequestOut(
+            request_id=request.request_id,
+            user_id=user.user_id,
+            email=user.email,
+            full_name=user.full_name,
+            reason=request.reason,
+            status=request.status,
+            requested_at=request.requested_at,
+        )
+        for request, user in rows
+    ]
+
+
+@router.post("/users/admin-access-requests/{request_id}/decision")
+async def admin_decide_access_request(
+    request_id: uuid.UUID,
+    body: AdminAccessDecision,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    decision = body.decision.upper()
+    if decision not in {"APPROVED", "REJECTED"}:
+        raise HTTPException(status_code=400, detail="decision must be APPROVED or REJECTED")
+    request = (await db.execute(
+        select(AdminAccessRequest).where(AdminAccessRequest.request_id == request_id).with_for_update()
+    )).scalar_one_or_none()
+    if request is None:
+        raise HTTPException(status_code=404, detail="Administrator access request not found")
+    if request.status != "PENDING":
+        raise HTTPException(status_code=409, detail="This request has already been reviewed")
+
+    current_roles = await db.execute(select(UserRole).where(UserRole.user_id == request.user_id))
+    memberships = list(current_roles.scalars().all())
+    before = {"status": request.status, "roles": sorted(role.role for role in memberships)}
+    if decision == "APPROVED":
+        for membership in memberships:
+            await db.delete(membership)
+        db.add(UserRole(user_id=request.user_id, role="ADMIN"))
+        await db.execute(delete(UserSession).where(UserSession.user_id == request.user_id))
+    request.status = decision
+    request.reviewed_by_user_id = admin.user_id
+    request.reviewed_at = datetime.now(timezone.utc)
+    request.review_notes = body.review_notes
+    await db.flush()
+    await AdminAuditService(db).record(
+        actor=admin,
+        action=f"ADMIN_ACCESS_REQUEST_{decision}",
+        entity_type="ADMIN_ACCESS_REQUEST",
+        entity_id=request.request_id,
+        before=before,
+        after={"status": decision, "roles": ["ADMIN"] if decision == "APPROVED" else before["roles"]},
+        context={"requesting_user_id": str(request.user_id), "review_notes": body.review_notes},
+    )
+    return {"request_id": request.request_id, "status": request.status, "roles": ["ADMIN"] if decision == "APPROVED" else before["roles"]}
 
 
 @router.get("/users", response_model=Paged)
@@ -651,6 +737,8 @@ async def admin_update_roles(
     unknown = [r for r in requested if r not in KNOWN_ROLES]
     if unknown:
         raise HTTPException(status_code=400, detail=f"Unknown roles: {unknown}")
+    if len(requested) > 1:
+        raise HTTPException(status_code=400, detail="An account can have only one access role: CITIZEN or ADMIN.")
 
     target = await db.get(UserAccount, user_id)
     if target is None:
@@ -698,6 +786,9 @@ async def admin_update_roles(
             db.add(UserRole(user_id=user_id, role=role_name))
 
     await db.flush()
+
+    if set(existing) != set(requested):
+        await db.execute(delete(UserSession).where(UserSession.user_id == user_id))
 
     after = roles_state(target, requested)
     if wants_admin != had_admin:

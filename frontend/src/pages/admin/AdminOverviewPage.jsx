@@ -4,6 +4,8 @@ import Button from "../../components/ui/Button";
 import { ErrorState, LoadingState } from "../../components/ui/StatusStates";
 import { adminService } from "../../services/api";
 import { useLanguage } from "../../i18n/LanguageContext";
+import { Link } from "react-router-dom";
+import { ArrowRight, FilePlus2 } from "lucide-react";
 
 const COUNT_LABELS = {
   users: { key: "admin.count_users", fallback: "User accounts" },
@@ -66,14 +68,19 @@ export default function AdminOverviewPage() {
   const hasSchemes = (schemes.total ?? 0) > 0;
   const registrations = stats.recent_registrations || [];
   const activity = stats.recent_activity || [];
+  const schemeTotal = schemes.total || 0;
 
   return (
     <div>
-      <div className="mb-7">
-        <h1 className="text-[30px] mb-2">{t("admin.overview", "Overview")}</h1>
-        <p className="max-w-[60ch]">
+      <div className="mb-7 rounded-xl bg-ink text-white p-6 sm:p-8 flex flex-wrap items-end justify-between gap-5">
+        <div>
+        <p className="text-xs uppercase tracking-[0.16em] text-white/65 mb-2">VidyaSetu · Administration</p>
+        <h1 className="text-[30px] mb-2 text-white">{t("admin.overview", "Overview")}</h1>
+        <p className="max-w-[60ch] text-white/75">
           {t("admin.overview_desc", "Platform-wide snapshot. Counts are live from the database â€” nothing cached or estimated.")}
         </p>
+        </div>
+        <Link to="/admin/sources" className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2.5 text-sm font-semibold text-white hover:bg-accent-ink"><FilePlus2 className="h-4 w-4" /> Add scheme source <ArrowRight className="h-4 w-4" /></Link>
       </div>
 
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-4">
@@ -83,7 +90,10 @@ export default function AdminOverviewPage() {
       </div>
 
       <section aria-label="Scheme breakdown" className="mb-8">
-        <h2 className="text-xl mb-3">Scheme catalogue</h2>
+        <div className="flex items-end justify-between gap-3 mb-3 flex-wrap">
+          <div><h2 className="text-xl">Scheme catalogue</h2><p className="text-sm text-ink-soft">Coverage and publication readiness</p></div>
+          <Button to="/admin/schemes" variant="ghost" size="sm">Open catalogue →</Button>
+        </div>
         {!hasSchemes ? (
           <Card>
             <p className="text-sm text-ink-soft py-2">
@@ -106,6 +116,7 @@ export default function AdminOverviewPage() {
             />
           </div>
         )}
+        {hasSchemes && <Card className="mt-4"><div className="grid sm:grid-cols-3 gap-5">{[["Verified schemes", schemes.verified ?? 0, "bg-ok"], ["Active schemes", schemes.active ?? 0, "bg-accent"], ["Rules missing", schemes.active_without_rules ?? 0, "bg-excl"]].map(([label, value, color]) => <div key={label}><div className="flex justify-between text-xs mb-2"><span>{label}</span><span className="font-semibold">{value} / {schemeTotal}</span></div><div className="h-2 rounded-full bg-paper overflow-hidden" role="img" aria-label={`${label}: ${value} of ${schemeTotal}`}><div className={`h-full ${color}`} style={{ width: `${Math.min(100, (Number(value) / schemeTotal) * 100)}%` }} /></div></div>)}</div></Card>}
         <p className="mt-3">
           <Button to="/admin/schemes" variant="ghost" size="sm">
             {t("admin.manage_schemes_btn", "Manage schemes â†’")}

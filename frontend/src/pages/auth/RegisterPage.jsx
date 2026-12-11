@@ -608,6 +608,9 @@ export default function RegisterPage() {
       <p className="mt-8 text-center text-xs text-ink-soft">
         {t("auth.edit_later_note")}
       </p>
+      <p className="mt-3 text-center text-xs text-ink-soft">
+        Applying to manage VidyaSetu? <Link to="/request-admin-access" className="text-accent-ink underline">Request administrator access</Link>
+      </p>
     </div>
   );
 }

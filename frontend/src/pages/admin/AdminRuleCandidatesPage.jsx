@@ -240,9 +240,17 @@ export default function AdminRuleCandidatesPage() {
     <div>
       <div className="mb-5">
         <h1 className="text-[30px] mt-1 mb-1">Rule Candidate Review Queue</h1>
-        <p className="text-xs text-ink-soft">
-          Review and validate candidate eligibility rules extracted from government source documents before governance publishing.
+        <p className="text-sm text-ink-soft max-w-[75ch]">
+          NLP extraction creates review candidates from stored source snapshots. Candidates do not change citizen eligibility until an administrator verifies the evidence, approves the rule, and publishes a version.
         </p>
+      </div>
+
+      <div className="grid sm:grid-cols-3 gap-3 mb-5" aria-label="Candidate review steps">
+        {[
+          ["1 · Inspect evidence", "Open the linked snapshot and confirm the quoted text and section."],
+          ["2 · Validate the rule", "Check the fact, operator, value, and logical group against the official source."],
+          ["3 · Preview and publish", "Compare the proposed version before it becomes active for evaluations."],
+        ].map(([title, detail]) => <div key={title} className="rounded-xl border border-line bg-paper-raised p-4"><h2 className="text-sm font-semibold mb-1">{title}</h2><p className="text-xs text-ink-soft">{detail}</p></div>)}
       </div>
 
       {publishedNotice && (

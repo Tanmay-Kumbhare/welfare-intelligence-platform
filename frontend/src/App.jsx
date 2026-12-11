@@ -16,6 +16,7 @@ const CheckEligibilityPage = lazy(() => import("./pages/CheckEligibilityPage"));
 const ProfilePage = lazy(() => import("./pages/ProfilePage"));
 const LoginPage = lazy(() => import("./pages/auth/LoginPage"));
 const RegisterPage = lazy(() => import("./pages/auth/RegisterPage"));
+const AdminAccessRequestPage = lazy(() => import("./pages/auth/AdminAccessRequestPage"));
 const OAuthCallbackPage = lazy(() => import("./pages/auth/OAuthCallbackPage"));
 const ProfileCompletionGate = lazy(() => import("./pages/auth/ProfileCompletionGate"));
 const NotFoundPage = lazy(() => import("./pages/NotFoundPage"));
@@ -80,6 +81,7 @@ function App() {
                 <Route element={<Layout />}>
                   <Route path="/login" element={<LoginPage />} />
                   <Route path="/register" element={<RegisterPage />} />
+                  <Route path="/request-admin-access" element={<AdminAccessRequestPage />} />
                   <Route path="/auth/callback" element={<OAuthCallbackPage />} />
 
               <Route path="/" element={<HomePage />} />

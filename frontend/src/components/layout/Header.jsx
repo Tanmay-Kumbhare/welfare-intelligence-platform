@@ -32,7 +32,7 @@ function mobileNavClasses({ isActive }) {
   }`;
 }
 
-function UserMenu({ user, onLogout, t }) {
+function UserMenu({ user, onLogout, t, isAdmin }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
@@ -80,13 +80,14 @@ function UserMenu({ user, onLogout, t }) {
               {user?.email}
             </p>
           </div>
-          <NavLink
+          {isAdmin && <NavLink to="/admin" className="block px-3 py-2 text-sm text-ink hover:bg-accent-tint" onClick={() => setOpen(false)}>{t("nav.admin")}</NavLink>}
+          {!isAdmin && <NavLink
             to="/profile"
             className="block px-3 py-2 text-sm text-ink hover:bg-accent-tint"
             onClick={() => setOpen(false)}
           >
             {t("nav.profile")}
-          </NavLink>
+          </NavLink>}
           <button
             type="button"
             className="w-full text-start px-3 py-2 text-sm text-excl-ink hover:bg-excl-tint"
@@ -162,7 +163,7 @@ export default function Header() {
   return (
     <header className="bg-paper-raised border-b-[3px] border-accent sticky top-0 z-30">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex items-center justify-between gap-3">
-        <NavLink to="/" className="flex items-center shrink-0" aria-label="VidyaSetu Home">
+        <NavLink to={isAdmin ? "/admin" : "/"} className="flex items-center shrink-0" aria-label="VidyaSetu Home">
           <img
             src="/vidyasetu-logo.svg"
             alt="VidyaSetu - Welfare Intelligence Platform"
@@ -172,7 +173,7 @@ export default function Header() {
 
         {/* Desktop single-row navigation */}
         <nav aria-label="Site pages" className="hidden lg:flex items-center gap-0.5 min-w-0">
-          {PRIMARY_LINKS.map((link) => (
+          {!isAdmin && PRIMARY_LINKS.map((link) => (
             <NavLink key={link.to} to={link.to} end={link.end} className={navClasses}>
               {t(link.key, link.label)}
             </NavLink>
@@ -187,7 +188,7 @@ export default function Header() {
               {t("nav.admin")}
             </NavLink>
           )}
-          <NavLink
+          {!isAdmin && <NavLink
             to="/help"
             className={({ isActive }) =>
               `flex items-center gap-1 font-sans text-[0.8125rem] px-2.5 py-1.5 border-b-2 transition-colors whitespace-nowrap ${
@@ -199,14 +200,14 @@ export default function Header() {
           >
             <HelpCircle className="h-3.5 w-3.5" />
             {t("nav.help")}
-          </NavLink>
+          </NavLink>}
         </nav>
 
         {/* Right utility controls */}
         <div className="flex items-center gap-2 shrink-0">
           <LanguageSelector variant="citizen" />
 
-          {user && <UserMenu user={user} onLogout={handleLogout} t={t} />}
+          {user && <UserMenu user={user} onLogout={handleLogout} t={t} isAdmin={isAdmin} />}
 
           {!user && !isChecking && (
             <div className="hidden sm:flex items-center gap-2">
@@ -225,7 +226,7 @@ export default function Header() {
                     role="menu"
                     className="absolute end-0 mt-2 w-56 bg-paper-raised border border-line rounded-sm shadow-md z-30"
                   >
-                    <NavLink
+          {!isAdmin && <NavLink
                       to="/login"
                       role="menuitem"
                       className="block px-4 py-3 text-sm text-ink hover:bg-accent-tint"
@@ -235,7 +236,7 @@ export default function Header() {
                       <span className="block text-xs text-ink-soft mt-0.5">
                         {t("nav.citizen_login_desc")}
                       </span>
-                    </NavLink>
+          </NavLink>}
                     <NavLink
                       to="/login?mode=admin"
                       role="menuitem"
@@ -280,7 +281,7 @@ export default function Header() {
           className="lg:hidden border-t border-line bg-paper-raised px-4 py-3 space-y-1 shadow-sm"
         >
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
-            {PRIMARY_LINKS.map((link) => (
+            {!isAdmin && PRIMARY_LINKS.map((link) => (
               <NavLink
                 key={link.to}
                 to={link.to}
@@ -291,13 +292,13 @@ export default function Header() {
                 {t(link.key, link.label)}
               </NavLink>
             ))}
-            <NavLink
+            {!isAdmin && <NavLink
               to="/help"
               className={mobileNavClasses}
               onClick={() => setMobileMenuOpen(false)}
             >
               {t("nav.help")}
-            </NavLink>
+            </NavLink>}
             {isAdmin && (
               <NavLink
                 to="/admin"

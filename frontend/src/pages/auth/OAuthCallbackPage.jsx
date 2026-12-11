@@ -108,10 +108,7 @@ export default function OAuthCallbackPage() {
         sessionStorage.removeItem("oauth_redirect_path");
         sessionStorage.removeItem("oauth_admin_mode");
 
-        const destination =
-          adminMode || (roles.includes("ADMIN") && redirectPath === "/")
-            ? "/admin"
-            : redirectPath;
+        const destination = roles.includes("ADMIN") ? "/admin" : redirectPath;
         navigate(destination, { replace: true });
       } catch (err) {
         setError(

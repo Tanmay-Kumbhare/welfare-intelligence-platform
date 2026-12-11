@@ -716,3 +716,16 @@ Implemented and verified the Admin Audit Log Explorer on top of the existing app
 - **Database Migrations:** Linear Alembic chain `0001 -> ... -> 0028_security_rls_policies (head)` verified and applied to the configured Supabase database.
 - **Frontend Tests & Build:** `npx vitest run` passed **40/40 test files (307/307 tests)**; `npm run build` (`vite build`) succeeded cleanly.
 - **Backend Unit/Service Suites:** 19 non-conftest/unit suites passed **297/297 tests** (full `conftest.py` DB-isolated suite requires `TEST_DATABASE_URL` pointing to a dedicated local test PostgreSQL DB).
+
+## 21. Single-Role Accounts & Admin Access Requests (Implementation Checkpoint)
+
+**Date:** 2026-12-11 Â· **Status:** Code implemented; migration not yet applied to the configured database.
+
+- Citizen email/password and OAuth registration continue to create `CITIZEN` accounts.
+- `/auth/admin-access-requests` creates a role-less account (or verifies an existing password account) and records a pending request. Accounts with no role cannot sign in until an administrator approves access.
+- Admins can review pending requests under Admin â†’ Users. Approval replaces any `CITIZEN` membership with `ADMIN`; rejection is audited and leaves an existing citizen account's role unchanged. Request decisions are written to the append-only admin audit log.
+- `GET /auth/me` now returns the authoritative current roles. Role updates revoke the target's existing sessions so stale role state cannot persist in the browser.
+- Administrator accounts are redirected into the admin console; citizen navigation/profile routes are hidden or blocked, and admin users are denied citizen-owned API resources. `/admin/users/{id}/roles` rejects multiple roles.
+- Additive migration `0029_single_account_roles` removes `CITIZEN` role memberships from existing `ADMIN` accounts (including `kumbharetanmay80@gmail.com`) while preserving their citizen profile rows, creates the admin access request table, and enables RLS.
+- Frontend production build succeeded; four focused frontend test files passed **27/27 tests**. Python source/migration compile check passed. Backend pytest could not collect because the local backend virtual environment is absent and the system Python lacks project dependencies (`pgvector`, `passlib`).
+- Apply migration `0029_single_account_roles` when deploying these changes; until then, the request table and one-role migration cleanup are not active in the database.

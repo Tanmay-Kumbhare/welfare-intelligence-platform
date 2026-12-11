@@ -531,7 +531,7 @@ export const DEFAULT_UI_CATALOG = {
   "admin.overview": "Overview",
   "admin.overview_desc": "Platform-wide snapshot. Counts are live from the database — nothing cached or estimated.",
   "admin.users": "Users",
-  "admin.users_desc": "Accounts and their platform roles. Granting ADMIN gives full dashboard access on next sign-in.",
+  "admin.users_desc": "Each account has one access type. Administrator requests must be reviewed before access is granted.",
   "admin.schemes": "Schemes",
   "admin.schemes_desc": "Full catalogue — active and archived. Metadata editing, rules, required documents, sources and verification live in each scheme's detail view.",
   "admin.submissions": "Submissions",

@@ -1,17 +1,22 @@
 import { Suspense } from "react";
-import { Outlet, useLocation } from "react-router-dom";
+import { Navigate, Outlet, useLocation } from "react-router-dom";
 import AccessibilityToolbar from "./AccessibilityToolbar";
 import Header from "./Header";
 import LatestUpdatesBar from "./LatestUpdatesBar";
 import Footer from "./Footer";
 import LazyRouteBoundary from "../ui/LazyRouteBoundary";
 import { LoadingState } from "../ui/StatusStates";
+import { useAuth } from "../../context/AuthContext";
 
 export default function Layout() {
   const { pathname } = useLocation();
+  const auth = useAuth();
   const showUpdatesBar = pathname === "/";
 
+  if (auth?.isChecking) return <LoadingState label="Checking your access…" />;
+
   return (
+    auth?.isAdmin ? <Navigate to="/admin" replace /> :
     <div className="min-h-screen flex flex-col bg-paper overflow-x-clip">
       <AccessibilityToolbar />
       <Header />

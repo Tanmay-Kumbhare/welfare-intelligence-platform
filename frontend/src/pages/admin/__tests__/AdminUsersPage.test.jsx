@@ -6,7 +6,7 @@ import { api } from "../../../services/api";
 import { getUser } from "../../../services/auth";
 
 vi.mock("../../../services/api", () => ({
-  api: { get: vi.fn(), patch: vi.fn() },
+  api: { get: vi.fn(), patch: vi.fn(), post: vi.fn() },
 }));
 
 vi.mock("../../../services/auth", () => ({
@@ -60,6 +60,7 @@ beforeEach(() => {
   getUser.mockReturnValue({ user_id: SELF.user_id, email: SELF.email, roles: ["ADMIN"] });
   api.get.mockResolvedValue(envelope([SELF, OTHER_ADMIN, CITIZEN]));
   api.patch.mockResolvedValue({ data: {} });
+  api.post.mockResolvedValue({ data: { status: "APPROVED" } });
 });
 
 async function renderPage() {
@@ -125,6 +126,22 @@ describe("users list — server-side paging, search, filter, sort", () => {
 });
 
 describe("admin role management safeguards", () => {
+  it("lists and approves pending administrator access requests", async () => {
+    const user = userEvent.setup();
+    api.get.mockImplementation((url) => url === "/admin/users/admin-access-requests"
+      ? Promise.resolve({ data: [{ request_id: "req-1", user_id: "u-pending", email: "pending@example.com", full_name: "Pending Applicant", reason: "I will maintain official scheme sources.", requested_at: "2026-12-11T00:00:00Z" }] })
+      : Promise.resolve(envelope([SELF, OTHER_ADMIN, CITIZEN])));
+    await renderPage();
+    await user.click(screen.getByRole("button", { name: "Admin access requests" }));
+    expect(await screen.findByText("Pending Applicant")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Approve admin access" }));
+    await user.click(screen.getByRole("button", { name: "Approve request" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith(
+      "/admin/users/admin-access-requests/req-1/decision",
+      { decision: "APPROVED" }
+    ));
+  });
+
   it("disables revoking your own ADMIN role", async () => {
     await renderPage();
     const selfRow = rowFor(SELF.email);

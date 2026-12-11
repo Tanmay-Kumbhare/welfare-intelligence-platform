@@ -55,6 +55,7 @@ from app.models.auth import UserAccount, UserRole, UserSession
 
 # Admin governance: append-only admin audit trail
 from app.models.admin_audit import AdminAuditLog
+from app.models.admin_access_request import AdminAccessRequest
 
 # Phase 3C: candidate rules and extraction
 from app.models.scheme_rule_candidate import (
@@ -151,6 +152,7 @@ __all__ = [
     "UserSession",
     # Admin governance
     "AdminAuditLog",
+    "AdminAccessRequest",
     # Phase 3C: candidate rules
     "SchemeRuleCandidate",
     "CANDIDATE_STATUSES",

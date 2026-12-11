@@ -1,5 +1,5 @@
 import { useLanguage } from "../../i18n/LanguageContext";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Button from "../../components/ui/Button";
 import Input from "../../components/ui/Input";
 import Select from "../../components/ui/Select";
@@ -25,7 +25,25 @@ export default function AdminUsersPage() {
   const [busyId, setBusyId] = useState(null);
   // { user, hasAdmin } while the confirmation dialog is open.
   const [pendingRoleChange, setPendingRoleChange] = useState(null);
+  const [showAccessRequests, setShowAccessRequests] = useState(false);
+  const [accessRequests, setAccessRequests] = useState([]);
+  const [requestsLoading, setRequestsLoading] = useState(false);
+  const [requestError, setRequestError] = useState("");
+  const [pendingRequestDecision, setPendingRequestDecision] = useState(null);
   const currentUser = getUser();
+
+  const loadAccessRequests = useCallback(async () => {
+    setRequestsLoading(true);
+    setRequestError("");
+    try {
+      const response = await api.get("/admin/users/admin-access-requests");
+      setAccessRequests(Array.isArray(response.data) ? response.data : []);
+    } catch (err) {
+      setRequestError(extractApiErrorMessage(err, "Could not load administrator access requests."));
+    } finally {
+      setRequestsLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (message) setActionError("");
@@ -51,8 +69,8 @@ export default function AdminUsersPage() {
     setActionError("");
     try {
       const nextRoles = hasAdmin
-        ? (user.roles || []).filter((role) => role !== "ADMIN")
-        : [...(user.roles || []), "ADMIN"];
+        ? (user.citizen_id ? ["CITIZEN"] : [])
+        : ["ADMIN"];
       await api.patch(`/admin/users/${user.user_id}/roles`, { roles: nextRoles });
       setMessage(
         hasAdmin
@@ -65,6 +83,24 @@ export default function AdminUsersPage() {
       // Surface the backend's message verbatim (e.g. last-admin / self-demotion
       // denials) and keep the dialog open so the admin can read it.
       setActionError(extractApiErrorMessage(requestError, "Role update failed."));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const decideAccessRequest = async () => {
+    if (!pendingRequestDecision) return;
+    const { request, decision } = pendingRequestDecision;
+    setBusyId(request.user_id);
+    setRequestError("");
+    try {
+      await api.post(`/admin/users/admin-access-requests/${request.request_id}/decision`, { decision });
+      setPendingRequestDecision(null);
+      await loadAccessRequests();
+      list.reload();
+      setMessage(decision === "APPROVED" ? `Administrator access approved for ${request.email}.` : `Request rejected for ${request.email}.`);
+    } catch (err) {
+      setRequestError(extractApiErrorMessage(err, "Could not review this request."));
     } finally {
       setBusyId(null);
     }
@@ -156,9 +192,20 @@ export default function AdminUsersPage() {
       <div className="mb-6">
         <h1 className="text-[30px] mb-2">{t("admin.users", "Users")}</h1>
         <p className="max-w-[60ch]">
-          {t("admin.users_desc", "Accounts and their platform roles. Granting ADMIN gives full dashboard access on next sign-in.")}
+          {t("admin.users_desc", "Each account has one access type. Administrator requests must be reviewed before access is granted.")}
         </p>
       </div>
+
+      <div className="flex gap-2 border-b border-line mb-5">
+        <button type="button" onClick={() => setShowAccessRequests(false)} className={`px-3 py-2 text-sm border-b-2 ${!showAccessRequests ? "border-accent text-ink font-semibold" : "border-transparent text-ink-soft"}`}>User accounts</button>
+        <button type="button" onClick={() => { setShowAccessRequests(true); loadAccessRequests(); }} className={`px-3 py-2 text-sm border-b-2 ${showAccessRequests ? "border-accent text-ink font-semibold" : "border-transparent text-ink-soft"}`}>Admin access requests</button>
+      </div>
+
+      {showAccessRequests ? <section aria-label="Administrator access requests">
+        <div className="flex items-center justify-between gap-3 mb-4"><div><h2 className="text-xl">Pending access requests</h2><p className="text-sm text-ink-soft">Approval grants ADMIN and removes any CITIZEN role.</p></div><Button size="sm" variant="secondary" onClick={loadAccessRequests}>Refresh</Button></div>
+        {requestError && <p role="alert" className="mb-4 rounded-md bg-excl-tint p-3 text-sm text-excl-ink">{requestError}</p>}
+        {requestsLoading ? <p className="py-8 text-center text-sm text-ink-soft">Loading requests…</p> : accessRequests.length === 0 ? <p className="rounded-xl border border-dashed border-line bg-paper-raised p-8 text-center text-sm text-ink-soft">No pending administrator requests.</p> : <div className="space-y-3">{accessRequests.map((request) => <article key={request.request_id} className="rounded-xl border border-line bg-paper-raised p-5"><div className="flex flex-wrap justify-between gap-4"><div><h3 className="font-semibold">{request.full_name || "Name not provided"}</h3><p className="text-sm text-ink-soft">{request.email} · Requested {request.requested_at ? new Date(request.requested_at).toLocaleString() : "—"}</p></div><span className="h-fit rounded-full bg-accent-tint px-2.5 py-1 text-xs font-medium text-accent-ink">PENDING</span></div><p className="mt-4 text-sm whitespace-pre-wrap">{request.reason}</p><div className="mt-4 flex flex-wrap gap-2"><Button size="sm" onClick={() => setPendingRequestDecision({ request, decision: "APPROVED" })}>Approve admin access</Button><Button size="sm" variant="danger" onClick={() => setPendingRequestDecision({ request, decision: "REJECTED" })}>Reject request</Button></div></article>)}</div>}
+      </section> : <>
 
       <div className="flex gap-3 items-end mb-5 flex-wrap">
         <div className="w-full md:w-72">
@@ -232,6 +279,7 @@ export default function AdminUsersPage() {
         onPage={list.setPage}
         onPageSize={list.setPageSize}
       />
+      </>}
 
       {pendingRoleChange && (
         <ConfirmDialog
@@ -272,6 +320,7 @@ export default function AdminUsersPage() {
           onCancel={() => setPendingRoleChange(null)}
         />
       )}
+      {pendingRequestDecision && <ConfirmDialog title={pendingRequestDecision.decision === "APPROVED" ? "Approve administrator access?" : "Reject administrator request?"} body={<div className="space-y-2"><p><strong>{pendingRequestDecision.request.email}</strong> requested administrator access.</p>{pendingRequestDecision.decision === "APPROVED" ? <p>Approval gives this account admin console access and replaces any CITIZEN role. The account will not retain citizen dashboard access.</p> : <p>The decision will be recorded in the audit log. A new requester remains without a role; an existing citizen account keeps its CITIZEN access.</p>}{requestError && <p role="alert" className="text-excl-ink">{requestError}</p>}</div>} confirmLabel={pendingRequestDecision.decision === "APPROVED" ? "Approve request" : "Reject request"} danger={pendingRequestDecision.decision === "REJECTED"} busy={busyId === pendingRequestDecision.request.user_id} onConfirm={decideAccessRequest} onCancel={() => { setPendingRequestDecision(null); setRequestError(""); }} />}
     </div>
   );
 }

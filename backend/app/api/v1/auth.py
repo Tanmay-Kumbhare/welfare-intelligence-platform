@@ -24,8 +24,9 @@ import uuid
 from typing import Any, Optional
 
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Query, Response, status
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import _extract_bearer_token, get_current_user_light
 from app.auth.oauth import (
@@ -49,6 +50,7 @@ from app.cache import defer_admin_stats_invalidation
 from app.config import get_settings
 from app.database import get_db, release_read_only_session
 from app.models.auth import UserAccount
+from app.models.admin_access_request import AdminAccessRequest
 from app.schemas.citizen import CitizenCreate
 from app.services.auth_service import (
     DEFAULT_SESSION_TTL_HOURS,
@@ -65,6 +67,20 @@ class RegisterRequest(BaseModel):
     email: EmailStr
     password: str
     citizen: CitizenCreate
+
+
+class AdminAccessRequestBody(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+    full_name: str = Field(min_length=1, max_length=255)
+    reason: str = Field(min_length=10, max_length=1000)
+
+
+class AdminAccessRequestResponse(BaseModel):
+    request_id: uuid.UUID
+    email: EmailStr
+    status: str
+    requested_at: Any
 
 
 class LoginRequest(BaseModel):
@@ -85,6 +101,7 @@ class MeResponse(BaseModel):
     full_name: str | None = None
     citizen_id: uuid.UUID | None = None
     citizen_name: str | None = None
+    roles: list[str]
 
 
 class OAuthUrlResponse(BaseModel):
@@ -185,6 +202,42 @@ async def register(
 
 
 @router.post(
+    "/admin-access-requests",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=AdminAccessRequestResponse,
+    dependencies=[Depends(enforce_auth_rate_limit)],
+)
+async def request_admin_access(
+    body: AdminAccessRequestBody,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    full_name = body.full_name.strip()
+    reason = body.reason.strip()
+    if not full_name or len(reason) < 10:
+        raise HTTPException(status_code=422, detail="Full name and a reason of at least 10 characters are required.")
+    service = AuthService(db)
+    try:
+        request = await service.request_admin_access(
+            email=str(body.email).lower(),
+            password=body.password,
+            full_name=full_name,
+            reason=reason,
+        )
+    except AuthServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="An account or administrator access request already exists for this email.") from None
+    user = await db.get(UserAccount, request.user_id)
+    return AdminAccessRequestResponse(
+        request_id=request.request_id,
+        email=user.email,
+        status=request.status,
+        requested_at=request.requested_at,
+    )
+
+
+@router.post(
     "/login",
     response_model=TokenResponse,
     dependencies=[Depends(enforce_auth_rate_limit)],
@@ -197,7 +250,7 @@ async def login(
     service = AuthService(db)
     try:
         user, token, roles = await service.login(body.email, body.password)
-    except InvalidCredentialsError as exc:
+    except AuthServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
     _set_session_cookie(response, token)
@@ -272,6 +325,9 @@ async def google_callback(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
     roles = await service.get_roles_for_user(user)
+    if not roles:
+        await service.logout(token)
+        raise HTTPException(status_code=403, detail="This account has no active access role. If you requested administrator access, wait for an administrator to review it.")
     defer_admin_stats_invalidation(db)
     _set_session_cookie(response, token)
     return TokenResponse(
@@ -358,6 +414,9 @@ async def digilocker_callback(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
     roles = await service.get_roles_for_user(user)
+    if not roles:
+        await service.logout(token)
+        raise HTTPException(status_code=403, detail="This account has no active access role. If you requested administrator access, wait for an administrator to review it.")
     defer_admin_stats_invalidation(db)
     _set_session_cookie(response, token)
     return TokenResponse(
@@ -379,13 +438,15 @@ async def me(
 ) -> Any:
     """Return identity and linked citizen profile of the authenticated user."""
     service = AuthService(db)
-    citizen = await service.get_citizen_for_user(current_user)
+    roles = await service.get_roles_for_user(current_user)
+    citizen = None if "ADMIN" in roles else await service.get_citizen_for_user(current_user)
     res = MeResponse(
         user_id=current_user.user_id,
         email=current_user.email,
         full_name=current_user.full_name,
         citizen_id=citizen.citizen_id if citizen is not None else None,
         citizen_name=citizen.full_name if citizen is not None else None,
+        roles=roles,
     )
     await release_read_only_session(db)
     return res

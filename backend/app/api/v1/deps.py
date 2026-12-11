@@ -103,7 +103,10 @@ async def require_same_citizen(
     service = AuthService(db)
     roles = await service.get_roles_for_user(user)
     if "ADMIN" in roles:
-        return None
+        raise HTTPException(
+            status_code=403,
+            detail="Administrator accounts cannot access citizen profile resources.",
+        )
     citizen = await service.get_citizen_for_user(user, full_profile=full_profile)
     if citizen is None or citizen.citizen_id != citizen_id:
         raise HTTPException(

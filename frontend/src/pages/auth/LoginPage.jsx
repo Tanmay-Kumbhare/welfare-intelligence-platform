@@ -37,13 +37,13 @@ export default function LoginPage() {
   useEffect(() => {
     if (auth) {
       if (auth.isAuthenticated) {
-        navigate(returnTo, { replace: true });
+        navigate(auth.isAdmin ? "/admin" : returnTo, { replace: true });
       }
       return;
     }
     const existing = getUser();
     if (getToken() && existing?.user_id) {
-      navigate(returnTo, { replace: true });
+      navigate(existing?.roles?.includes("ADMIN") ? "/admin" : returnTo, { replace: true });
     }
   }, [auth, navigate, returnTo]);
 
@@ -98,8 +98,8 @@ export default function LoginPage() {
       const params = new URLSearchParams(location.search);
       const from = params.get("from");
 
-      if (!from && effectiveRoles.includes("ADMIN")) {
-        navigate("/admin");
+      if (effectiveRoles.includes("ADMIN")) {
+        navigate("/admin", { replace: true });
       } else {
         navigate(from || returnTo || "/");
       }
@@ -289,6 +289,7 @@ export default function LoginPage() {
         <p className="mt-8 text-center text-xs text-ink-soft">
           {adminMode ? t("auth.admin_note") : t("auth.demo_note")}
         </p>
+        {adminMode && <p className="mt-3 text-center text-sm text-ink-soft">Need administrator access? <Link to="/request-admin-access" className="text-accent-ink underline">Submit a request for review</Link>.</p>}
       </div>
     </div>
   );

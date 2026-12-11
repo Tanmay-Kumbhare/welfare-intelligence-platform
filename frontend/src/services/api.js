@@ -312,6 +312,7 @@ export const adminService = {
 
 export const authService = {
   register: (data) => authApi.post("/auth/register", data),
+  requestAdminAccess: (data) => authApi.post("/auth/admin-access-requests", data),
   login: (data) => authApi.post("/auth/login", data),
   getGoogleAuthUrl: (redirectPath = "/") =>
     authApi.get("/auth/google/url", { params: { redirect_path: redirectPath } }),

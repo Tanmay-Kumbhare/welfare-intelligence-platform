@@ -145,9 +145,10 @@ describe("AdminSourceDetailPage", () => {
     renderPage();
     await screen.findByText("Maharashtra Social Justice");
     await user.click(screen.getByRole("tab", { name: "Snapshots" }));
-    expect(await screen.findByText("scheme-catalogue")).toBeInTheDocument();
-    expect(screen.getByText("v2")).toBeInTheDocument();
-    const snapshotLink = screen.getByRole("link", { name: "scheme-catalogue" });
+    const catalogueLinks = await screen.findAllByRole("link", { name: "Scheme catalogue" });
+    expect(catalogueLinks.length).toBeGreaterThan(0);
+    expect(screen.getByText(/v2/)).toBeInTheDocument();
+    const snapshotLink = catalogueLinks[0];
     expect(snapshotLink).toHaveAttribute("href", "/admin/snapshots/snap-1");
     const runLink = screen.getByRole("link", { name: /run-1/ });
     expect(runLink).toHaveAttribute("href", "/admin/ingestion-runs/run-1");

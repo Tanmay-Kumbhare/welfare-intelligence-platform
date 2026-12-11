@@ -106,8 +106,10 @@ async def test_admin_verification_update_invalidates_citizen_cache():
     """PATCH /admin/citizens/{id}/verification invalidates Redis only after DB commit."""
     suffix = uuid.uuid4().hex[:8]
     admin_id = uuid.uuid4()
+    citizen_user_id = uuid.uuid4()
     citizen_id = uuid.uuid4()
     admin_token = issue_raw_token()
+    citizen_token = issue_raw_token()
 
     async with _TestSession() as session:
         admin_user = UserAccount(
@@ -119,6 +121,15 @@ async def test_admin_verification_update_invalidates_citizen_cache():
         session.add(admin_user)
         await session.flush()
         session.add(UserRole(user_id=admin_id, role="ADMIN"))
+        citizen_user = UserAccount(
+            user_id=citizen_user_id,
+            email=f"p4b_cit_{suffix}@test.gov.in",
+            password_hash=hash_password("CitizenPass123!"),
+            full_name="Phase4B Citizen",
+        )
+        session.add(citizen_user)
+        await session.flush()
+        session.add(UserRole(user_id=citizen_user_id, role="CITIZEN"))
         citizen = CitizenMaster(
             citizen_id=citizen_id,
             full_name="Verify Cache Citizen",
@@ -127,6 +138,7 @@ async def test_admin_verification_update_invalidates_citizen_cache():
             citizen_type="STUDENT",
             verification_status="PENDING",
             profile_types=["STUDENT"],
+            owning_user_id=citizen_user_id,
         )
         session.add(citizen)
         await session.flush()
@@ -134,15 +146,17 @@ async def test_admin_verification_update_invalidates_citizen_cache():
         session.add(FinancialProfile(citizen_id=citizen_id))
         session.add(LocationProfile(citizen_id=citizen_id))
         await AuthRepository(session).create_session(admin_id, admin_token, ttl_hours=1.0)
+        await AuthRepository(session).create_session(citizen_user_id, citizen_token, ttl_hours=1.0)
         await session.commit()
 
     try:
         headers = {"Authorization": f"Bearer {admin_token}"}
+        citizen_headers = {"Authorization": f"Bearer {citizen_token}"}
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             # 1. Populate citizen cache with PENDING
             await cache.delete(citizen_key(citizen_id))
-            r1 = await client.get(f"/api/v1/citizens/{citizen_id}", headers=headers)
+            r1 = await client.get(f"/api/v1/citizens/{citizen_id}", headers=citizen_headers)
             assert r1.status_code == 200
             assert r1.json()["verification_status"] == "PENDING"
             cached_before = await cache.get(citizen_key(citizen_id))
@@ -174,7 +188,7 @@ async def test_admin_verification_update_invalidates_citizen_cache():
             assert await cache.get(citizen_key(citizen_id)) is None
 
             # 4. Subsequent GET returns VERIFIED, not stale PENDING
-            r2 = await client.get(f"/api/v1/citizens/{citizen_id}", headers=headers)
+            r2 = await client.get(f"/api/v1/citizens/{citizen_id}", headers=citizen_headers)
             assert r2.status_code == 200
             assert r2.json()["verification_status"] == "VERIFIED"
     finally:
@@ -182,9 +196,9 @@ async def test_admin_verification_update_invalidates_citizen_cache():
         async with _TestSession() as session:
             await session.execute(delete(AdminAuditLog).where(AdminAuditLog.entity_id == citizen_id))
             await session.execute(delete(CitizenMaster).where(CitizenMaster.citizen_id == citizen_id))
-            await session.execute(delete(UserSession).where(UserSession.user_id == admin_id))
-            await session.execute(delete(UserRole).where(UserRole.user_id == admin_id))
-            await session.execute(delete(UserAccount).where(UserAccount.user_id == admin_id))
+            await session.execute(delete(UserSession).where(UserSession.user_id.in_([admin_id, citizen_user_id])))
+            await session.execute(delete(UserRole).where(UserRole.user_id.in_([admin_id, citizen_user_id])))
+            await session.execute(delete(UserAccount).where(UserAccount.user_id.in_([admin_id, citizen_user_id])))
             await session.commit()
 
 
@@ -358,14 +372,14 @@ async def test_auth_me_and_citizen_ownership_query_counts_and_security():
 
             event.listen(app_engine.sync_engine, "before_cursor_execute", _capture)
             try:
-                # 1. GET /auth/me: 1 session+user query + 1 lean citizen ownership query (no roles/subprofile/education joins)
+                # 1. GET /auth/me: session+user, role lookup, and lean citizen ownership query (no subprofile/education joins)
                 sql_log.clear()
                 r_me = await client.get("/api/v1/auth/me", headers=headers_a)
                 assert r_me.status_code == 200
                 assert r_me.json()["citizen_id"] == str(cit_a_id)
-                assert len(sql_log) <= 2, f"/auth/me ran {len(sql_log)} queries: {sql_log}"
+                assert len(sql_log) <= 3, f"/auth/me ran {len(sql_log)} queries: {sql_log}"
                 joined_sql = " ".join(sql_log).lower()
-                assert "tbl_user_role" not in joined_sql
+                assert "tbl_user_role" in joined_sql
                 assert "tbl_education_record" not in joined_sql
                 assert "tbl_demographic_profile" not in joined_sql
 

@@ -552,7 +552,9 @@ async def test_retrieve_document_different_citizen_forbidden():
 
 @pytest.mark.asyncio
 async def test_retrieve_document_admin_allowed():
-    """Phase 1B: Admin can access any citizen's document."""
+    """Phase 1B / 0029: Admin accounts cannot access citizen profile resources."""
+    from fastapi import HTTPException
+
     from app.api.v1.deps import require_same_citizen
     from app.models.auth import UserAccount
 
@@ -565,8 +567,9 @@ async def test_retrieve_document_admin_allowed():
         mock_auth.get_roles_for_user = AsyncMock(return_value=["ADMIN"])
         mock_auth_cls.return_value = mock_auth
 
-        # Allowed without raising 403
-        await require_same_citizen(admin_user, target_citizen_id, db_mock)
+        with pytest.raises(HTTPException) as exc:
+            await require_same_citizen(admin_user, target_citizen_id, db_mock)
+        assert exc.value.status_code == 403
 
 
 @pytest.mark.asyncio

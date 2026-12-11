@@ -164,6 +164,12 @@ def source_state(source: SchemeSource | None) -> dict[str, Any] | None:
         source_type=source.source_type,
         base_url=source.base_url,
         authority_name=source.authority_name,
+        source_kind=source.source_kind,
+        seed_scheme_name=source.seed_scheme_name,
+        allowed_domains=source.allowed_domains,
+        monitor_interval_hours=source.monitor_interval_hours,
+        crawl_max_depth=source.crawl_max_depth,
+        crawl_page_limit=source.crawl_page_limit,
         status=source.status,
     )
 

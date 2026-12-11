@@ -6,6 +6,7 @@ import { adminService } from "../../services/api";
 import { useLanguage } from "../../i18n/LanguageContext";
 import { Link } from "react-router-dom";
 import { ArrowRight, FilePlus2 } from "lucide-react";
+import AdminPageHeader from "../../components/admin/AdminPageHeader";
 
 const COUNT_LABELS = {
   users: { key: "admin.count_users", fallback: "User accounts" },
@@ -33,6 +34,7 @@ function StatCard({ value, label, emphasis }) {
 export default function AdminOverviewPage() {
   const { t } = useLanguage();
   const [stats, setStats] = useState(null);
+  const [analytics, setAnalytics] = useState(null);
   const [error, setError] = useState("");
 
   const load = useCallback(() => {
@@ -46,6 +48,7 @@ export default function AdminOverviewPage() {
             "Could not load platform statistics."
         )
       );
+    adminService.analytics().then((response) => setAnalytics(response.data)).catch(() => setAnalytics(null));
   }, []);
 
   useEffect(() => {
@@ -72,22 +75,25 @@ export default function AdminOverviewPage() {
 
   return (
     <div>
-      <div className="mb-7 rounded-xl bg-ink text-white p-6 sm:p-8 flex flex-wrap items-end justify-between gap-5">
-        <div>
-        <p className="text-xs uppercase tracking-[0.16em] text-white/65 mb-2">VidyaSetu · Administration</p>
-        <h1 className="text-[30px] mb-2 text-white">{t("admin.overview", "Overview")}</h1>
-        <p className="max-w-[60ch] text-white/75">
-          {t("admin.overview_desc", "Platform-wide snapshot. Counts are live from the database â€” nothing cached or estimated.")}
-        </p>
-        </div>
-        <Link to="/admin/sources" className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2.5 text-sm font-semibold text-white hover:bg-accent-ink"><FilePlus2 className="h-4 w-4" /> Add scheme source <ArrowRight className="h-4 w-4" /></Link>
-      </div>
+      <AdminPageHeader title={t("admin.overview", "Overview")} description={t("admin.overview_desc", "Live platform counts and operational review queues.")} actions={<Link to="/admin/sources" className="inline-flex items-center gap-2 rounded-md bg-[#102947] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1b3b5d]"><FilePlus2 className="h-4 w-4"/>Add government source<ArrowRight className="h-4 w-4"/></Link>} />
 
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-4">
         {Object.entries(COUNT_LABELS).map(([key, label]) => (
           <StatCard key={key} value={stats.counts?.[key] ?? 0} label={t(label.key, label.fallback)} />
         ))}
       </div>
+
+      <section className="mb-8" aria-label="Scheme intelligence operations">
+        <div className="mb-3 flex items-end justify-between gap-3"><div><h2 className="text-lg font-semibold text-[#102947]">Scheme intelligence operations</h2><p className="text-xs text-slate-500">Live counts from source, discovery, candidate and background job records</p></div><Button to="/admin/intelligence" variant="ghost" size="sm">Open review queue →</Button></div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+          <StatCard value={analytics?.active_sources ?? "—"} label="Active sources"/>
+          <StatCard value={analytics?.discovery_candidates ?? "—"} label="Discovered candidates"/>
+          <StatCard value={analytics?.snapshots ?? "—"} label="Source snapshots"/>
+          <StatCard value={analytics ? analytics.pending_metadata_reviews + analytics.pending_rule_reviews + analytics.pending_extraction_reviews : "—"} label="Pending reviews" emphasis={Boolean(analytics && analytics.pending_metadata_reviews + analytics.pending_rule_reviews + analytics.pending_extraction_reviews)}/>
+          <StatCard value={analytics?.active_jobs ?? "—"} label="Active jobs"/>
+          <StatCard value={analytics?.failed_jobs ?? "—"} label="Failed jobs" emphasis={(analytics?.failed_jobs ?? 0) > 0}/>
+        </div>
+      </section>
 
       <section aria-label="Scheme breakdown" className="mb-8">
         <div className="flex items-end justify-between gap-3 mb-3 flex-wrap">
@@ -124,7 +130,7 @@ export default function AdminOverviewPage() {
         </p>
       </section>
 
-      <div className="grid md:grid-cols-2 gap-6">
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <section aria-label="Recent registrations">
           <h2 className="text-xl mb-3">Recent registrations</h2>
           <Card>
@@ -184,6 +190,20 @@ export default function AdminOverviewPage() {
               View full audit log â†’
             </Button>
           </p>
+        </section>
+
+        <section aria-label="Recent scheme updates">
+          <h2 className="text-lg font-semibold text-[#102947] mb-3">Recent scheme updates</h2>
+          <Card>
+            {analytics?.recent_scheme_updates?.length ? <ul className="divide-y divide-line">{analytics.recent_scheme_updates.map((item) => <li key={item.scheme_id} className="flex justify-between gap-3 py-2.5 text-sm"><Link to={`/admin/schemes/${item.scheme_id}`} className="min-w-0 truncate font-medium text-[#102947] hover:underline">{item.scheme_name}</Link><span className="shrink-0 text-xs text-ink-soft">{item.updated_at ? new Date(item.updated_at).toLocaleDateString() : "No update date"}</span></li>)}</ul> : <p className="py-2 text-sm text-ink-soft">{analytics ? "No scheme update dates recorded." : "Scheme analytics are unavailable."}</p>}
+          </Card>
+        </section>
+
+        <section aria-label="Recent extraction activity">
+          <h2 className="text-lg font-semibold text-[#102947] mb-3">Recent extraction activity</h2>
+          <Card>
+            {analytics?.recent_extraction_activity?.length ? <ul className="divide-y divide-line">{analytics.recent_extraction_activity.map((item) => <li key={item.run_id} className="flex items-center justify-between gap-3 py-2.5 text-sm"><Link to={`/admin/intelligence?run=${item.run_id}`} className="min-w-0 truncate font-medium text-[#102947] hover:underline">{item.scheme_name}</Link><span className="shrink-0 rounded-full bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-600">{item.status.replaceAll("_", " ")}</span></li>)}</ul> : <p className="py-2 text-sm text-ink-soft">{analytics ? "No extraction runs yet." : "Extraction analytics are unavailable."}</p>}
+          </Card>
         </section>
       </div>
     </div>

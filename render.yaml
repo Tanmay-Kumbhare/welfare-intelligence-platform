@@ -15,6 +15,13 @@ services:
         value: INFO
       - key: HF_HUB_DISABLE_XET
         value: "1"
+      # The PostgreSQL-backed worker restarts with the web process and drains
+      # queued work whenever Render wakes it. Free-plan interval monitoring is
+      # opportunistic; manual Check now remains available while the API is up.
+      - key: BACKGROUND_JOBS_ENABLED
+        value: "true"
+      - key: SOURCE_MONITORING_SCHEDULER_ENABLED
+        value: "true"
       - key: DATABASE_URL
         sync: false
       - key: CORS_ORIGINS

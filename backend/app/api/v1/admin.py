@@ -44,17 +44,19 @@ Groups:
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from datetime import date, datetime, timezone
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, field_validator
 from sqlalchemy import String, cast, exists, func, inspect as sa_inspect, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.dialects.postgresql import insert
 
 from app.api.v1.deps import require_admin
 from app.cache import (
@@ -75,6 +77,9 @@ from app.database import get_db, release_read_only_session, session_has_uncommit
 from app.models.admin_audit import AdminAuditLog
 from app.models.auth import UserAccount, UserRole, UserSession
 from app.models.admin_access_request import AdminAccessRequest
+from app.models.background_job import BackgroundJob
+from app.models.scheme_discovery_candidate import SchemeDiscoveryCandidate, SchemeDiscoveryDocument
+from app.models.scheme_intelligence_run import SchemeIntelligenceRun
 from app.models.citizen import CitizenMaster
 from app.models.assessment import EligibilityAssessment
 from app.models.form import FormDefinition, FormQuestion, FormSection
@@ -99,6 +104,7 @@ from app.models.scheme_source import (
     SchemeSourceDocument,
     SchemeSourceResource,
 )
+from app.models.scheme_source_monitoring import SchemeSourceChange, SchemeSourceMonitorState
 from app.repositories.auth_repository import KNOWN_ROLES
 from app.services.auth_service import AuthService
 from app.services.admin_audit_service import (
@@ -119,6 +125,7 @@ from app.services.admin_audit_service import (
     source_document_state,
     source_state,
 )
+from app.services.background_job_service import enqueue_ingestion_job, job_out
 from app.utils.query_helpers import ilike_pattern
 from app.services.document_admin_service import (
     DocumentAdminError,
@@ -152,6 +159,7 @@ from app.services.resource_service import (
     ResourceService,
     canonicalize_source_url,
     find_domain_warnings,
+    normalize_resource_url,
 )
 from app.services.rule_admin_service import RuleAdminError, RuleAdminService
 from app.services.rule_provenance_service import (
@@ -441,7 +449,7 @@ async def admin_stats(db: AsyncSession = Depends(get_db)) -> Any:
                     "citizens": citizens,
                     "schemes": schemes,
                     "submissions": submissions,
-                    "assessments": assessments,
+                "assessments": assessments,
                 },
                 "schemes": {
                     "total": schemes,
@@ -483,6 +491,49 @@ async def admin_stats(db: AsyncSession = Depends(get_db)) -> Any:
             status_code=500,
             detail="Platform statistics could not be loaded.",
         ) from None
+
+
+@router.get("/analytics")
+async def admin_intelligence_analytics(db: AsyncSession = Depends(get_db)) -> Any:
+    """Operational counts and recent records for the redesigned admin dashboard."""
+    row = (await db.execute(select(
+        select(func.count()).select_from(SchemeSource).where(SchemeSource.status == "ACTIVE").scalar_subquery().label("active_sources"),
+        select(func.count()).select_from(SchemeSourceDocument).scalar_subquery().label("snapshots"),
+        select(func.count()).select_from(SchemeDiscoveryCandidate).scalar_subquery().label("discovery_candidates"),
+        select(func.count()).select_from(SchemeMetadataCandidate).where(SchemeMetadataCandidate.status.in_(("EXTRACTED", "IN_REVIEW", "CHANGES_REQUESTED"))).scalar_subquery().label("pending_metadata_reviews"),
+        select(func.count()).select_from(SchemeRuleCandidate).where(SchemeRuleCandidate.status.in_(("EXTRACTED", "IN_REVIEW", "CHANGES_REQUESTED"))).scalar_subquery().label("pending_rule_reviews"),
+        select(func.count()).select_from(BackgroundJob).where(BackgroundJob.status.in_(("QUEUED", "RUNNING", "CRAWLING", "DISCOVERING_LINKS", "DOWNLOADING_DOCUMENTS", "IDENTIFYING_SCHEMES", "EXTRACTING", "VALIDATING"))).scalar_subquery().label("active_jobs"),
+        select(func.count()).select_from(BackgroundJob).where(BackgroundJob.status == "FAILED").scalar_subquery().label("failed_jobs"),
+        select(func.count()).select_from(SchemeIntelligenceRun).where(SchemeIntelligenceRun.status == "REVIEW_REQUIRED").scalar_subquery().label("pending_extraction_reviews"),
+    ))).one()
+    recent_schemes = (await db.execute(
+        select(SchemeMaster.scheme_id, SchemeMaster.scheme_name, SchemeMaster.status,
+               SchemeMaster.last_updated_at.label("updated_at"))
+        .order_by(SchemeMaster.last_updated_at.desc().nullslast()).limit(5)
+    )).all()
+    recent_runs = (await db.execute(
+        select(SchemeIntelligenceRun.run_id, SchemeIntelligenceRun.discovery_candidate_id,
+               SchemeIntelligenceRun.status, SchemeIntelligenceRun.created_at,
+               SchemeDiscoveryCandidate.scheme_name)
+        .join(SchemeDiscoveryCandidate, SchemeDiscoveryCandidate.candidate_id == SchemeIntelligenceRun.discovery_candidate_id)
+        .order_by(SchemeIntelligenceRun.created_at.desc()).limit(5)
+    )).all()
+    await release_read_only_session(db)
+    return {
+        "active_sources": row.active_sources or 0,
+        "snapshots": row.snapshots or 0,
+        "discovery_candidates": row.discovery_candidates or 0,
+        "pending_metadata_reviews": row.pending_metadata_reviews or 0,
+        "pending_rule_reviews": row.pending_rule_reviews or 0,
+        "pending_extraction_reviews": row.pending_extraction_reviews or 0,
+        "active_jobs": row.active_jobs or 0,
+        "failed_jobs": row.failed_jobs or 0,
+        "recent_scheme_updates": [{"scheme_id": item.scheme_id, "scheme_name": item.scheme_name,
+            "status": item.status, "updated_at": item.updated_at} for item in recent_schemes],
+        "recent_extraction_activity": [{"run_id": item.run_id, "candidate_id": item.discovery_candidate_id,
+            "scheme_name": item.scheme_name, "status": item.status, "created_at": item.created_at}
+            for item in recent_runs],
+    }
 
 
 # ------------------------------------------------------------------
@@ -2248,6 +2299,12 @@ class SourceCreate(BaseModel):
     org_type: str | None = None
     precedence_rank: int | None = None
     fetch_policy: str | None = None
+    source_kind: str = "PORTAL"
+    seed_scheme_name: str | None = None
+    allowed_domains: list[str] | None = None
+    monitor_interval_hours: int = 168
+    crawl_max_depth: int = 3
+    crawl_page_limit: int = 250
 
 
 class SourceUpdate(BaseModel):
@@ -2259,6 +2316,12 @@ class SourceUpdate(BaseModel):
     org_type: str | None = None
     precedence_rank: int | None = None
     fetch_policy: str | None = None
+    source_kind: str | None = None
+    seed_scheme_name: str | None = None
+    allowed_domains: list[str] | None = None
+    monitor_interval_hours: int | None = None
+    crawl_max_depth: int | None = None
+    crawl_page_limit: int | None = None
 
 
 class SourceOut(BaseModel):
@@ -2271,6 +2334,12 @@ class SourceOut(BaseModel):
     org_type: str | None = None
     precedence_rank: int | None = None
     fetch_policy: str | None = None
+    source_kind: str = "PORTAL"
+    seed_scheme_name: str | None = None
+    allowed_domains: list[str] = []
+    monitor_interval_hours: int = 168
+    crawl_max_depth: int = 3
+    crawl_page_limit: int = 250
     status: str
     created_at: Any
     updated_at: Any | None = None
@@ -2283,11 +2352,28 @@ class SourceOut(BaseModel):
     last_success_at: Any | None = None
     last_failed_at: Any | None = None
     domain_warnings: list[dict[str, str]] = []
+    initial_discovery_job_id: uuid.UUID | None = None
 
 
 class SourceDetailOut(SourceOut):
     run_count: int = 0
     last_run_id: uuid.UUID | None = None
+
+
+class DiscoveryReviewRequest(BaseModel):
+    review_status: str
+
+
+class SchemeIntelligenceRequest(BaseModel):
+    provider: str | None = None
+    force: bool = False
+
+    @field_validator("provider")
+    @classmethod
+    def validate_provider(cls, value):
+        if value is not None and value.upper() not in {"GEMINI", "GROQ"}:
+            raise ValueError("provider must be GEMINI or GROQ")
+        return value.upper() if value else None
 
 
 def _require_source_type(value: str) -> str:
@@ -2297,6 +2383,47 @@ def _require_source_type(value: str) -> str:
             detail=f"source_type must be one of: {', '.join(SCHEME_SOURCE_TYPES)}",
         )
     return value
+
+
+def _require_source_kind(value: str | None) -> str:
+    kind = (value or "PORTAL").strip().upper()
+    if kind not in {"PORTAL", "SCHEME_PAGE", "GR_PDF", "NOTIFICATION"}:
+        raise HTTPException(status_code=400, detail="source_kind must be PORTAL, SCHEME_PAGE, GR_PDF, or NOTIFICATION")
+    return kind
+
+
+def _normalize_allowed_domains(base_url: str, values: list[str] | None) -> list[str]:
+    base_host = (urlparse(base_url).hostname or "").lower().rstrip(".")
+    domains = {base_host}
+    for raw in values or []:
+        value = raw.strip().lower().rstrip(".")
+        try:
+            ascii_value = value.encode("idna").decode("ascii")
+        except UnicodeError as exc:
+            raise HTTPException(status_code=400, detail="Allowed domains must be valid hostnames") from exc
+        labels = ascii_value.split(".")
+        valid_labels = all(
+            1 <= len(label) <= 63
+            and re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
+            for label in labels
+        )
+        if not ascii_value or len(ascii_value) > 253 or not valid_labels:
+            raise HTTPException(status_code=400, detail="Allowed domains must be plain hostnames without schemes, paths, ports, or wildcards")
+        if ascii_value.startswith(".") or ascii_value.endswith(".") or ".." in ascii_value:
+            raise HTTPException(status_code=400, detail="Allowed domains must be valid hostnames")
+        domains.add(ascii_value)
+    if len(domains) > 50:
+        raise HTTPException(status_code=400, detail="At most 50 allowed domains may be registered")
+    return sorted(domains)
+
+
+def _validate_discovery_limits(interval: int | None, depth: int | None, page_limit: int | None) -> None:
+    if interval is not None and not 1 <= interval <= 720:
+        raise HTTPException(status_code=400, detail="monitor_interval_hours must be between 1 and 720")
+    if depth is not None and not 0 <= depth <= 5:
+        raise HTTPException(status_code=400, detail="crawl_max_depth must be between 0 and 5")
+    if page_limit is not None and not 1 <= page_limit <= 300:
+        raise HTTPException(status_code=400, detail="crawl_page_limit must be between 1 and 300")
 
 
 def _require_org_type(value: str | None) -> str | None:
@@ -2454,6 +2581,12 @@ async def admin_source_detail(
         org_type=source.org_type,
         precedence_rank=source.precedence_rank,
         fetch_policy=source.fetch_policy,
+        source_kind=source.source_kind,
+        seed_scheme_name=source.seed_scheme_name,
+        allowed_domains=source.allowed_domains or [],
+        monitor_interval_hours=source.monitor_interval_hours,
+        crawl_max_depth=source.crawl_max_depth,
+        crawl_page_limit=source.crawl_page_limit,
         status=source.status,
         created_at=source.created_at,
         updated_at=source.updated_at,
@@ -2627,6 +2760,12 @@ async def admin_list_sources(
             org_type=source.org_type,
             precedence_rank=source.precedence_rank,
             fetch_policy=source.fetch_policy,
+            source_kind=source.source_kind,
+            seed_scheme_name=source.seed_scheme_name,
+            allowed_domains=source.allowed_domains or [],
+            monitor_interval_hours=source.monitor_interval_hours,
+            crawl_max_depth=source.crawl_max_depth,
+            crawl_page_limit=source.crawl_page_limit,
             status=source.status,
             created_at=source.created_at,
             updated_at=source.updated_at,
@@ -2667,6 +2806,9 @@ async def admin_create_source(
     except ResourceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     _require_source_type(body.source_type)
+    source_kind = _require_source_kind(body.source_kind)
+    _validate_discovery_limits(body.monitor_interval_hours, body.crawl_max_depth, body.crawl_page_limit)
+    allowed_domains = _normalize_allowed_domains(base_url, body.allowed_domains)
     org_type = _require_org_type(body.org_type)
     if body.status not in ("ACTIVE", "INACTIVE", "RETIRED"):
         raise HTTPException(status_code=400, detail="status must be ACTIVE, INACTIVE, or RETIRED")
@@ -2685,6 +2827,12 @@ async def admin_create_source(
         org_type=org_type,
         precedence_rank=body.precedence_rank,
         fetch_policy=body.fetch_policy,
+        source_kind=source_kind,
+        seed_scheme_name=(body.seed_scheme_name or "").strip()[:255] or None,
+        allowed_domains=allowed_domains,
+        monitor_interval_hours=body.monitor_interval_hours,
+        crawl_max_depth=body.crawl_max_depth,
+        crawl_page_limit=body.crawl_page_limit,
         status=body.status,
     )
     db.add(source)
@@ -2698,6 +2846,27 @@ async def admin_create_source(
             detail="A source with this name already exists",
         ) from None
 
+    initial_discovery_job_id = None
+    if source.status == "ACTIVE":
+        discovery_payload = {
+            "source_id": str(source.source_id),
+            "max_depth": source.crawl_max_depth,
+            "max_pages": source.crawl_page_limit,
+            "monitoring": True,
+        }
+        initial_discovery_job_id = uuid.uuid4()
+        db.add(BackgroundJob(
+            job_id=initial_discovery_job_id,
+            job_type="SOURCE_DISCOVERY",
+            status="QUEUED",
+            payload_json=discovery_payload,
+            idempotency_key=f"source-registration:{source.source_id}",
+            requested_by_user_id=admin.user_id,
+            attempt_count=0,
+            max_attempts=3,
+        ))
+        await db.flush()
+
     domain_warnings = await find_domain_warnings(
         db, canonical_base_url, exclude_source_id=source.source_id
     )
@@ -2709,6 +2878,14 @@ async def admin_create_source(
         entity_id=source.source_id,
         after=source_state(source),
     )
+    if initial_discovery_job_id:
+        await AdminAuditService(db).record(
+            actor=admin,
+            action="SOURCE_DISCOVERY_QUEUED",
+            entity_type="SOURCE",
+            entity_id=source.source_id,
+            after={"job_id": str(initial_discovery_job_id), "trigger": "SOURCE_REGISTERED"},
+        )
     return SourceOut(
         source_id=source.source_id,
         source_name=source.source_name,
@@ -2719,12 +2896,19 @@ async def admin_create_source(
         org_type=source.org_type,
         precedence_rank=source.precedence_rank,
         fetch_policy=source.fetch_policy,
+        source_kind=source.source_kind,
+        seed_scheme_name=source.seed_scheme_name,
+        allowed_domains=source.allowed_domains or [],
+        monitor_interval_hours=source.monitor_interval_hours,
+        crawl_max_depth=source.crawl_max_depth,
+        crawl_page_limit=source.crawl_page_limit,
         status=source.status,
         created_at=source.created_at,
         updated_at=source.updated_at,
         document_count=0,
         resource_count=0,
         domain_warnings=domain_warnings,
+        initial_discovery_job_id=initial_discovery_job_id,
     )
 
 
@@ -2776,6 +2960,23 @@ async def admin_update_source(
         source.precedence_rank = body.precedence_rank
     if body.fetch_policy is not None:
         source.fetch_policy = body.fetch_policy
+    if body.source_kind is not None:
+        source.source_kind = _require_source_kind(body.source_kind)
+    if body.seed_scheme_name is not None:
+        source.seed_scheme_name = body.seed_scheme_name.strip()[:255] or None
+    if body.allowed_domains is not None or body.base_url is not None:
+        source.allowed_domains = _normalize_allowed_domains(source.base_url or "", body.allowed_domains if body.allowed_domains is not None else source.allowed_domains)
+    _validate_discovery_limits(
+        body.monitor_interval_hours if body.monitor_interval_hours is not None else source.monitor_interval_hours,
+        body.crawl_max_depth if body.crawl_max_depth is not None else source.crawl_max_depth,
+        body.crawl_page_limit if body.crawl_page_limit is not None else source.crawl_page_limit,
+    )
+    if body.monitor_interval_hours is not None:
+        source.monitor_interval_hours = body.monitor_interval_hours
+    if body.crawl_max_depth is not None:
+        source.crawl_max_depth = body.crawl_max_depth
+    if body.crawl_page_limit is not None:
+        source.crawl_page_limit = body.crawl_page_limit
     if body.status is not None:
         source.status = body.status
 
@@ -2821,6 +3022,12 @@ async def admin_update_source(
         org_type=source.org_type,
         precedence_rank=source.precedence_rank,
         fetch_policy=source.fetch_policy,
+        source_kind=source.source_kind,
+        seed_scheme_name=source.seed_scheme_name,
+        allowed_domains=source.allowed_domains or [],
+        monitor_interval_hours=source.monitor_interval_hours,
+        crawl_max_depth=source.crawl_max_depth,
+        crawl_page_limit=source.crawl_page_limit,
         status=source.status,
         created_at=source.created_at,
         updated_at=source.updated_at,
@@ -3330,6 +3537,327 @@ async def admin_fetch_resource(
     }
 
 
+@router.post("/sources/{source_id}/fetch-jobs", status_code=202)
+async def admin_enqueue_source_fetch(
+    source_id: uuid.UUID,
+    force: bool = Query(default=False),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Queue the existing manual source fetch pipeline; snapshots remain unchanged."""
+    source = await db.get(SchemeSource, source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="Source not found")
+    if source.status != "ACTIVE":
+        raise HTTPException(status_code=400, detail="Source is not ACTIVE")
+    has_resource = (await db.execute(select(SchemeSourceResource.resource_id).where(
+        SchemeSourceResource.source_id == source_id, SchemeSourceResource.status == "ACTIVE"
+    ).limit(1))).scalar_one_or_none() is not None
+    if not has_resource and not source.base_url:
+        raise HTTPException(status_code=400, detail="Source has no base_url and no ACTIVE resources to fetch")
+    key = (idempotency_key or str(uuid.uuid4())).strip()
+    if not key or len(key) > 160:
+        raise HTTPException(status_code=400, detail="Idempotency-Key must be 1-160 characters")
+    if not has_resource:
+        # A registered website with no catalogue resources must be discovered
+        # first. SOURCE_FETCH on an empty resource set only creates a zero-item
+        # ingestion run, which looked like Fetch now had done nothing.
+        payload = {"source_id": str(source_id), "max_depth": source.crawl_max_depth,
+                   "max_pages": source.crawl_page_limit}
+        inserted = await db.execute(
+            insert(BackgroundJob)
+            .values(job_id=uuid.uuid4(), job_type="SOURCE_DISCOVERY", status="QUEUED",
+                    payload_json=payload, idempotency_key=key, requested_by_user_id=admin.user_id,
+                    attempt_count=0, max_attempts=3)
+            .on_conflict_do_nothing(index_elements=[BackgroundJob.idempotency_key])
+            .returning(BackgroundJob.job_id)
+        )
+        created_id = inserted.scalar_one_or_none()
+        if created_id is None:
+            job = (await db.execute(select(BackgroundJob).where(
+                BackgroundJob.idempotency_key == key
+            ))).scalar_one_or_none()
+            if (job is None or job.requested_by_user_id != admin.user_id
+                    or job.job_type != "SOURCE_DISCOVERY" or job.payload_json != payload):
+                raise HTTPException(status_code=409, detail="Idempotency key was used for a different request")
+        else:
+            job = await db.get(BackgroundJob, created_id)
+        await AdminAuditService(db).record(
+            actor=admin, action="SOURCE_DISCOVERY_QUEUED", entity_type="SOURCE",
+            entity_id=source_id, after={"job_id": str(job.job_id), "trigger": "FETCH_NOW_NO_RESOURCES", **payload})
+        return job_out(job)
+    try:
+        job = await enqueue_ingestion_job(db, job_type="SOURCE_FETCH", source_id=source_id, resource_id=None,
+                                          force=force, requester=admin, idempotency_key=key)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    await AdminAuditService(db).record(actor=admin, action="SOURCE_FETCH_QUEUED", entity_type="SOURCE",
+                                       entity_id=source_id, after={"job_id": str(job.job_id), "force": force})
+    return job_out(job)
+
+
+@router.post("/resources/{resource_id}/fetch-jobs", status_code=202)
+async def admin_enqueue_resource_fetch(
+    resource_id: uuid.UUID,
+    force: bool = Query(default=False),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    resource = await db.get(SchemeSourceResource, resource_id)
+    if resource is None:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    source = await db.get(SchemeSource, resource.source_id)
+    if source is None or source.status != "ACTIVE" or resource.status != "ACTIVE":
+        raise HTTPException(status_code=400, detail="Source and resource must be ACTIVE")
+    key = (idempotency_key or str(uuid.uuid4())).strip()
+    if not key or len(key) > 160:
+        raise HTTPException(status_code=400, detail="Idempotency-Key must be 1-160 characters")
+    try:
+        job = await enqueue_ingestion_job(db, job_type="RESOURCE_FETCH", source_id=source.source_id,
+                                          resource_id=resource_id, force=force, requester=admin,
+                                          idempotency_key=key)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    await AdminAuditService(db).record(actor=admin, action="RESOURCE_FETCH_QUEUED", entity_type="SOURCE_RESOURCE",
+                                       entity_id=resource_id, after={"job_id": str(job.job_id), "force": force})
+    return job_out(job)
+
+
+@router.post("/sources/{source_id}/discover", status_code=202)
+async def admin_enqueue_source_discovery(
+    source_id: uuid.UUID,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Queue bounded source discovery; crawling and downloads happen in workers."""
+    source = await db.get(SchemeSource, source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="Source not found")
+    if source.status != "ACTIVE":
+        raise HTTPException(status_code=400, detail="Source is not ACTIVE")
+    if not source.base_url:
+        raise HTTPException(status_code=400, detail="Source has no official base_url")
+    key = (idempotency_key or str(uuid.uuid4())).strip()
+    if not key or len(key) > 160:
+        raise HTTPException(status_code=400, detail="Idempotency-Key must be 1-160 characters")
+    payload = {"source_id": str(source_id), "max_depth": source.crawl_max_depth, "max_pages": source.crawl_page_limit}
+    insert_result = await db.execute(
+        insert(BackgroundJob)
+        .values(job_id=uuid.uuid4(), job_type="SOURCE_DISCOVERY", status="QUEUED", payload_json=payload,
+                idempotency_key=key, requested_by_user_id=admin.user_id, attempt_count=0, max_attempts=3)
+        .on_conflict_do_nothing(index_elements=[BackgroundJob.idempotency_key])
+        .returning(BackgroundJob.job_id)
+    )
+    created_id = insert_result.scalar_one_or_none()
+    if created_id is None:
+        job = (await db.execute(select(BackgroundJob).where(BackgroundJob.idempotency_key == key))).scalar_one_or_none()
+        if job is None or job.requested_by_user_id != admin.user_id or job.job_type != "SOURCE_DISCOVERY" or job.payload_json != payload:
+            raise HTTPException(status_code=409, detail="Idempotency key was used for a different request")
+    else:
+        job = await db.get(BackgroundJob, created_id)
+    await AdminAuditService(db).record(actor=admin, action="SOURCE_DISCOVERY_QUEUED", entity_type="SOURCE",
+                                       entity_id=source_id, after={"job_id": str(job.job_id), **payload})
+    return job_out(job)
+
+
+@router.get("/discovery-candidates")
+async def admin_list_discovery_candidates(
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    review_status: str | None = None,
+    candidate_id: uuid.UUID | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    from sqlalchemy.orm import selectinload
+    page, size = _resolve_paging(page, page_size)
+    stmt = select(SchemeDiscoveryCandidate, SchemeSource.source_name).join(
+        SchemeSource, SchemeSource.source_id == SchemeDiscoveryCandidate.source_id
+    ).options(selectinload(SchemeDiscoveryCandidate.documents))
+    count_stmt = select(func.count()).select_from(SchemeDiscoveryCandidate)
+    if candidate_id is not None:
+        stmt = stmt.where(SchemeDiscoveryCandidate.candidate_id == candidate_id)
+        count_stmt = count_stmt.where(SchemeDiscoveryCandidate.candidate_id == candidate_id)
+    if review_status:
+        if review_status not in {"DISCOVERED", "SELECTED", "EXCLUDED"}:
+            raise HTTPException(status_code=400, detail="Unsupported discovery review status")
+        stmt = stmt.where(SchemeDiscoveryCandidate.review_status == review_status)
+        count_stmt = count_stmt.where(SchemeDiscoveryCandidate.review_status == review_status)
+    total = (await db.execute(count_stmt)).scalar_one()
+    rows = (await db.execute(stmt.order_by(SchemeDiscoveryCandidate.discovery_timestamp.desc())
+                             .offset((page - 1) * size).limit(size))).all()
+    items = []
+    for candidate, source_name in rows:
+        items.append({
+            "candidate_id": candidate.candidate_id, "source_id": candidate.source_id,
+            "discovery_job_id": candidate.discovery_job_id,
+            "source_name": source_name, "scheme_name": candidate.scheme_name,
+            "department_name": candidate.department_name, "scheme_url": candidate.scheme_url,
+            "source_url": candidate.source_url, "discovery_timestamp": candidate.discovery_timestamp,
+            "processing_status": candidate.processing_status, "review_status": candidate.review_status,
+            "match_status": candidate.match_status, "match_confidence": candidate.match_confidence,
+            "matched_scheme_id": candidate.matched_scheme_id, "error_detail": candidate.error_detail,
+            "documents": [{"discovery_document_id": doc.discovery_document_id, "document_url": doc.document_url,
+                           "document_title": doc.document_title, "document_type": doc.document_type,
+                           "status": doc.status, "error_detail": doc.error_detail,
+                           "source_document_id": doc.source_document_id, "resource_id": doc.resource_id}
+                          for doc in candidate.documents],
+        })
+    return Paged(items=items, total=total, page=page, page_size=size, total_pages=_total_pages(total, size))
+
+
+@router.patch("/discovery-candidates/{candidate_id}")
+async def admin_review_discovery_candidate(
+    candidate_id: uuid.UUID,
+    body: DiscoveryReviewRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    if body.review_status not in {"SELECTED", "EXCLUDED"}:
+        raise HTTPException(status_code=400, detail="review_status must be SELECTED or EXCLUDED")
+    candidate = await db.get(SchemeDiscoveryCandidate, candidate_id)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Discovery candidate not found")
+    before = {"review_status": candidate.review_status}
+    candidate.review_status = body.review_status
+    await AdminAuditService(db).record(actor=admin, action=f"DISCOVERY_CANDIDATE_{body.review_status}",
+                                       entity_type="SCHEME_DISCOVERY_CANDIDATE", entity_id=candidate_id,
+                                       before=before, after={"review_status": candidate.review_status})
+    return {"candidate_id": candidate_id, "review_status": candidate.review_status}
+
+
+@router.post("/discovery-candidates/{candidate_id}/extract-intelligence", status_code=202)
+async def admin_queue_scheme_intelligence(
+    candidate_id: uuid.UUID,
+    body: SchemeIntelligenceRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    candidate = await db.get(SchemeDiscoveryCandidate, candidate_id)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Discovery candidate not found")
+    from app.services.scheme_intelligence_queue_service import queue_candidate_intelligence
+    try:
+        run, job, reused = await queue_candidate_intelligence(
+            db, candidate, requester_user_id=admin.user_id,
+            provider=body.provider, force=body.force,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if reused:
+        return {"run_id": run.run_id, "job": job_out(job), "status": run.status, "reused": True}
+    await AdminAuditService(db).record(actor=admin, action="SCHEME_INTELLIGENCE_QUEUED",
+        entity_type="SCHEME_DISCOVERY_CANDIDATE", entity_id=candidate_id,
+        after={"job_id": str(job.job_id), "run_id": str(run.run_id), "provider": body.provider})
+    return {"run_id": run.run_id, "job": job_out(job), "status": run.status}
+
+
+@router.get("/scheme-intelligence/runs")
+async def admin_list_scheme_intelligence_runs(
+    candidate_id: uuid.UUID | None = None, limit: int = Query(default=50, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    stmt = select(SchemeIntelligenceRun).order_by(SchemeIntelligenceRun.created_at.desc()).limit(limit)
+    if candidate_id:
+        stmt = stmt.where(SchemeIntelligenceRun.discovery_candidate_id == candidate_id)
+    rows = (await db.execute(stmt)).scalars().all()
+    return {"items": [{"run_id": r.run_id, "candidate_id": r.discovery_candidate_id,
+        "job_id": r.background_job_id, "status": r.status, "provider": r.provider_preference,
+        "progress": r.progress_json, "result": r.result_json, "error": r.error_detail,
+        "created_at": r.created_at, "completed_at": r.completed_at} for r in rows]}
+
+
+@router.get("/scheme-intelligence/runs/{run_id}")
+async def admin_get_scheme_intelligence_run(run_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> Any:
+    run = await db.get(SchemeIntelligenceRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Scheme intelligence run not found")
+    return {"run_id": run.run_id, "candidate_id": run.discovery_candidate_id,
+        "job_id": run.background_job_id, "status": run.status, "schema_version": run.schema_version,
+        "provider": run.provider_preference, "progress": run.progress_json,
+        "result": run.result_json, "error": run.error_detail,
+        "created_at": run.created_at, "started_at": run.started_at, "completed_at": run.completed_at}
+
+
+@router.post("/scheme-intelligence/runs/{run_id}/retry", status_code=202)
+async def admin_retry_scheme_intelligence_run(
+    run_id: uuid.UUID, admin: UserAccount = Depends(require_admin), db: AsyncSession = Depends(get_db),
+) -> Any:
+    prior = await db.get(SchemeIntelligenceRun, run_id)
+    if prior is None:
+        raise HTTPException(status_code=404, detail="Scheme intelligence run not found")
+    job = await db.get(BackgroundJob, prior.background_job_id)
+    if prior.status != "FAILED" or job is None:
+        raise HTTPException(status_code=409, detail="Only failed extraction runs can be retried")
+    new_job_id, new_run_id = uuid.uuid4(), uuid.uuid4()
+    payload = {"run_id": str(new_run_id)}
+    new_job = BackgroundJob(job_id=new_job_id, job_type="SCHEME_INTELLIGENCE", status="QUEUED",
+        payload_json=payload, idempotency_key=f"scheme-intelligence-retry:{run_id}:{uuid.uuid4()}",
+        requested_by_user_id=admin.user_id, retry_parent_job_id=job.job_id,
+        attempt_count=0, max_attempts=3, progress_json={"stage": "queued"})
+    db.add(new_job)
+    await db.flush()
+    new_run = SchemeIntelligenceRun(run_id=new_run_id, discovery_candidate_id=prior.discovery_candidate_id,
+        background_job_id=new_job_id, requested_by_user_id=admin.user_id,
+        provider_preference=prior.provider_preference, status="QUEUED",
+        progress_json={"stage": "queued"})
+    db.add(new_run)
+    await AdminAuditService(db).record(actor=admin, action="SCHEME_INTELLIGENCE_RETRIED",
+        entity_type="SCHEME_INTELLIGENCE_RUN", entity_id=run_id,
+        before={"run_id": str(run_id)}, after={"run_id": str(new_run_id), "job_id": str(new_job_id)})
+    return {"run_id": new_run_id, "job": job_out(new_job), "status": new_run.status}
+
+
+@router.get("/jobs")
+async def admin_list_jobs(
+    status_filter: str | None = Query(default=None, alias="status"),
+    limit: int = Query(default=50, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    stmt = select(BackgroundJob).order_by(BackgroundJob.created_at.desc()).limit(limit)
+    if status_filter:
+        if status_filter not in {"QUEUED", "RUNNING", "CRAWLING", "DISCOVERING_LINKS", "DOWNLOADING_DOCUMENTS", "IDENTIFYING_SCHEMES", "EXTRACTING", "VALIDATING", "RETRY_WAIT", "SUCCEEDED", "FAILED"}:
+            raise HTTPException(status_code=400, detail="Unsupported job status")
+        stmt = stmt.where(BackgroundJob.status == status_filter)
+    jobs = (await db.execute(stmt)).scalars().all()
+    return {"items": [job_out(job) for job in jobs], "count": len(jobs)}
+
+
+@router.get("/jobs/{job_id}")
+async def admin_get_job(job_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> Any:
+    from sqlalchemy.orm import selectinload
+    job = (await db.execute(select(BackgroundJob).options(selectinload(BackgroundJob.attempts))
+                            .where(BackgroundJob.job_id == job_id))).scalar_one_or_none()
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return job_out(job, include_attempts=True)
+
+
+@router.post("/jobs/{job_id}/retry", status_code=202)
+async def admin_retry_discovery_job(
+    job_id: uuid.UUID,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    job = await db.get(BackgroundJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.job_type != "SOURCE_DISCOVERY" or job.status != "FAILED":
+        raise HTTPException(status_code=400, detail="Only failed source discovery jobs can be retried")
+    new_job = BackgroundJob(job_id=uuid.uuid4(), job_type=job.job_type, status="QUEUED",
+                           payload_json=job.payload_json, idempotency_key=f"retry:{uuid.uuid4()}",
+                           requested_by_user_id=admin.user_id, retry_parent_job_id=job.job_id,
+                           attempt_count=0, max_attempts=3)
+    db.add(new_job)
+    await db.flush()
+    await AdminAuditService(db).record(actor=admin, action="SOURCE_DISCOVERY_RETRIED", entity_type="BACKGROUND_JOB",
+                                       entity_id=new_job.job_id, before={"job_id": str(job.job_id)},
+                                       after={"job_id": str(new_job.job_id), "source_id": job.payload_json.get("source_id")})
+    return job_out(new_job)
+
+
 async def _validate_optional_source_links(
     db: AsyncSession,
     source_id: uuid.UUID,
@@ -3366,6 +3894,7 @@ async def admin_upload_source_pdf(
     scheme_id: uuid.UUID | None = Form(default=None),
     resource_id: uuid.UUID | None = Form(default=None),
     document_name: str | None = Form(default=None),
+    scheme_name: str | None = Form(default=None),
     document_type: str | None = Form(default=None),
     language: str = Form(default="en"),
     document_url: str | None = Form(default=None),
@@ -3379,7 +3908,15 @@ async def admin_upload_source_pdf(
         raise HTTPException(status_code=404, detail="Source not found")
     if source.status != "ACTIVE":
         raise HTTPException(status_code=400, detail="Source is not ACTIVE")
+    if document_url:
+        document_url = _require_http_url("document_url", document_url)
     await _validate_optional_source_links(db, source_id, scheme_id, resource_id)
+    candidate_url = document_url or source.base_url or source.canonical_base_url
+    if candidate_url is None and resource_id is not None:
+        linked_resource = await db.get(SchemeSourceResource, resource_id)
+        candidate_url = linked_resource.resource_url if linked_resource else None
+    if not candidate_url:
+        raise HTTPException(status_code=400, detail="Register an official source URL or select a source resource before uploading a discovery PDF")
 
     chunks: list[bytes] = []
     total_size = 0
@@ -3416,6 +3953,58 @@ async def admin_upload_source_pdf(
             detail=exc.detail,
         ) from exc
 
+    candidate_name = (scheme_name or document_name or file.filename or source.source_name).strip()[:255] or source.source_name
+    normalized_candidate_url = (
+        normalize_resource_url(candidate_url)[:900]
+        + f"#manual-upload-{uuid.uuid5(uuid.NAMESPACE_URL, candidate_name.casefold()).hex}"
+    )[:1000]
+    candidate = (await db.execute(select(SchemeDiscoveryCandidate).where(
+        SchemeDiscoveryCandidate.source_id == source_id,
+        SchemeDiscoveryCandidate.normalized_url == normalized_candidate_url,
+    ))).scalar_one_or_none()
+    if candidate is None:
+        from app.services.scheme_source_discovery_service import _existing_scheme_match
+
+        matched_id, match_status, match_confidence = await _existing_scheme_match(db, candidate_name)
+        candidate = SchemeDiscoveryCandidate(
+            source_id=source_id,
+            source_resource_id=resource_id,
+            matched_scheme_id=matched_id,
+            scheme_name=candidate_name,
+            department_name=source.authority_name,
+            scheme_url=candidate_url[:1000],
+            normalized_url=normalized_candidate_url,
+            source_url=(source.base_url or source.canonical_base_url or candidate_url)[:1000],
+            processing_status="READY_FOR_EXTRACTION",
+            review_status="DISCOVERED",
+            match_status=match_status,
+            match_confidence=match_confidence,
+            evidence_json={"method": "ADMIN_UPLOADED_OFFICIAL_PDF", "source_document_id": str(document.source_document_id)},
+        )
+        db.add(candidate)
+        await db.flush()
+    existing_discovery_doc = (await db.execute(select(SchemeDiscoveryDocument).where(
+        SchemeDiscoveryDocument.candidate_id == candidate.candidate_id,
+        SchemeDiscoveryDocument.document_url == document.document_url,
+    ))).scalar_one_or_none()
+    if existing_discovery_doc is None:
+        db.add(SchemeDiscoveryDocument(
+            candidate_id=candidate.candidate_id,
+            resource_id=document.resource_id,
+            source_document_id=document.source_document_id,
+            document_url=document.document_url[:1000],
+            document_title=document.document_name[:500],
+            document_type=document.document_type or "RESOLUTION",
+            status="DOWNLOADED",
+        ))
+        await db.flush()
+    else:
+        existing_discovery_doc.source_document_id = document.source_document_id
+        existing_discovery_doc.document_title = document.document_name[:500]
+        existing_discovery_doc.status = "DOWNLOADED"
+        existing_discovery_doc.error_detail = None
+        await db.flush()
+
     try:
         extracted_len = (
             await db.execute(
@@ -3439,6 +4028,13 @@ async def admin_upload_source_pdf(
                 "source_filename": document.source_filename,
                 "ingestion_mode": document.ingestion_mode,
             },
+        )
+        await AdminAuditService(db).record(
+            actor=admin,
+            action="SOURCE_PDF_ADDED_TO_DISCOVERY",
+            entity_type="SCHEME_DISCOVERY_CANDIDATE",
+            entity_id=candidate.candidate_id,
+            after={"source_document_id": str(document.source_document_id), "scheme_name": candidate.scheme_name},
         )
     except Exception:
         if getattr(document, "_created_physical_file", False) and document.storage_path:
@@ -3536,6 +4132,7 @@ async def admin_submit_manual_official_text(
         "processing_status": document.processing_status,
         "char_length": len(body.raw_text.strip()),
         "retrieved_at": document.retrieved_at,
+        "discovery_candidate_id": None,
     }
 
 
@@ -5918,6 +6515,9 @@ async def _serialize_metadata_detail(
         **summary.model_dump(exclude={"document_count"}),
         document_count=len(doc_items),
         description=cand.description,
+        objectives=cand.objectives,
+        plain_language_explanation=cand.plain_language_explanation,
+        application_procedure=cand.application_procedure,
         benefit_description=cand.benefit_description,
         benefits_json=cand.benefits_json,
         official_source_url=cand.official_source_url,
@@ -7057,3 +7657,152 @@ async def admin_resolve_citizen_fact_conflict(
     await service.invalidate_fact_caches(fact.citizen_id)
     await invalidate_admin_stats()
     return {"fact": detail, "canonical_sync": canonical_sync}
+
+
+# ------------------------------------------------------------------
+# Scheduled government source monitoring (Phase 5)
+# ------------------------------------------------------------------
+
+class SourceChangeReviewRequest(BaseModel):
+    status: str
+
+
+@router.post("/sources/{source_id}/monitor")
+async def admin_queue_source_monitoring(
+    source_id: uuid.UUID,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    source = await db.get(SchemeSource, source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="Source not found")
+    if source.status != "ACTIVE":
+        raise HTTPException(status_code=409, detail="Only active sources can be monitored")
+    active = (await db.execute(select(BackgroundJob).where(
+        BackgroundJob.job_type == "SOURCE_DISCOVERY",
+        BackgroundJob.status.in_(["QUEUED", "RETRY_WAIT", "RUNNING", "CRAWLING", "DISCOVERING_LINKS", "DOWNLOADING_DOCUMENTS", "IDENTIFYING_SCHEMES"]),
+        BackgroundJob.payload_json["source_id"].astext == str(source_id),
+    ).limit(1))).scalar_one_or_none()
+    if active is not None:
+        if not (active.payload_json or {}).get("monitoring"):
+            raise HTTPException(status_code=409, detail="A regular source discovery job is already running. Try monitoring again after it completes.")
+        return job_out(active)
+    job = BackgroundJob(
+        job_id=uuid.uuid4(),
+        job_type="SOURCE_DISCOVERY", status="QUEUED",
+        payload_json={"source_id": str(source_id), "resource_id": None, "force": False,
+                      "max_depth": source.crawl_max_depth, "max_pages": source.crawl_page_limit,
+                      "monitoring": True},
+        idempotency_key=f"source-manual-monitor:{source_id}:{uuid.uuid4()}",
+        requested_by_user_id=admin.user_id, attempt_count=0, max_attempts=3,
+    )
+    state = await db.get(SchemeSourceMonitorState, source_id, with_for_update=True)
+    if state is None:
+        state = SchemeSourceMonitorState(source_id=source_id)
+        db.add(state)
+    state.last_status = "QUEUED"
+    state.last_job_id = job.job_id
+    db.add(job)
+    await AdminAuditService(db).record(actor=admin, action="SOURCE_MONITOR_QUEUED", entity_type="SOURCE", entity_id=source_id,
+                                       context={"job_id": str(job.job_id), "manual": True})
+    await db.commit()
+    return job_out(job)
+
+
+@router.get("/monitoring/summary")
+async def admin_source_monitoring_summary(db: AsyncSession = Depends(get_db)) -> Any:
+    sources = (await db.execute(select(SchemeSource, SchemeSourceMonitorState).outerjoin(
+        SchemeSourceMonitorState, SchemeSourceMonitorState.source_id == SchemeSource.source_id
+    ).where(SchemeSource.status == "ACTIVE"))).all()
+    counts = (await db.execute(select(SchemeSourceChange.review_status, func.count()).group_by(SchemeSourceChange.review_status))).all()
+    changes = {str(key): int(value) for key, value in counts}
+    return {
+        "active_sources": len(sources),
+        "never_checked": sum(1 for _source, state in sources if state is None or state.last_checked_at is None),
+        "sources_queued_or_running": sum(1 for _source, state in sources if state and state.last_status in {"QUEUED", "RUNNING"}),
+        "sources_failed": sum(1 for _source, state in sources if state and state.last_status == "FAILED"),
+        "new_changes": changes.get("NEW", 0), "reviewed_changes": changes.get("REVIEWED", 0),
+        "ignored_changes": changes.get("IGNORED", 0),
+        "recent_sources": [{"source_id": str(source.source_id), "source_name": source.source_name,
+                             "monitor_interval_hours": source.monitor_interval_hours,
+                             "last_checked_at": state.last_checked_at if state else None,
+                             "next_check_at": state.next_check_at if state else None,
+                             "status": state.last_status if state else "NEVER",
+                             "last_job_id": str(state.last_job_id) if state and state.last_job_id else None}
+                            for source, state in sources[:50]],
+    }
+
+
+@router.get("/monitoring/changes")
+async def admin_source_monitoring_changes(
+    status: str | None = None, page: int = 1, page_size: int = 25,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    page, page_size = _resolve_paging(page, page_size)
+    stmt = select(SchemeSourceChange, SchemeSource.source_name).join(
+        SchemeSource, SchemeSource.source_id == SchemeSourceChange.source_id)
+    total_stmt = select(func.count()).select_from(SchemeSourceChange)
+    if status:
+        if status not in {"NEW", "REVIEWED", "IGNORED"}:
+            raise HTTPException(status_code=400, detail="Invalid change review status")
+        stmt = stmt.where(SchemeSourceChange.review_status == status)
+        total_stmt = total_stmt.where(SchemeSourceChange.review_status == status)
+    total = int((await db.execute(total_stmt)).scalar_one())
+    rows = (await db.execute(stmt.order_by(SchemeSourceChange.detected_at.desc())
+                            .offset((page - 1) * page_size).limit(page_size))).all()
+    return {"items": [{"change_id": str(change.change_id), "source_id": str(change.source_id),
+        "source_name": source_name, "resource_id": str(change.resource_id) if change.resource_id else None,
+        "previous_document_id": str(change.previous_document_id) if change.previous_document_id else None,
+        "current_document_id": str(change.current_document_id), "candidate_id": str(change.candidate_id) if change.candidate_id else None,
+        "change_type": change.change_type, "materiality": change.materiality,
+        "review_status": change.review_status, "summary": change.summary,
+        "comparison": change.comparison_json, "detected_at": change.detected_at}
+        for change, source_name in rows], "total": total, "page": page, "page_size": page_size,
+        "total_pages": _total_pages(total, page_size)}
+
+
+@router.get("/monitoring/changes/{change_id}/comparison")
+async def admin_source_change_comparison(change_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> Any:
+    change = await db.get(SchemeSourceChange, change_id)
+    if change is None:
+        raise HTTPException(status_code=404, detail="Source change not found")
+    snapshots = []
+    for doc_id in (change.previous_document_id, change.current_document_id):
+        if doc_id is None:
+            snapshots.append(None)
+            continue
+        doc = await db.get(SchemeSourceDocument, doc_id)
+        if doc is None:
+            snapshots.append(None)
+            continue
+        text = (await db.execute(select(SchemeSourceContent.raw_content).where(
+            SchemeSourceContent.source_document_id == doc_id,
+            SchemeSourceContent.content_type.in_(["EXTRACTED_TEXT", "NORMALIZED", "RAW"]),
+        ).order_by(SchemeSourceContent.content_type))).scalars().first() or ""
+        snapshots.append({"source_document_id": str(doc.source_document_id), "document_name": doc.document_name,
+            "document_url": doc.document_url, "version": doc.version, "content_hash": doc.content_hash,
+            "retrieved_at": doc.retrieved_at, "excerpt": text[:12000]})
+    return {"change_id": str(change_id), "change_type": change.change_type,
+            "summary": change.summary, "materiality": change.materiality,
+            "previous": snapshots[0], "current": snapshots[1], "comparison": change.comparison_json,
+            "automatically_published": False}
+
+
+@router.patch("/monitoring/changes/{change_id}")
+async def admin_review_source_change(change_id: uuid.UUID, body: SourceChangeReviewRequest,
+                                     admin: UserAccount = Depends(require_admin),
+                                     db: AsyncSession = Depends(get_db)) -> Any:
+    if body.status not in {"REVIEWED", "IGNORED"}:
+        raise HTTPException(status_code=400, detail="status must be REVIEWED or IGNORED")
+    change = await db.get(SchemeSourceChange, change_id, with_for_update=True)
+    if change is None:
+        raise HTTPException(status_code=404, detail="Source change not found")
+    before = {"review_status": change.review_status}
+    change.review_status = body.status
+    change.reviewed_by_user_id = admin.user_id
+    change.reviewed_at = datetime.now(timezone.utc)
+    await AdminAuditService(db).record(actor=admin, action=f"SOURCE_CHANGE_{body.status}", entity_type="SOURCE_CHANGE",
+                                       entity_id=change_id, before=before, after={"review_status": body.status})
+    await db.commit()
+    return {"change_id": str(change_id), "review_status": change.review_status,
+            "reviewed_at": change.reviewed_at}

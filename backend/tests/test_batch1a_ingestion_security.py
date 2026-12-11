@@ -628,7 +628,7 @@ def test_resource_registration_with_str_vs_source_base_url_fetch(
 
     fetched_urls: list[str] = []
 
-    async def fake_fetch(url: str):
+    async def fake_fetch(url: str, **_kwargs):
         fetched_urls.append(url)
         return ingestion_service.FetchResult(
             content=f"<html>ok {url}</html>",
@@ -765,7 +765,7 @@ def test_ingestion_idempotency_force_pdf_and_same_basename_isolation(
 
     _run(setup())
 
-    async def fake_fetch(url: str):
+    async def fake_fetch(url: str, **_kwargs):
         if url == url_pdf:
             return ingestion_service.FetchResult(
                 content="",

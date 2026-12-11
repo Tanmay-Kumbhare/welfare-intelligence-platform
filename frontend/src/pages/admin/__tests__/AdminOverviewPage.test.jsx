@@ -8,6 +8,7 @@ import { httpError } from "../../../test/adminFixtures";
 vi.mock("../../../services/api", () => ({
   adminService: {
     stats: vi.fn(),
+    analytics: vi.fn(),
     listSchemes: vi.fn(),
   },
 }));
@@ -58,6 +59,11 @@ function renderPage() {
 beforeEach(() => {
   vi.clearAllMocks();
   adminService.stats.mockResolvedValue(statsPayload());
+  adminService.analytics.mockResolvedValue({ data: {
+    active_sources: 2, snapshots: 8, discovery_candidates: 3,
+    pending_metadata_reviews: 1, pending_rule_reviews: 2, pending_extraction_reviews: 1,
+    active_jobs: 1, failed_jobs: 0, recent_scheme_updates: [], recent_extraction_activity: [],
+  } });
 });
 
 describe("AdminOverviewPage", () => {

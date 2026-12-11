@@ -220,6 +220,9 @@ class LLMSchemeMetadataBundle(BaseModel):
     scheme_category: ExtractedTextField | None = None
     target_persona: ExtractedTextField | None = None
     description: ExtractedTextField | None = None
+    objectives: ExtractedTextField | None = None
+    plain_language_explanation: ExtractedTextField | None = None
+    application_procedure: ExtractedTextField | None = None
     benefit_description: ExtractedTextField | None = None
     benefits: list[ExtractedBenefitItem] = Field(default_factory=list)
     application_mode: ExtractedTextField | None = None
@@ -355,6 +358,9 @@ class MetadataCandidateSummaryOut(BaseModel):
 
 class MetadataCandidateDetailOut(MetadataCandidateSummaryOut):
     description: str | None = None
+    objectives: str | None = None
+    plain_language_explanation: str | None = None
+    application_procedure: str | None = None
     benefit_description: str | None = None
     benefits_json: list[dict[str, Any]] | None = None
     official_source_url: str | None = None
@@ -381,6 +387,9 @@ class MetadataCandidateUpdate(BaseModel):
     scheme_category: str | None = None
     target_persona: str | None = None
     description: str | None = None
+    objectives: str | None = None
+    plain_language_explanation: str | None = None
+    application_procedure: str | None = None
     benefit_description: str | None = None
     application_mode: Literal["ONLINE", "OFFLINE", "BOTH"] | None = None
     application_url: str | None = Field(default=None, max_length=500)

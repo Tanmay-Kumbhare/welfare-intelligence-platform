@@ -48,7 +48,7 @@ export default function LanguageSelector({ variant = "citizen", className = "" }
         className={`inline-flex items-center gap-1.5 notranslate ${className}`}
         translate="no"
       >
-        <Globe className="h-4 w-4 shrink-0 text-white/80" aria-hidden="true" />
+        <Globe className="h-4 w-4 shrink-0 text-[#9a5512]" aria-hidden="true" />
         <label htmlFor={`language-selector-${variant}`} className="sr-only">
           {t("lang.label")}
         </label>
@@ -57,7 +57,7 @@ export default function LanguageSelector({ variant = "citizen", className = "" }
           aria-label={t("lang.select_aria")}
           value={language}
           onChange={(event) => changeLanguage(event.target.value)}
-          className="font-sans text-xs sm:text-sm rounded-sm border px-2 py-1.5 cursor-pointer transition-colors bg-ink text-white border-white/25 hover:border-white/50 focus-visible:outline-2 focus-visible:outline-accent"
+          className="font-sans text-xs sm:text-sm rounded-md border px-2.5 py-1.5 cursor-pointer transition-colors bg-[#fffefa] text-[#0f1e36] border-[#e5e0d5] hover:border-[#b4691e] focus-visible:outline-2 focus-visible:outline-[#b4691e]"
         >
           {supportedLanguages.map((lang) => (
             <option
@@ -73,7 +73,7 @@ export default function LanguageSelector({ variant = "citizen", className = "" }
           ))}
         </select>
         {translating && (
-          <span role="status" className="text-[11px] text-white/70">
+          <span role="status" className="text-[11px] text-[#475569]">
             {t("lang.translating")}
           </span>
         )}

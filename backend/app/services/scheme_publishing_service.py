@@ -88,6 +88,10 @@ _METADATA_PUBLISH_FIELDS = (
     "target_persona",
     "description",
     "benefit_description",
+    "objectives",
+    "plain_language_explanation",
+    "application_procedure",
+    "benefits_json",
     "application_url",
     "official_source_url",
     "application_window_type",
@@ -128,6 +132,10 @@ def _snapshot_scheme_metadata(scheme: SchemeMaster | None) -> dict[str, Any]:
         "target_persona": scheme.target_persona,
         "description": scheme.description,
         "benefit_description": scheme.benefit_description,
+        "objectives": scheme.objectives,
+        "plain_language_explanation": scheme.plain_language_explanation,
+        "application_procedure": scheme.application_procedure,
+        "benefits_json": scheme.benefits_json,
         "application_url": scheme.application_url,
         "official_source_url": scheme.official_source_url,
         "application_window_type": scheme.application_window_type,
@@ -1040,6 +1048,13 @@ class SchemePublishingService:
                         target_persona=vals.get("target_persona"),
                         description=vals.get("description"),
                         benefit_description=vals.get("benefit_description"),
+                        objectives=vals.get("objectives"),
+                        plain_language_explanation=vals.get("plain_language_explanation"),
+                        application_procedure=vals.get("application_procedure"),
+                        official_eligibility_text=vals.get("official_eligibility_text"),
+                        target_beneficiaries=vals.get("target_beneficiaries"),
+                        alternate_names_json=vals.get("alternate_names_json"),
+                        benefits_json=vals.get("benefits_json"),
                         application_url=vals.get("application_url"),
                         official_source_url=vals.get("official_source_url"),
                         application_window_type=vals.get("application_window_type"),
@@ -1169,6 +1184,16 @@ class SchemePublishingService:
             current_docs = await self.doc_admin.list_documents(target_scheme.scheme_id)
             new_meta_snap = _snapshot_scheme_metadata(target_scheme)
             new_docs_snap = _snapshot_scheme_documents(current_docs)
+            published_source_document_ids: set[str] = set(
+                (plan.active_pub.published_components_json or {}).get("source_document_ids", [])
+                if plan.active_pub else []
+            )
+            if req.publish_metadata and plan.selected_meta:
+                published_source_document_ids.add(str(plan.selected_meta.source_document_id))
+            if req.publish_documents:
+                published_source_document_ids.update(str(item.source_document_id) for item in plan.selected_docs if item.source_document_id)
+            if req.publish_rules and plan.selected_rule:
+                published_source_document_ids.add(str(plan.selected_rule.source_document_id))
 
             pub = SchemePublicationVersion(
                 scheme_id=target_scheme.scheme_id,
@@ -1201,6 +1226,9 @@ class SchemePublishingService:
                         if published_rule_ver
                         else None
                     ),
+                    "source_document_ids": sorted(published_source_document_ids),
+                    "approved_by_user_id": str(bundle.reviewed_by_user_id) if bundle.reviewed_by_user_id else None,
+                    "approved_at": bundle.reviewed_at.isoformat() if bundle.reviewed_at else None,
                 },
                 metadata_snapshot_json=new_meta_snap,
                 previous_metadata_snapshot_json=prev_meta_snap or None,
@@ -1448,6 +1476,9 @@ class SchemePublishingService:
                     "rules": target_pub.rule_version_id is not None
                     or prev_rule_ver_id is not None,
                     "rolled_back_to_publication_number": target_pub.publication_number,
+                    "source_document_ids": list((target_pub.published_components_json or {}).get("source_document_ids", [])),
+                    "approved_by_user_id": str(actor.user_id),
+                    "approved_at": now.isoformat(),
                 },
                 metadata_snapshot_json=restored_meta_snap,
                 previous_metadata_snapshot_json=prev_meta_snap,

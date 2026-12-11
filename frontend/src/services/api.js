@@ -9,7 +9,11 @@ import {
   hasActiveSession,
 } from "./auth";
 
-const API_URL = import.meta.env.VITE_API_URL || "/api/v1";
+const DEFAULT_PROD_API_URL =
+  "https://welfare-intelligence-platform.onrender.com/api/v1";
+const API_URL =
+  import.meta.env.VITE_API_URL ||
+  (import.meta.env.PROD ? DEFAULT_PROD_API_URL : "/api/v1");
 
 const api = axios.create({
   baseURL: API_URL,

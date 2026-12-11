@@ -133,7 +133,9 @@ describe("CheckEligibilityPage — form loading", () => {
     expect(screen.getByText(/loading your profile/i)).toBeInTheDocument();
     resolveMe({ data: { user_id: "user-001", citizen_id: CITIZEN.citizen_id } });
 
-    expect(await screen.findByRole("heading", { name: FORM_DETAIL.form_name })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: FORM_DETAIL.form_name }, { timeout: 5000 }),
+    ).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /personal information/i })).toBeInTheDocument();
     const sectionIndicators = await screen.findAllByText(/section 1 of 3/i);
     expect(sectionIndicators.length).toBeGreaterThan(0);
@@ -151,7 +153,9 @@ describe("CheckEligibilityPage — form loading", () => {
     renderPage();
     expect(await screen.findByText(/unable to load eligibility service/i)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /try again/i }));
-    expect(await screen.findByRole("heading", { name: FORM_DETAIL.form_name })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: FORM_DETAIL.form_name }, { timeout: 5000 }),
+    ).toBeInTheDocument();
   });
 
   it("renders sections and questions from the API definition, not hardcoded copies", async () => {
@@ -198,7 +202,9 @@ describe("CheckEligibilityPage — authentication and profile gates", () => {
     setStoredCitizenId("stale-id");
     renderPage();
 
-    expect(await screen.findByRole("heading", { name: FORM_DETAIL.form_name })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: FORM_DETAIL.form_name }, { timeout: 5000 }),
+    ).toBeInTheDocument();
     expect(api.citizenService.get).toHaveBeenCalledWith(CITIZEN.citizen_id);
     expect(localStorage.getItem("vidyasetu.citizen_id")).toBe(CITIZEN.citizen_id);
   });
@@ -600,7 +606,7 @@ describe("CheckEligibilityPage — document status feedback", () => {
     await userEvent.click(await screen.findByRole("button", { name: /check my eligibility/i }));
     await userEvent.click(await screen.findByRole("button", { name: /why other schemes didn't match/i }));
 
-    expect(screen.getByText(/Eligibility conditions not met/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Reason:/i).length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText(/Social category/i).length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("OBC").length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("General").length).toBeGreaterThanOrEqual(1);

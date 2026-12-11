@@ -780,7 +780,6 @@ export const DEFAULT_UI_CATALOG = {
   "elig.missing_loc": "State / Location",
   "elig.profile_complete_badge": "Profile Complete ✓",
   "elig.reason_label": "Reason:",
-  "elig.unmet_conditions": "Eligibility conditions not met:",
   "elig.required_docs": "Required Documents",
   "elig.rule_match_score": "Rule Match Score",
   "elig.section_of": "Section {current} of {total}",

@@ -1255,7 +1255,7 @@ export default function CheckEligibilityPage() {
                         {unmetConditions.length > 0 ? (
                           <div className="mt-2.5 space-y-1.5">
                             <p className="text-[11px] font-semibold uppercase tracking-wide text-excl-ink mb-0">
-                              {t("elig.unmet_conditions", "Eligibility conditions not met:")}
+                              {t("elig.reason_label", "Reason:")}
                             </p>
                             <ul className="space-y-1 text-xs text-ink mb-0 pl-0 list-none">
                               {unmetConditions.map((cond) => (

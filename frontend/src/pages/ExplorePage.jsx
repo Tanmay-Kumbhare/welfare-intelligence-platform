@@ -762,6 +762,7 @@ export default function ExplorePage() {
                         {summary}
                       </p>
                     )}
+                      {scheme.last_updated_at && <p className="mb-3 text-xs text-ink-soft">Updated {new Date(scheme.last_updated_at).toLocaleDateString()}</p>}
 
                     {/* 4. Footer Row */}
                     <div className="mt-auto pt-4 border-t border-line flex items-center justify-between gap-3">

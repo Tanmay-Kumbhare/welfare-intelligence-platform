@@ -30,6 +30,7 @@ from sqlalchemy.pool import NullPool
 
 from app.config import get_settings
 from app.models.admin_audit import AdminAuditLog
+from app.models.background_job import BackgroundJob
 from app.models.auth import UserAccount, UserRole, UserSession
 from app.models.scheme_source import (
     SchemeIngestionItem,
@@ -934,6 +935,7 @@ def test_new_endpoints_require_admin(client, admin_state, viewer_state, seeded):
 
     paths = [
         "/api/v1/admin/ingestion-runs",
+        "/api/v1/admin/jobs",
         f"/api/v1/admin/ingestion-runs/{seeded['run_a']}",
         f"/api/v1/admin/ingestion-runs/{seeded['run_a']}/items",
         "/api/v1/admin/resources",
@@ -967,6 +969,71 @@ def test_new_endpoints_require_admin(client, admin_state, viewer_state, seeded):
         ).status_code
         == 403
     )
+    assert client.post(
+        f"/api/v1/admin/sources/{seeded['source_a']}/fetch-jobs", headers=viewer_headers
+    ).status_code == 403
     # Admin can read the same endpoints.
     for path in paths:
         assert client.get(path, headers=admin_headers).status_code == 200, path
+
+
+def test_source_fetch_job_is_durable_idempotent_and_inspectable(client, admin_state):
+    """The async admin path queues work without changing legacy synchronous fetch."""
+    headers = _headers(admin_state)
+    name = f"Background Job Source {uuid.uuid4().hex[:8]}"
+    created = client.post(
+        "/api/v1/admin/sources",
+        headers=headers,
+        json={
+            "source_name": name,
+            "source_type": "GOVERNMENT_WEBSITE",
+            "base_url": "https://example.gov.in/job-test",
+            "status": "ACTIVE",
+        },
+    )
+    assert created.status_code == 200, created.text
+    source_id = created.json()["source_id"]
+    key = str(uuid.uuid4())
+    queued = None
+    try:
+        response = client.post(
+            f"/api/v1/admin/sources/{source_id}/fetch-jobs",
+            headers={**headers, "Idempotency-Key": key},
+        )
+        assert response.status_code == 202, response.text
+        queued = response.json()
+        assert queued["status"] == "QUEUED"
+        assert queued["payload"]["source_id"] == source_id
+        assert queued["attempt_count"] == 0
+
+        repeated = client.post(
+            f"/api/v1/admin/sources/{source_id}/fetch-jobs",
+            headers={**headers, "Idempotency-Key": key},
+        )
+        assert repeated.status_code == 202, repeated.text
+        assert repeated.json()["job_id"] == queued["job_id"]
+
+        detail = client.get(f"/api/v1/admin/jobs/{queued['job_id']}", headers=headers)
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["attempts"] == []
+        listed = client.get("/api/v1/admin/jobs?status=QUEUED", headers=headers)
+        assert listed.status_code == 200, listed.text
+        assert any(item["job_id"] == queued["job_id"] for item in listed.json()["items"])
+    finally:
+        async def cleanup_job():
+            async with _TestSession() as session:
+                if queued:
+                    await session.execute(delete(BackgroundJob).where(BackgroundJob.job_id == uuid.UUID(queued["job_id"])))
+                    await session.commit()
+
+        _run(cleanup_job())
+        _drop_sources([uuid.UUID(source_id)])
+
+
+def test_background_job_retry_classification_and_error_redaction():
+    from app.services.background_job_service import _retryable_ingestion_failure, _sanitize_error
+
+    assert _retryable_ingestion_failure("Source returned HTTP 503")
+    assert not _retryable_ingestion_failure("Source returned HTTP 404")
+    assert "token=private" not in _sanitize_error("Could not fetch https://example.gov.in/file?token=private")
+    assert "[REDACTED]" in _sanitize_error("Could not fetch https://example.gov.in/file?token=private")

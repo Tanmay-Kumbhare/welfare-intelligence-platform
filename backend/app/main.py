@@ -3,6 +3,7 @@ FastAPI application entry point.
 """
 
 from contextlib import asynccontextmanager
+import asyncio
 import logging
 
 from fastapi import FastAPI, Request
@@ -41,7 +42,36 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.warning("Redis initialization error: %s (bypassing cache)", exc)
 
+    worker_stop = asyncio.Event()
+    worker_task = None
+    monitor_scheduler_task = None
+    if settings.BACKGROUND_JOBS_ENABLED and not settings.is_testing:
+        from app.services.background_job_service import run_worker
+        worker_task = asyncio.create_task(run_worker(worker_stop), name="vidyasetu-background-jobs")
+        if settings.SOURCE_MONITORING_SCHEDULER_ENABLED:
+            from app.services.source_monitoring_service import schedule_due_source_checks
+
+            monitor_scheduler_task = asyncio.create_task(
+                schedule_due_source_checks(worker_stop),
+                name="vidyasetu-source-monitor-scheduler",
+            )
+        else:
+            logger.info(
+                "Automatic source monitoring scheduler is disabled; manual checks remain available."
+            )
+
     yield
+
+    if worker_task is not None:
+        worker_stop.set()
+        try:
+            await asyncio.wait_for(worker_task, timeout=10)
+        except asyncio.TimeoutError:
+            worker_task.cancel()
+            await asyncio.gather(worker_task, return_exceptions=True)
+    if monitor_scheduler_task is not None:
+        monitor_scheduler_task.cancel()
+        await asyncio.gather(monitor_scheduler_task, return_exceptions=True)
 
     # 2. Shutdown: cleanly close Redis connection pool and dispose DB engine
     try:

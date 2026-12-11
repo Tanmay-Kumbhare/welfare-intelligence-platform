@@ -1,11 +1,13 @@
 import { useLanguage } from "../../i18n/LanguageContext";
+import { useNavigate } from "react-router-dom";
 import { useState } from "react";
 import Button from "../../components/ui/Button";
 import Card from "../../components/ui/Card";
 import Input from "../../components/ui/Input";
 import Select from "../../components/ui/Select";
 import { extractApiErrorMessage } from "../../utils/apiError";
-import { api } from "../../services/api";
+import { adminService, api } from "../../services/api";
+import AdminPageHeader from "../../components/admin/AdminPageHeader";
 import AdminListTable from "../../components/admin/AdminListTable";
 import useAdminList from "../../components/admin/useAdminList";
 import {
@@ -20,12 +22,19 @@ const STATUS_FILTERS = ["ALL", ...SOURCE_STATUSES];
 
 function AddSourceForm({ onCreated }) {
   const { t } = useLanguage();
+  const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState({
     source_name: "",
     source_type: "GOVERNMENT_WEBSITE",
     base_url: "",
     authority_name: "",
+    source_kind: "PORTAL",
+    seed_scheme_name: "",
+    allowed_domains_text: "",
+    monitor_interval_hours: 168,
+    crawl_max_depth: 2,
+    crawl_page_limit: 30,
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -42,15 +51,28 @@ function AddSourceForm({ onCreated }) {
     setSaving(true);
     setError("");
     try {
-      await api.post("/admin/sources", draft);
+      const { allowed_domains_text, ...sourceDraft } = draft;
+      const response = await api.post("/admin/sources", {
+        ...sourceDraft,
+        allowed_domains: allowed_domains_text.split(/[\s,]+/).filter(Boolean),
+      });
       setOpen(false);
       setDraft({
         source_name: "",
         source_type: "GOVERNMENT_WEBSITE",
         base_url: "",
         authority_name: "",
+        source_kind: "PORTAL",
+        seed_scheme_name: "",
+        allowed_domains_text: "",
+        monitor_interval_hours: 168,
+        crawl_max_depth: 2,
+        crawl_page_limit: 30,
       });
       onCreated();
+      if (response.data?.initial_discovery_job_id) {
+        navigate(`/admin/jobs/${response.data.initial_discovery_job_id}`);
+      }
     } catch (requestError) {
       // URL validation and duplicate-name conflicts surface verbatim.
       setError(extractApiErrorMessage(requestError, "Could not create source."));
@@ -60,8 +82,10 @@ function AddSourceForm({ onCreated }) {
   };
 
   return (
-    <Card>
-      <h3 className="text-lg text-ink mb-3">Register a scheme source</h3>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6">
+    <button type="button" aria-label="Close source registration" className="absolute inset-0 bg-slate-950/45" onClick={() => setOpen(false)} />
+    <Card as="section" role="dialog" aria-modal="true" aria-labelledby="source-dialog-title" className="relative z-10 max-h-[92vh] w-full max-w-3xl overflow-y-auto">
+      <div className="mb-4 flex items-start justify-between gap-4"><div><p className="text-[10px] font-semibold uppercase tracking-widest text-slate-500">Source registry</p><h2 id="source-dialog-title" className="mt-1 text-lg font-semibold text-[#102947]">Register government source</h2></div><button type="button" aria-label="Close source registration" onClick={() => setOpen(false)} className="rounded p-2 text-slate-500 hover:bg-slate-100">×</button></div>
       {error && (
         <p role="alert" className="text-sm text-excl-ink mb-3">
           {error}
@@ -97,13 +121,32 @@ function AddSourceForm({ onCreated }) {
         <Input
           id="new-source-authority"
           label={t("admin.authority_name", "Authority name")}
+          required
           translate="no"
           value={draft.authority_name}
           onChange={(e) => setDraft({ ...draft, authority_name: e.target.value })}
         />
+        <Select id="new-source-kind" label="Discovery type" value={draft.source_kind}
+          onChange={(e) => setDraft({ ...draft, source_kind: e.target.value })}>
+          <option value="PORTAL">Government portal</option>
+          <option value="SCHEME_PAGE">Scheme page</option>
+          <option value="GR_PDF">Government resolution / PDF</option>
+          <option value="NOTIFICATION">Notification</option>
+        </Select>
+        <Input id="new-source-scheme" label="Scheme name (optional)" value={draft.seed_scheme_name}
+          onChange={(e) => setDraft({ ...draft, seed_scheme_name: e.target.value })} />
+        <Input id="new-source-domains" label="Additional allowed domains (optional)"
+          placeholder="example.gov.in, department.gov.in" value={draft.allowed_domains_text}
+          onChange={(e) => setDraft({ ...draft, allowed_domains_text: e.target.value })} />
+        <Input id="new-source-monitor" label="Monitoring interval (hours)" type="number" min="1" max="720"
+          value={draft.monitor_interval_hours} onChange={(e) => setDraft({ ...draft, monitor_interval_hours: Number(e.target.value) })} />
+        <Input id="new-source-depth" label="Crawl depth (0–5)" type="number" min="0" max="5"
+          value={draft.crawl_max_depth} onChange={(e) => setDraft({ ...draft, crawl_max_depth: Number(e.target.value) })} />
+        <Input id="new-source-limit" label="Page limit (1–100)" type="number" min="1" max="100"
+          value={draft.crawl_page_limit} onChange={(e) => setDraft({ ...draft, crawl_page_limit: Number(e.target.value) })} />
       </div>
       <div className="flex gap-2 mt-4">
-        <Button onClick={create} disabled={saving || !draft.source_name || !draft.base_url}>
+        <Button onClick={create} disabled={saving || !draft.source_name.trim() || !draft.base_url.trim() || !draft.authority_name.trim()}>
           {saving ? t("admin.creating", "Creating…") : t("admin.create_source_btn", "Create source")}
         </Button>
         <Button variant="secondary" onClick={() => setOpen(false)}>
@@ -115,11 +158,13 @@ function AddSourceForm({ onCreated }) {
         snapshot with its HTTP evidence; it never edits published scheme rules.
       </p>
     </Card>
+    </div>
   );
 }
 
 export default function AdminSourcesPage() {
   const { t } = useLanguage();
+  const navigate = useNavigate();
   const list = useAdminList("/admin/sources", {
     initialSortBy: "created_at",
     initialSortOrder: "desc",
@@ -139,6 +184,12 @@ export default function AdminSourcesPage() {
           </p>
         </div>
       ),
+    },
+    {
+      key: "authority_name",
+      label: "Department / authority",
+      className: "max-w-[190px] text-sm",
+      render: (source) => <span className="line-clamp-2">{source.authority_name || "Not provided"}</span>,
     },
     {
       key: "source_type",
@@ -179,71 +230,23 @@ export default function AdminSourcesPage() {
         ),
     },
     {
-      key: "last_outcomes",
-      label: "Last success / failed",
-      className: "text-xs text-ink-soft",
-      render: (source) => (
-        <span>
-          <span className="text-ok-ink">{formatDate(source.last_success_at)}</span>
-          {" / "}
-          <span className="text-excl-ink">{formatDate(source.last_failed_at)}</span>
-        </span>
-      ),
-    },
-    {
-      key: "created_at",
-      label: "Registered",
-      sortKey: "created_at",
-      className: "text-xs text-ink-soft",
-      render: (source) => formatDate(source.created_at),
-    },
-    {
-      key: "updated_at",
-      label: "Updated",
-      sortKey: "updated_at",
-      className: "text-xs text-ink-soft",
-      render: (source) => formatDate(source.updated_at),
-    },
-    {
       key: "actions",
       label: "Actions",
       render: (source) => (
-        <Button size="sm" variant="ghost" to={`/admin/sources/${source.source_id}`}>
-          Open
-        </Button>
+        <div className="flex flex-wrap gap-1"><Button size="sm" variant="ghost" to={`/admin/sources/${source.source_id}`}>Open</Button><Button size="sm" variant="secondary" disabled={source.status !== "ACTIVE"} onClick={async () => { try { const response = await adminService.monitorSource(source.source_id); navigate(`/admin/jobs/${response.data.job_id}`); } catch (error) { window.alert(error.response?.data?.detail || "Could not queue source monitoring."); } }}>Check now</Button></div>
       ),
     },
   ];
 
   return (
     <div>
-      <div className="mb-6 flex items-start justify-between gap-4 flex-wrap">
-        <div>
-          <h1 className="text-[30px] mb-2">{t("admin.sources", "Sources")}</h1>
-          <p className="max-w-[60ch]">
-            Authoritative government sources for scheme information. Open a
-            source to manage its resources, run ingestion and browse snapshots.
-          </p>
-        </div>
-        <AddSourceForm onCreated={list.reload} />
+      <AdminPageHeader title={t("admin.sources", "Government sources")} description="Manage official portals and documents used to discover and review welfare schemes." actions={<AddSourceForm onCreated={list.reload} />} />
+
+      <div className="mb-5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-xs text-slate-600" aria-label="Scheme intake workflow">
+        <span className="font-semibold text-[#102947]">Workflow</span><span className="text-slate-400">·</span><span>1 Register source</span><span aria-hidden="true">→</span><Button to="/admin/discovery" variant="ghost" size="sm">2 Discover documents</Button><span aria-hidden="true">→</span><Button to="/admin/intelligence" variant="ghost" size="sm">3 Extract and review</Button>
       </div>
 
-      <div className="grid md:grid-cols-4 gap-3 mb-6" aria-label="Scheme intake workflow">
-        {[
-          ["01", "Register authority", "Record the government department and official portal."],
-          ["02", "Add scheme pages", "Choose official URLs or upload a government PDF/GR."],
-          ["03", "Snapshot and extract", "Keep the source evidence, then create rule candidates."],
-          ["04", "Review and publish", "Verify candidates and preview the version before publishing."],
-        ].map(([number, title, detail]) => (
-          <div key={number} className="rounded-xl border border-line bg-paper-raised p-4">
-            <span className="text-xs font-semibold text-accent-ink">{number}</span>
-            <h2 className="text-sm font-semibold mt-2 mb-1">{title}</h2>
-            <p className="text-xs text-ink-soft">{detail}</p>
-          </div>
-        ))}
-      </div>
-
-      <div className="flex gap-3 items-end mb-5 flex-wrap">
+      <div className="mb-4 flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 bg-white p-3">
         <div className="w-full md:w-72">
           <Input
             id="source-search"
@@ -256,7 +259,7 @@ export default function AdminSourcesPage() {
         <Select
           id="source-status-filter"
           label="Status"
-          className="w-44"
+          className="w-full sm:w-40"
           value={list.filters.status || "ALL"}
           onChange={(event) => list.setFilter("status", event.target.value)}
         >
@@ -266,14 +269,8 @@ export default function AdminSourcesPage() {
             </option>
           ))}
         </Select>
-        {list.hasFilters && (
-          <div className="pb-6">
-            <Button variant="ghost" size="sm" onClick={list.resetFilters}>
-              Clear filters
-            </Button>
-          </div>
-        )}
-        <p className="text-xs text-ink-soft pb-6" data-testid="sources-total">
+        {list.hasFilters && <Button variant="ghost" size="sm" onClick={list.resetFilters}>Clear filters</Button>}
+        <p className="ml-auto pb-2 text-xs text-slate-500" data-testid="sources-total">
           {list.loading
             ? "Loading…"
             : `${list.total} source${list.total === 1 ? "" : "s"}`}

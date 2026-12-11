@@ -49,6 +49,12 @@ class Settings(BaseSettings):
     # Changing connection mode requires only a DATABASE_URL change in .env.
     DATABASE_URL: str
     TEST_DATABASE_URL: str | None = None
+    BACKGROUND_JOBS_ENABLED: bool = True
+    BACKGROUND_JOB_POLL_SECONDS: float = 2.0
+    # Monitoring runs opportunistically in the API lifespan. On platforms that
+    # sleep the web service, this is best-effort; manual checks still enqueue
+    # durable jobs when the scheduler is disabled.
+    SOURCE_MONITORING_SCHEDULER_ENABLED: bool = True
 
     @field_validator("DATABASE_URL", mode="after")
     @classmethod

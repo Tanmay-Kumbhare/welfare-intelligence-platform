@@ -31,6 +31,11 @@ from app.cache import (
     schemes_filter_key,
 )
 from app.models.scheme import SchemeMaster
+from app.models.scheme_publication_version import SchemePublicationVersion
+from app.models.scheme_source import SchemeSourceDocument
+from app.models.scheme_metadata_candidate import SchemeDocumentCandidate, SchemeMetadataCandidate
+from app.models.scheme_rule_candidate import SchemeRuleCandidate
+from sqlalchemy import select
 from app.repositories.scheme_repository import SchemeRepository
 from app.schemas.scheme import SchemeDetailResponse, SchemeResponse
 
@@ -123,6 +128,44 @@ class SchemeService:
         scheme = await self.repo.get_by_id(scheme_id)
         if scheme is not None:
             serialized = SchemeDetailResponse.model_validate(scheme).model_dump(mode="json")
+            active_publication = (await self.repo.db.execute(select(SchemePublicationVersion).where(
+                SchemePublicationVersion.scheme_id == scheme_id,
+                SchemePublicationVersion.status == "ACTIVE",
+            ))).scalar_one_or_none()
+            components = active_publication.published_components_json or {} if active_publication else {}
+            published_ids = list(components.get("source_document_ids", []))
+            if active_publication and "source_document_ids" not in components:
+                # Compatibility for immutable publications created before Phase 4 added explicit snapshot references.
+                metadata_id = components.get("metadata_candidate_id")
+                rule_id = components.get("eligibility_candidate_id")
+                if metadata_id:
+                    row = await self.repo.db.get(SchemeMetadataCandidate, uuid.UUID(str(metadata_id)))
+                    if row:
+                        published_ids.append(str(row.source_document_id))
+                if rule_id:
+                    row = await self.repo.db.get(SchemeRuleCandidate, uuid.UUID(str(rule_id)))
+                    if row:
+                        published_ids.append(str(row.source_document_id))
+                document_ids = components.get("document_candidate_ids", [])
+                if document_ids:
+                    rows = (await self.repo.db.execute(select(SchemeDocumentCandidate.source_document_id).where(
+                        SchemeDocumentCandidate.doc_candidate_id.in_([uuid.UUID(str(item)) for item in document_ids])
+                    ))).scalars().all()
+                    published_ids.extend(str(item) for item in rows if item)
+            if published_ids:
+                source_docs = (await self.repo.db.execute(select(SchemeSourceDocument).where(
+                    SchemeSourceDocument.source_document_id.in_(published_ids)
+                ).order_by(SchemeSourceDocument.document_name, SchemeSourceDocument.version.desc()))).scalars().all()
+                serialized["source_documents"] = [{
+                    "source_document_id": str(doc.source_document_id), "document_name": doc.document_name,
+                    "document_url": doc.document_url, "document_type": doc.document_type,
+                    "language": doc.language, "version": doc.version,
+                    "published_at": doc.published_at.isoformat() if doc.published_at else None,
+                    "retrieved_at": doc.retrieved_at.isoformat() if doc.retrieved_at else None,
+                    "content_hash": doc.content_hash,
+                } for doc in source_docs]
+            else:
+                serialized["source_documents"] = []
             detail_key = scheme_detail_key(scheme_id)
             if scheme_epoch is not None:
                 await cache.set_if_epoch(

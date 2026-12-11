@@ -56,6 +56,8 @@ from app.models.auth import UserAccount, UserRole, UserSession
 # Admin governance: append-only admin audit trail
 from app.models.admin_audit import AdminAuditLog
 from app.models.admin_access_request import AdminAccessRequest
+from app.models.background_job import BackgroundJob, BackgroundJobAttempt
+from app.models.scheme_discovery_candidate import SchemeDiscoveryCandidate, SchemeDiscoveryDocument
 
 # Phase 3C: candidate rules and extraction
 from app.models.scheme_rule_candidate import (
@@ -94,6 +96,8 @@ from app.models.scheme_publication_version import (
 
 # RAG Chatbot chunks
 from app.models.rag import RagDocumentChunk
+from app.models.scheme_intelligence_run import SchemeIntelligenceRun
+from app.models.scheme_source_monitoring import SchemeSourceChange, SchemeSourceMonitorState
 
 __all__ = [
     "CitizenMaster",
@@ -153,6 +157,13 @@ __all__ = [
     # Admin governance
     "AdminAuditLog",
     "AdminAccessRequest",
+    "BackgroundJob",
+    "BackgroundJobAttempt",
+    "SchemeDiscoveryCandidate",
+    "SchemeDiscoveryDocument",
+    "SchemeIntelligenceRun",
+    "SchemeSourceChange",
+    "SchemeSourceMonitorState",
     # Phase 3C: candidate rules
     "SchemeRuleCandidate",
     "CANDIDATE_STATUSES",

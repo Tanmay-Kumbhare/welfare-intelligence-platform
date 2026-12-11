@@ -137,6 +137,7 @@ describe("AdminSourcesPage", () => {
     await screen.findByText("Maharashtra Social Justice");
     await user.click(screen.getByRole("button", { name: /Register source/ }));
     await user.type(screen.getByLabelText("Source name"), "Maharashtra Social Justice");
+    await user.type(screen.getByLabelText(/Authority|Department/), "Social Justice Department");
     await user.type(
       screen.getByLabelText(/Base URL/),
       "https://socialjustice.maharashtra.gov.in"
@@ -160,6 +161,7 @@ describe("AdminSourcesPage", () => {
     await screen.findByText("Maharashtra Social Justice");
     await user.click(screen.getByRole("button", { name: /Register source/ }));
     await user.type(screen.getByLabelText("Source name"), "New Source");
+    await user.type(screen.getByLabelText(/Authority|Department/), "Social Justice Department");
     await user.type(screen.getByLabelText(/Base URL/), "http://insecure.example");
     await user.click(screen.getByRole("button", { name: "Create source" }));
     await waitFor(() =>

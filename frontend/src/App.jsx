@@ -41,10 +41,16 @@ const AdminIngestionRunsPage = lazy(() => import("./pages/admin/AdminIngestionRu
 const AdminIngestionRunDetailPage = lazy(
   () => import("./pages/admin/AdminIngestionRunDetailPage")
 );
+const AdminJobsPage = lazy(() => import("./pages/admin/AdminJobsPage"));
+const AdminDiscoveryPage = lazy(() => import("./pages/admin/AdminDiscoveryPage"));
+const AdminIntelligencePage = lazy(() => import("./pages/admin/AdminIntelligencePage"));
+const AdminJobDetailPage = lazy(() => import("./pages/admin/AdminJobDetailPage"));
 const AdminSnapshotPage = lazy(() => import("./pages/admin/AdminSnapshotPage"));
 const AdminSchemeDetailPage = lazy(() => import("./pages/admin/AdminSchemeDetailPage"));
 const AdminAuditPage = lazy(() => import("./pages/admin/AdminAuditPage"));
 const AdminRuleCandidatesPage = lazy(() => import("./pages/admin/AdminRuleCandidatesPage"));
+const AdminPublicationPage = lazy(() => import("./pages/admin/AdminPublicationPage"));
+const AdminMonitoringPage = lazy(() => import("./pages/admin/AdminMonitoringPage"));
 
 function RouteLoader() {
   return (
@@ -67,6 +73,13 @@ function SchemesRedirect() {
   }
   const qs = next.toString();
   return <Navigate to={qs ? `/explore?${qs}` : "/explore"} replace />;
+}
+
+function RouteAwareChatWidget() {
+  const location = useLocation();
+  // The assistant is citizen/profile oriented; keeping it off admin screens
+  // prevents a fixed control from covering review actions and tables.
+  return location.pathname.startsWith("/admin") ? null : <ChatWidget />;
 }
 
 function App() {
@@ -116,6 +129,12 @@ function App() {
             <Route path="resources/:id" element={<AdminResourceDetailPage />} />
             <Route path="ingestion-runs" element={<AdminIngestionRunsPage />} />
             <Route path="ingestion-runs/:id" element={<AdminIngestionRunDetailPage />} />
+            <Route path="jobs" element={<AdminJobsPage />} />
+            <Route path="jobs/:id" element={<AdminJobDetailPage />} />
+            <Route path="discovery" element={<AdminDiscoveryPage />} />
+            <Route path="intelligence" element={<AdminIntelligencePage />} />
+            <Route path="publication" element={<AdminPublicationPage />} />
+            <Route path="monitoring" element={<AdminMonitoringPage />} />
             <Route path="snapshots/:id" element={<AdminSnapshotPage />} />
             <Route path="rule-candidates" element={<AdminRuleCandidatesPage />} />
             <Route path="audit" element={<AdminAuditPage />} />
@@ -126,7 +145,7 @@ function App() {
             </Suspense>
           </LazyRouteBoundary>
           <Suspense fallback={null}>
-            <ChatWidget />
+            <RouteAwareChatWidget />
           </Suspense>
         </BrowserRouter>
       </LanguageProvider>

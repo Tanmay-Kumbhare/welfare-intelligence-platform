@@ -29,6 +29,8 @@ import hashlib
 import ipaddress
 import re
 import socket
+import asyncio
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -473,6 +475,7 @@ async def fetch_url(
     url: str,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
+    allowed_hosts: set[str] | None = None,
 ) -> FetchResult:
     """Fetch the exact URL securely and return its text/PDF metadata, or raise.
 
@@ -501,6 +504,10 @@ async def fetch_url(
     ) as client:
         for hop in range(MAX_REDIRECTS + 1):
             current_url = _validate_fetch_url_syntax(current_url)
+            if allowed_hosts is not None:
+                current_host = (urlparse(current_url).hostname or "").lower().rstrip(".")
+                if not any(current_host == domain or current_host.endswith("." + domain) for domain in allowed_hosts):
+                    raise IngestionError("Fetch URL is outside the registered source domain allowlist")
             try:
                 async with client.stream("GET", current_url) as response:
                     if response.is_redirect or response.status_code in (
@@ -526,6 +533,10 @@ async def fetch_url(
                             )
                         next_url = urljoin(final_hop_url, location)
                         current_url = _validate_fetch_url_syntax(next_url)
+                        if allowed_hosts is not None:
+                            next_host = (urlparse(current_url).hostname or "").lower().rstrip(".")
+                            if not any(next_host == domain or next_host.endswith("." + domain) for domain in allowed_hosts):
+                                raise IngestionError("Redirect target is outside the registered source domain allowlist")
                         await response.aclose()
                         continue
 
@@ -1017,6 +1028,8 @@ async def run_manual_fetch(
     *,
     resources: list[SchemeSourceResource | None] | None = None,
     force: bool = False,
+    allowed_hosts: set[str] | None = None,
+    request_delay_seconds: float = 0.0,
 ) -> SchemeIngestionRun:
     """
     Execute one manual ingestion run against `source` (or explicit `resources`).
@@ -1041,6 +1054,7 @@ async def run_manual_fetch(
     skipped = 0
     skipped_unchanged = 0
     failures: list[str] = []
+    last_request_by_origin: dict[str, float] = {}
 
     for target in targets:
         url = (
@@ -1073,8 +1087,16 @@ async def run_manual_fetch(
             continue
 
         try:
-            fetched = await fetch_url(url)
+            parsed_target = urlparse(url)
+            origin = f"{parsed_target.scheme}://{parsed_target.netloc}"
+            delay = max(0.0, min(float(request_delay_seconds), 30.0))
+            elapsed = time.monotonic() - last_request_by_origin.get(origin, 0.0)
+            if elapsed < delay:
+                await asyncio.sleep(delay - elapsed)
+            fetched = await fetch_url(url, allowed_hosts=allowed_hosts)
+            last_request_by_origin[origin] = time.monotonic()
         except IngestionError as exc:
+            last_request_by_origin[origin] = time.monotonic()
             item.status = "FAILED"
             item.error_detail = exc.detail
             item.http_status = exc.http_status

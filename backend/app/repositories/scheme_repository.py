@@ -44,6 +44,7 @@ class SchemeRepository:
                 ),
                 selectinload(SchemeMaster.documents),
                 selectinload(SchemeMaster.active_rule_version),
+                selectinload(SchemeMaster.source_documents),
             )
         )
         return result.scalars().all()
@@ -82,6 +83,7 @@ class SchemeRepository:
                 ),
                 selectinload(SchemeMaster.documents),
                 selectinload(SchemeMaster.active_rule_version),
+                selectinload(SchemeMaster.source_documents),
             )
         )
         by_id = {scheme.scheme_id: scheme for scheme in result.scalars().all()}
@@ -98,6 +100,7 @@ class SchemeRepository:
                 ),
                 selectinload(SchemeMaster.documents),
                 selectinload(SchemeMaster.active_rule_version),
+                selectinload(SchemeMaster.source_documents),
             )
         )
         return result.scalar_one_or_none()

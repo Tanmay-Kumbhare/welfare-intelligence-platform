@@ -59,6 +59,8 @@ function renderPage(id = "src-1") {
     <MemoryRouter initialEntries={[`/admin/sources/${id}`]}>
       <Routes>
         <Route path="/admin/sources/:id" element={<AdminSourceDetailPage />} />
+        <Route path="/admin/jobs/:jobId" element={<p>Queued job details</p>} />
+        <Route path="/admin/discovery" element={<p>Discovery results</p>} />
       </Routes>
     </MemoryRouter>
   );
@@ -76,11 +78,8 @@ beforeEach(() => {
   });
   api.post.mockResolvedValue({
     data: {
-      ingestion_run_id: "run-9",
-      status: "COMPLETED",
-      records_discovered: 2,
-      records_created: 2,
-      records_failed: 0,
+      job_id: "job-9",
+      status: "QUEUED",
     },
   });
 });
@@ -104,36 +103,40 @@ describe("AdminSourceDetailPage", () => {
     );
   });
 
-  it("triggers a manual fetch and reports the run result", async () => {
+  it("queues a background source fetch and opens its job details", async () => {
     const user = userEvent.setup();
     renderPage();
     await screen.findByText("Maharashtra Social Justice");
     await user.click(screen.getByRole("button", { name: "Fetch now" }));
     await waitFor(() =>
-      expect(api.post).toHaveBeenCalledWith("/admin/sources/src-1/fetch")
+      expect(api.post).toHaveBeenCalledWith("/admin/sources/src-1/fetch-jobs")
     );
-    expect(
-      await screen.findByText(/completed — 2 snapshot\(s\) from 2 resource attempt\(s\)/)
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Queued job details")).toBeInTheDocument();
   });
 
-  it("shows a failed fetch message from the run response", async () => {
+  it("uploads an official PDF with the scheme name to the discovery review queue", async () => {
     const user = userEvent.setup();
-    api.post.mockResolvedValue({
-      data: {
-        ingestion_run_id: "run-bad",
-        status: "FAILED",
-        records_discovered: 1,
-        records_created: 0,
-        records_failed: 1,
-        error_summary: "Source responded with HTTP 503",
-      },
-    });
+    renderPage();
+    await screen.findByText("Maharashtra Social Justice");
+    await user.type(await screen.findByLabelText(/Scheme name/), "Scholarship Scheme");
+    const file = new File(["%PDF-1.4 test"], "scheme-gr.pdf", { type: "application/pdf" });
+    await user.upload(screen.getByLabelText("Official PDF"), file);
+    await user.click(screen.getByRole("button", { name: "Upload and add to review" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith(
+      "/admin/sources/src-1/upload-pdf",
+      expect.any(FormData)
+    ));
+    expect(await screen.findByText("Discovery results")).toBeInTheDocument();
+  });
+
+  it("shows a useful error when queue submission fails", async () => {
+    const user = userEvent.setup();
+    api.post.mockRejectedValue(httpError(503, { detail: "Queue unavailable" }));
     renderPage();
     await screen.findByText("Maharashtra Social Justice");
     await user.click(screen.getByRole("button", { name: "Fetch now" }));
     await waitFor(() =>
-      expect(screen.getByText(/Source responded with HTTP 503/)).toBeInTheDocument()
+      expect(screen.getByText(/Queue unavailable/)).toBeInTheDocument()
     );
   });
 

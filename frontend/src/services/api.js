@@ -227,6 +227,7 @@ export const citizenService = {
 
 export const adminService = {
   stats: () => api.get("/admin/stats"),
+  analytics: () => api.get("/admin/analytics"),
   listSchemes: () => api.get("/admin/schemes"),
   schemeDetail: (schemeId) => api.get(`/admin/schemes/${schemeId}`),
   createScheme: (data) => api.post("/admin/schemes", data),
@@ -308,6 +309,20 @@ export const adminService = {
     api.get(`/admin/schemes/${schemeId}/rule-versions/${versionId}`),
   rollbackSchemeRuleVersion: (schemeId, versionId, data) =>
     api.post(`/admin/schemes/${schemeId}/rule-versions/${versionId}/rollback`, data),
+  linkSchemeCandidates: (data) => api.post("/admin/scheme-review-bundles/link", data),
+  listSchemeReviewBundles: (params) => api.get("/admin/scheme-review-bundles", { params }),
+  getSchemeReviewBundle: (bundleId) => api.get(`/admin/scheme-review-bundles/${bundleId}`),
+  reviewSchemeBundle: (bundleId, data) => api.post(`/admin/scheme-review-bundles/${bundleId}/review`, data),
+  previewSchemePublication: (bundleId, data) => api.post(`/admin/scheme-review-bundles/${bundleId}/publish-preview`, data),
+  publishSchemeBundle: (bundleId, data) => api.post(`/admin/scheme-review-bundles/${bundleId}/publish`, data),
+  listSchemePublications: (schemeId, params) => api.get(`/admin/schemes/${schemeId}/publications`, { params }),
+  rollbackSchemePublication: (schemeId, publicationId, data) => api.post(`/admin/schemes/${schemeId}/publications/${publicationId}/rollback`, data),
+  listSourceMonitoringSummary: () => api.get("/admin/monitoring/summary"),
+  listSourceMonitoringChanges: (params) => api.get("/admin/monitoring/changes", { params }),
+  getSourceChangeComparison: (changeId) => api.get(`/admin/monitoring/changes/${changeId}/comparison`),
+  reviewSourceChange: (changeId, status) => api.patch(`/admin/monitoring/changes/${changeId}`, { status }),
+  monitorSource: (sourceId) => api.post(`/admin/sources/${sourceId}/monitor`),
+  extractDiscoveryCandidate: (candidateId) => api.post(`/admin/discovery-candidates/${candidateId}/extract-intelligence`, {}),
 };
 
 export const authService = {

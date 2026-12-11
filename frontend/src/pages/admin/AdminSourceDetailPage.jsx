@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import Button from "../../components/ui/Button";
 import Card from "../../components/ui/Card";
 import Input from "../../components/ui/Input";
@@ -27,6 +27,7 @@ function SummaryCard({ source }) {
   const facts = [
     ["Status", <StatusPill key="status" value={source.status} />],
     ["Type", source.source_type],
+    ["Discovery type", source.source_kind?.replaceAll("_", " ") || "PORTAL"],
     ["Authority", source.authority_name || "—"],
     ["Resources", source.resource_count ?? 0],
     ["Snapshots", source.document_count ?? 0],
@@ -529,12 +530,18 @@ const TABS = [
 
 export default function AdminSourceDetailPage() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const [source, setSource] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [activeTab, setActiveTab] = useState("resources");
   const [version, setVersion] = useState(0);
   const [fetching, setFetching] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
+  const [uploadingPdf, setUploadingPdf] = useState(false);
+  const [pdfSchemeName, setPdfSchemeName] = useState("");
+  const [pdfSourceUrl, setPdfSourceUrl] = useState("");
+  const [pdfFile, setPdfFile] = useState(null);
   const [message, setMessage] = useState("");
   const [actionError, setActionError] = useState("");
 
@@ -560,19 +567,48 @@ export default function AdminSourceDetailPage() {
     setMessage("");
     setActionError("");
     try {
-      const response = await api.post(`/admin/sources/${id}/fetch`);
-      const run = response.data;
-      setMessage(
-        run.status === "COMPLETED"
-          ? `Run ${shortId(run.ingestion_run_id)} completed — ${run.records_created} snapshot(s) from ${run.records_discovered} resource attempt(s).`
-          : `Run ${shortId(run.ingestion_run_id)} failed: ${run.error_summary || "no snapshot produced"}`
-      );
-      setVersion((value) => value + 1);
-      load();
+      const response = await api.post(`/admin/sources/${id}/fetch-jobs`);
+      setMessage(`Fetch job ${shortId(response.data.job_id)} queued.`);
+      navigate(`/admin/jobs/${response.data.job_id}`);
     } catch (requestError) {
       setActionError(extractApiErrorMessage(requestError, "Fetch request failed."));
     } finally {
       setFetching(false);
+    }
+  };
+
+  const triggerDiscovery = async () => {
+    setDiscovering(true);
+    setMessage("");
+    setActionError("");
+    try {
+      const response = await api.post(`/admin/sources/${id}/discover`);
+      navigate(`/admin/jobs/${response.data.job_id}`);
+    } catch (requestError) {
+      setActionError(extractApiErrorMessage(requestError, "Discovery request failed."));
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
+  const uploadOfficialPdf = async () => {
+    if (!pdfFile || !pdfSchemeName.trim()) return;
+    setUploadingPdf(true);
+    setMessage("");
+    setActionError("");
+    try {
+      const form = new FormData();
+      form.append("file", pdfFile);
+      form.append("scheme_name", pdfSchemeName.trim());
+      form.append("document_name", pdfFile.name.replace(/\.pdf$/i, ""));
+      form.append("document_type", "RESOLUTION");
+      if (pdfSourceUrl.trim()) form.append("document_url", pdfSourceUrl.trim());
+      await api.post(`/admin/sources/${id}/upload-pdf`, form);
+      navigate("/admin/discovery");
+    } catch (requestError) {
+      setActionError(extractApiErrorMessage(requestError, "Official PDF upload failed."));
+    } finally {
+      setUploadingPdf(false);
     }
   };
 
@@ -592,6 +628,9 @@ export default function AdminSourceDetailPage() {
           <p className="text-xs text-ink-soft font-mono break-all">{source.source_id}</p>
         </div>
         <div className="flex gap-2 flex-wrap">
+          <Button size="sm" onClick={triggerDiscovery} disabled={discovering || source.status !== "ACTIVE"}>
+            {discovering ? "Queueing…" : "Discover schemes"}
+          </Button>
           <Button
             size="sm"
             onClick={triggerFetch}
@@ -602,7 +641,7 @@ export default function AdminSourceDetailPage() {
                 : undefined
             }
           >
-            {fetching ? "Fetching…" : "Fetch now"}
+            {fetching ? "Queueing…" : "Fetch now"}
           </Button>
           <EditSourceForm
             source={source}
@@ -629,6 +668,17 @@ export default function AdminSourceDetailPage() {
       )}
 
       <SummaryCard source={source} />
+
+      <Card className="mb-5">
+        <h2 className="text-base font-semibold mb-1">Upload an official GR / PDF</h2>
+        <p className="text-xs text-ink-soft mb-3">The original file is stored as a snapshot and added to Discovery Review for this scheme. It is not published.</p>
+        <div className="grid md:grid-cols-2 gap-x-5 items-end">
+          <Input id="discovery-pdf-scheme" label="Scheme name" required value={pdfSchemeName} onChange={(event) => setPdfSchemeName(event.target.value)} />
+          <Input id="discovery-pdf-file" label="Official PDF" type="file" accept="application/pdf,.pdf" onChange={(event) => setPdfFile(event.target.files?.[0] || null)} />
+          <Input id="discovery-pdf-url" label="Official document URL (optional)" type="url" value={pdfSourceUrl} onChange={(event) => setPdfSourceUrl(event.target.value)} />
+        </div>
+        <Button size="sm" onClick={uploadOfficialPdf} disabled={uploadingPdf || !pdfSchemeName.trim() || !pdfFile || source.status !== "ACTIVE"}>{uploadingPdf ? "Uploading…" : "Upload and add to review"}</Button>
+      </Card>
 
       <div className="flex gap-1 border-b border-line mb-4" role="tablist">
         {TABS.map(([key, label]) => (

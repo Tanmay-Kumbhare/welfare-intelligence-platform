@@ -89,6 +89,9 @@ export default function SchemeDetailPage() {
           <section>
             <h2 className="text-2xl mb-3">{t("scheme_detail.overview")}</h2>
             {displayScheme.description && <p className="text-base mb-0">{displayScheme.description}</p>}
+            {displayScheme.objectives && <div className="mt-5"><h3 className="text-lg mb-2">Objectives</h3><p>{displayScheme.objectives}</p></div>}
+            {displayScheme.plain_language_explanation && <div className="mt-5 rounded-lg border border-line bg-surface p-4"><h3 className="text-lg mb-2">In simple terms</h3><p className="mb-0">{displayScheme.plain_language_explanation}</p></div>}
+            {displayScheme.target_beneficiaries && <p className="mt-4"><strong>Who this is for: </strong>{displayScheme.target_beneficiaries}</p>}
           </section>
 
           <section>
@@ -124,7 +127,10 @@ export default function SchemeDetailPage() {
                 </Card>
               ))}
             </div>
+            {displayScheme.official_eligibility_text && <details className="mt-5 rounded-lg border border-line p-4"><summary className="cursor-pointer font-semibold">Official eligibility wording</summary><p className="mt-3 mb-0 whitespace-pre-line">{displayScheme.official_eligibility_text}</p></details>}
           </section>
+          {(displayScheme.application_procedure || displayScheme.application_url) && <section><h2 className="text-2xl mb-3">How to apply</h2>{displayScheme.application_procedure && <p className="whitespace-pre-line">{displayScheme.application_procedure}</p>}{displayScheme.application_url && <Button href={displayScheme.application_url} target="_blank" rel="noreferrer" variant="primary" size="sm">Continue to the official application portal <ArrowUpRight className="h-4 w-4" aria-hidden="true" /></Button>}<p className="text-xs text-ink-soft mt-2">VidyaSetu provides guidance and does not submit an application on your behalf.</p></section>}
+          {Array.isArray(displayScheme.benefits_json) && displayScheme.benefits_json.length > 0 && <section><h2 className="text-2xl mb-3">Benefits and assistance</h2><div className="grid sm:grid-cols-2 gap-3">{displayScheme.benefits_json.map((benefit, index) => <Card key={`${benefit.title || benefit.type || "benefit"}-${index}`}><h3 className="text-base">{benefit.title || benefit.type || "Benefit"}</h3><p className="mb-0">{benefit.description || benefit.amount || "See the official source for details."}</p></Card>)}</div></section>}
         </div>
 
         <aside className="space-y-6">
@@ -189,6 +195,7 @@ export default function SchemeDetailPage() {
               )}
             </Card>
           </section>
+          {Array.isArray(displayScheme.source_documents) && displayScheme.source_documents.length > 0 && <section><h2 className="text-xl mb-3">Official documents</h2><Card><ul className="space-y-3 mb-0">{displayScheme.source_documents.map((doc) => <li key={doc.source_document_id} className="flex items-start justify-between gap-3 border-b border-line pb-3 last:border-0 last:pb-0"><div><p className="font-medium mb-1">{doc.document_name}</p><p className="text-xs text-ink-soft mb-0">{doc.document_type || "Official document"} · v{doc.version}{doc.language ? ` · ${doc.language}` : ""}{doc.published_at ? ` · ${doc.published_at}` : ""}</p></div>{/^https?:\/\//i.test(doc.document_url || "") && <a href={doc.document_url} target="_blank" rel="noreferrer" className="text-sm underline shrink-0">Open source</a>}</li>)}</ul></Card></section>}
         </aside>
       </div>
     </div>

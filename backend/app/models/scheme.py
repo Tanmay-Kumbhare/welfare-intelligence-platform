@@ -15,7 +15,7 @@ from datetime import date, datetime
 from typing import Optional
 
 from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, Text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -34,6 +34,13 @@ class SchemeMaster(Base):
     description: Mapped[str | None] = mapped_column(Text)
     # What the citizen actually receives if eligible
     benefit_description: Mapped[str | None] = mapped_column(Text)
+    objectives: Mapped[str | None] = mapped_column(Text)
+    plain_language_explanation: Mapped[str | None] = mapped_column(Text)
+    application_procedure: Mapped[str | None] = mapped_column(Text)
+    official_eligibility_text: Mapped[str | None] = mapped_column(Text)
+    target_beneficiaries: Mapped[str | None] = mapped_column(Text)
+    alternate_names_json: Mapped[list[str] | None] = mapped_column(JSONB)
+    benefits_json: Mapped[list[dict] | None] = mapped_column(JSONB)
     start_date: Mapped[date | None] = mapped_column(Date)
     # ACTIVE | INACTIVE | EXPIRED
     status: Mapped[str] = mapped_column(String(20), default="ACTIVE")

@@ -24,7 +24,7 @@ export function extractApiErrorMessage(error, fallback = "Something went wrong. 
 
   // No response at all: the backend is unreachable.
   if (error && !error.response) {
-    return "Cannot reach the server. Make sure the backend is running on port 8000, then try again.";
+    return "VidyaSetu could not reach its backend service. The service may be waking up or temporarily unavailable. Please retry in a moment.";
   }
 
   // A response arrived but with no usable detail (proxy 502/504 HTML, bare

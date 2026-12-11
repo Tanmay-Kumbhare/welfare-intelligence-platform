@@ -5793,6 +5793,8 @@ async def _serialize_rule_candidate(
     docs_by_id: dict[uuid.UUID, SchemeSourceDocument] | None = None,
     schemes_by_id: dict[uuid.UUID, SchemeMaster] | None = None,
     resources_by_id: dict[uuid.UUID, SchemeSourceResource] | None = None,
+    discovery_names_by_document_id: dict[uuid.UUID, str] | None = None,
+    discovery_ids_by_document_id: dict[uuid.UUID, uuid.UUID] | None = None,
     extraction_service: RuleExtractionService | None = None,
 ) -> RuleCandidateOut:
     """Enrich candidate with associated document, scheme, and resource names."""
@@ -5819,6 +5821,23 @@ async def _serialize_rule_candidate(
         if scheme:
             scheme_name = scheme.scheme_name
 
+    source_discovery_candidate_id = None
+    if candidate.source_document_id:
+        if discovery_names_by_document_id is not None:
+            scheme_name = scheme_name or discovery_names_by_document_id.get(candidate.source_document_id)
+            source_discovery_candidate_id = (discovery_ids_by_document_id or {}).get(candidate.source_document_id)
+        else:
+            discovery_rows = (await db.execute(
+                select(SchemeDiscoveryCandidate.candidate_id, SchemeDiscoveryCandidate.scheme_name)
+                .join(SchemeDiscoveryDocument, SchemeDiscoveryDocument.candidate_id == SchemeDiscoveryCandidate.candidate_id)
+                .where(SchemeDiscoveryDocument.source_document_id == candidate.source_document_id)
+            )).all()
+            discovered_names = {name for _candidate_id, name in discovery_rows if name}
+            if len(discovered_names) == 1:
+                scheme_name = scheme_name or next(iter(discovered_names))
+                if len(discovery_rows) == 1:
+                    source_discovery_candidate_id = discovery_rows[0][0]
+
     resource_name = None
     if candidate.resource_id:
         resource = (
@@ -5837,6 +5856,7 @@ async def _serialize_rule_candidate(
         candidate_id=candidate.candidate_id,
         source_document_id=candidate.source_document_id,
         scheme_id=candidate.scheme_id,
+        source_discovery_candidate_id=source_discovery_candidate_id,
         resource_id=candidate.resource_id,
         group_name=candidate.group_name,
         group_operator=candidate.group_operator,
@@ -5906,6 +5926,34 @@ async def _serialize_rule_candidates_batch(
         )
         resources_by_id = {r.resource_id: r for r in res.scalars().all()}
 
+    discovery_names_by_document_id: dict[uuid.UUID, str] = {}
+    discovery_name_sets: dict[uuid.UUID, set[str]] = {}
+    discovery_id_sets: dict[uuid.UUID, set[uuid.UUID]] = {}
+    if doc_ids:
+        discovery_rows = await db.execute(
+            select(
+                SchemeDiscoveryDocument.source_document_id,
+                SchemeDiscoveryCandidate.candidate_id,
+                SchemeDiscoveryCandidate.scheme_name,
+            )
+            .join(SchemeDiscoveryCandidate, SchemeDiscoveryCandidate.candidate_id == SchemeDiscoveryDocument.candidate_id)
+            .where(SchemeDiscoveryDocument.source_document_id.in_(doc_ids))
+        )
+        for document_id, discovery_id, discovered_name in discovery_rows:
+            if document_id and discovered_name:
+                discovery_name_sets.setdefault(document_id, set()).add(discovered_name)
+                discovery_id_sets.setdefault(document_id, set()).add(discovery_id)
+        discovery_names_by_document_id = {
+            document_id: next(iter(names))
+            for document_id, names in discovery_name_sets.items()
+            if len(names) == 1
+        }
+    discovery_ids_by_document_id = {
+        document_id: next(iter(candidate_ids))
+        for document_id, candidate_ids in discovery_id_sets.items()
+        if len(candidate_ids) == 1
+    }
+
     service = RuleExtractionService(db)
     return [
         await _serialize_rule_candidate(
@@ -5914,6 +5962,8 @@ async def _serialize_rule_candidates_batch(
             docs_by_id=docs_by_id,
             schemes_by_id=schemes_by_id,
             resources_by_id=resources_by_id,
+            discovery_names_by_document_id=discovery_names_by_document_id,
+            discovery_ids_by_document_id=discovery_ids_by_document_id,
             extraction_service=service,
         )
         for c in candidates

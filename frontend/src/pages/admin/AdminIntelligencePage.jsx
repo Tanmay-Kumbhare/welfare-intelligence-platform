@@ -12,6 +12,7 @@ export default function AdminIntelligencePage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const [runs, setRuns] = useState([]);
+  const [snapshotRuleCandidates, setSnapshotRuleCandidates] = useState([]);
   const [detail, setDetail] = useState(null);
   const [draft, setDraft] = useState({});
   const [ruleCandidates, setRuleCandidates] = useState([]);
@@ -26,6 +27,9 @@ export default function AdminIntelligencePage() {
       const response = await api.get("/admin/scheme-intelligence/runs", { params: { limit: 100 } });
       const rows = response.data?.items || [];
       setRuns(rows);
+      const manualResponse = await api.get("/admin/rule-candidates", { params: { page: 1, page_size: 100 } }).catch(() => ({ data: { items: [] } }));
+      const runRuleIds = new Set(rows.flatMap((item) => item.result?.eligibility_candidate_ids || []));
+      setSnapshotRuleCandidates((manualResponse.data?.items || []).filter((candidate) => !runRuleIds.has(candidate.candidate_id)));
       const run = rows.find((item) => item.run_id === selected) || rows[0];
       if (run && run.run_id !== selected) setParams({ run: run.run_id }, { replace: true });
       const candidateId = run?.result?.metadata_candidate_ids?.[0];
@@ -100,7 +104,7 @@ export default function AdminIntelligencePage() {
   return <div>
     <AdminPageHeader title="Scheme intelligence review" description="Review extracted objectives, eligibility, benefits, documents and source evidence. Changes remain candidate data; this workflow never publishes to the citizen portal." breadcrumbs={[{ label: "Discovery", to: "/admin/discovery" }]} actions={<Button variant="secondary" onClick={load}>Refresh</Button>} />
     {error && <p role="alert" className="mb-4 text-sm text-excl-ink">{error}</p>}
-    {!runs.length ? <Card><p>No extraction runs yet. Select a discovered scheme and queue its intelligence extraction.</p><Link className="mt-2 inline-block text-accent-ink" to="/admin/discovery">Open discovery review →</Link></Card> : <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
+    {!runs.length ? (snapshotRuleCandidates.length ? <Card><h2 className="font-semibold">Rules extracted directly from snapshots</h2><p className="mt-1 text-sm text-ink-soft">These rule candidates are reviewable below, but a rules-only extraction does not identify all scheme details needed to publish a new scheme. The discovery workflow captures associated pages and documents, then prepares the full scheme package under its extracted name.</p><div className="mt-4 space-y-3">{snapshotRuleCandidates.map((candidate) => <article key={candidate.candidate_id} className="rounded-lg border border-line p-3"><div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="text-sm font-semibold">{candidate.scheme_name || candidate.document_name || "Scheme name pending review"}</h3><p className="mt-1 text-xs text-ink-soft">{candidate.parameter_name} {candidate.operator} {candidate.required_value} · {candidate.status}</p></div><Link className="text-sm text-accent-ink hover:underline" to={`/admin/snapshots/${candidate.source_document_id}`}>Open snapshot →</Link></div><blockquote className="mt-2 border-l-2 border-accent pl-3 text-xs text-ink-soft">{candidate.source_text}</blockquote></article>)}</div><div className="mt-4 flex flex-wrap gap-4 text-sm"><Link className="text-accent-ink hover:underline" to="/admin/rule-candidates">Review extracted rules →</Link><Link className="text-accent-ink hover:underline" to="/admin/discovery">Open discovery review →</Link></div></Card> : <Card><p>No extraction runs or snapshot rule candidates yet.</p><p className="mt-1 text-sm text-ink-soft">Register a government source and run discovery. Once snapshots are saved, extraction creates a review package with the scheme name, benefits, documents, and rules.</p><Link className="mt-2 inline-block text-accent-ink" to="/admin/discovery">Open discovery review →</Link></Card>) : <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
       <Card><h2 className="mb-3 font-semibold">Runs</h2><div className="space-y-2">{runs.map((item) => <button key={item.run_id} className={`w-full rounded border p-3 text-left text-sm ${item.run_id === run?.run_id ? "border-accent bg-accent-tint" : "border-line"}`} onClick={() => setParams({ run: item.run_id })}><span className="block font-medium">{item.status.replaceAll("_", " ")}</span><span className="text-xs text-ink-soft">{new Date(item.created_at).toLocaleString()}</span></button>)}</div></Card>
       <div className="space-y-4">
         <Card><div className="flex flex-wrap justify-between gap-3"><div><h2 className="font-semibold">{result?.source_documents?.length ? "Review package" : "Extraction progress"}</h2><p className="text-sm text-ink-soft">{run?.status.replaceAll("_", " ")} · {run?.progress?.stage || "queued"}</p></div><div className="flex flex-wrap gap-3"><Link className="self-center text-sm text-accent-ink hover:underline" to={`/admin/jobs/${run?.job_id}`}>View background job →</Link>{run?.status === "FAILED" && <Button size="sm" disabled={saving} onClick={retry}>Retry extraction</Button>}{detail && <Button size="sm" disabled={saving} onClick={preparePublication}>Prepare approval package</Button>}</div></div>

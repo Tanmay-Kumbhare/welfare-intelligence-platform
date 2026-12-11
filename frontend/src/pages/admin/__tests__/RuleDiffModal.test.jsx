@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import userEvent from "@testing-library/user-event";
 import RuleDiffModal from "../../../components/admin/RuleDiffModal";
 import { adminService } from "../../../services/api";
@@ -129,6 +130,24 @@ describe("RuleDiffModal", () => {
 
     // Logic changes
     expect(screen.getByText("Changed combining operator")).toBeInTheDocument();
+  });
+
+  it("shows the discovered scheme name and routes new schemes to full review", () => {
+    render(
+      <MemoryRouter>
+        <RuleDiffModal
+          candidate={{ ...CANDIDATE, scheme_id: null, scheme_name: "NMMS Scholarship", source_discovery_candidate_id: "discovery-789" }}
+          onClose={vi.fn()}
+          onPublished={vi.fn()}
+        />
+      </MemoryRouter>
+    );
+
+    expect(screen.getByText("Detected scheme: NMMS Scholarship")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Open NMMS Scholarship review/i })).toHaveAttribute(
+      "href",
+      "/admin/discovery?candidate=discovery-789"
+    );
   });
 
   it("requires change summary to proceed to publication confirmation", async () => {

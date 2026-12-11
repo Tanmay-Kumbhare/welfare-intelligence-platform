@@ -31,6 +31,10 @@ export default function AdminDiscoveryPage() {
   }, [page, candidateId]);
   useEffect(() => { load(); }, [load]);
   const allSelected = useMemo(() => items.length > 0 && items.every((item) => selected.has(item.candidate_id)), [items, selected]);
+  const discoveredDocuments = items.reduce((count, item) => count + (item.documents?.length || 0), 0);
+  const snapshottedDocuments = items.reduce((count, item) => count + (item.documents || []).filter((doc) => doc.status === "DOWNLOADED" && doc.source_document_id).length, 0);
+  const readySchemes = items.filter((item) => item.processing_status === "READY_FOR_EXTRACTION").length;
+  const failedSchemes = items.filter((item) => item.processing_status === "FAILED").length;
   const setDecision = async (candidateIds, review_status) => {
     setSaving(true);
     setError("");
@@ -54,6 +58,12 @@ export default function AdminDiscoveryPage() {
   return <div>
     <AdminPageHeader title="Discovery review" description="Review official pages and documents discovered from registered sources. Discoveries stay separate from the citizen scheme catalogue." breadcrumbs={[{ label: "Sources", to: "/admin/sources" }]} actions={<Button variant="secondary" onClick={load}>Refresh</Button>} />
     {error && <p role="alert" className="mb-4 text-sm text-excl-ink">{error}</p>}
+    <div className="mb-4 grid gap-3 sm:grid-cols-3" aria-label="Discovery summary">
+      <Card className="!p-4"><p className="text-2xl font-semibold">{total}</p><p className="text-xs text-ink-soft">scheme candidates found</p></Card>
+      <Card className="!p-4"><p className="text-2xl font-semibold">{snapshottedDocuments}/{discoveredDocuments}</p><p className="text-xs text-ink-soft">linked documents snapshotted</p></Card>
+      <Card className="!p-4"><p className="text-2xl font-semibold">{readySchemes} ready · {failedSchemes} with issues</p><p className="text-xs text-ink-soft">full extraction readiness</p></Card>
+    </div>
+    <p className="mb-4 text-xs text-ink-soft">A candidate is a scheme page or official document grouped from a registered source. Its snapshots are preserved as evidence. It is not visible to citizens until the administrator completes review and publication.</p>
     {selected.size > 0 && <div className="mb-4 flex items-center gap-2"><span className="text-sm">{selected.size} selected</span>
       <Button size="sm" disabled={saving} onClick={() => setDecision([...selected], "SELECTED")}>Keep selected</Button>
       <Button size="sm" variant="secondary" disabled={saving} onClick={() => setDecision([...selected], "EXCLUDED")}>Exclude selected</Button>

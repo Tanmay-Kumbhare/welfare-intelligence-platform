@@ -446,9 +446,9 @@ function SnapshotsTab({ sourceId }) {
             to={`/admin/snapshots/${snapshot.source_document_id}`}
             className="text-accent-ink hover:underline"
           >
-            {snapshot.document_name}
+            {snapshot.resource_name || snapshot.document_name}
           </Link>
-          <p className="text-xs text-ink-soft">v{snapshot.version}</p>
+          <p className="text-xs text-ink-soft">{snapshot.document_url} · v{snapshot.version}</p>
         </div>
       ),
     },

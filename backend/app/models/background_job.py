@@ -26,7 +26,7 @@ class BackgroundJob(Base):
 
     job_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     job_type: Mapped[str] = mapped_column(String(40), nullable=False)
-    status: Mapped[str] = mapped_column(String(20), nullable=False, default="QUEUED")
+    status: Mapped[str] = mapped_column(String(40), nullable=False, default="QUEUED")
     payload_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     idempotency_key: Mapped[str] = mapped_column(String(160), nullable=False, unique=True)
     requested_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("tbl_user_account.user_id", ondelete="SET NULL"))

@@ -190,11 +190,16 @@ async def _execute(job_id: uuid.UUID, attempt_number: int) -> None:
             raise ValueError("Source is missing or inactive")
         if job.job_type == "SOURCE_DISCOVERY":
             async def progress(status: str, payload_progress: dict) -> None:
+                # Deployments that have not yet applied migration 0035 still
+                # have VARCHAR(20). Keep the detailed phase in progress_json
+                # and use the already-valid RUNNING status until the schema is
+                # widened; this prevents a crawl from dying mid-download.
+                persisted_status = status if len(status) <= 20 else "RUNNING"
                 async with AsyncSessionLocal() as progress_db:
                     await progress_db.execute(
                         update(BackgroundJob)
                         .where(BackgroundJob.job_id == job_id, BackgroundJob.status != "FAILED")
-                        .values(status=status, progress_json=payload_progress,
+                        .values(status=persisted_status, progress_json=payload_progress,
                                 lease_until=datetime.now(timezone.utc) + timedelta(minutes=LEASE_MINUTES))
                     )
                     await progress_db.commit()

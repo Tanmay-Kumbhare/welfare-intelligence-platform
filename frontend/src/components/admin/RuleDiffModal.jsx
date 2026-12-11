@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import Button from "../ui/Button";
 import Card from "../ui/Card";
 import ConfirmDialog from "./ConfirmDialog";
@@ -147,10 +148,12 @@ export default function RuleDiffModal({ candidate, onPublished, onClose }) {
 
           {!linkedSchemeId && !loading && (
             <div className="p-4 rounded bg-amber-50 border border-amber-300 text-amber-900 space-y-3">
-              <p className="font-bold">Link Target Scheme Before Publishing</p>
-              <p>
-                This candidate was extracted from an unlinked source snapshot. Select which scheme it should govern to preview the diff and publish.
-              </p>
+              <p className="font-bold">{candidate.scheme_name ? `Detected scheme: ${candidate.scheme_name}` : "Link Target Scheme Before Publishing"}</p>
+              {candidate.source_discovery_candidate_id ? (
+                <p>This rule-only extraction is linked to a discovered scheme. Review its complete metadata, benefits, documents, and rules in Discovery Review before preparing the governed publication package. <Link className="font-semibold underline" to={`/admin/discovery?candidate=${candidate.source_discovery_candidate_id}`} onClick={onClose}>Open {candidate.scheme_name || "discovered scheme"} review</Link>.</p>
+              ) : (
+                <p>This candidate was extracted from an unlinked source snapshot. Select an existing scheme to preview the rule diff. For a new scheme, first create its complete reviewed intelligence package from Discovery Review.</p>
+              )}
               <div className="flex items-center gap-2 flex-wrap">
                 <select
                   aria-label="Select Target Scheme"

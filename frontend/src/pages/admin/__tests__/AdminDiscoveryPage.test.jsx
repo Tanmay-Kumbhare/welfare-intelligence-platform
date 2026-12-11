@@ -34,6 +34,8 @@ describe("AdminDiscoveryPage", () => {
     render(<MemoryRouter><AdminDiscoveryPage /></MemoryRouter>);
     expect(await screen.findByText("Kisan Support Yojana")).toBeInTheDocument();
     expect(screen.getByText(/POTENTIAL DUPLICATE/)).toBeInTheDocument();
+    expect(screen.getByText("1/1")).toBeInTheDocument();
+    expect(screen.getByText(/not visible to citizens until the administrator completes review and publication/i)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Snapshot" })).toHaveAttribute("href", "/admin/snapshots/snapshot-1");
     expect(screen.getByRole("link", { name: /Open scheme page/ })).toHaveAttribute("rel", "noopener noreferrer");
   });

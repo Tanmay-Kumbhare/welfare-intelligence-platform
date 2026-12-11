@@ -90,6 +90,7 @@ class RuleCandidateOut(BaseModel):
     candidate_id: uuid.UUID
     source_document_id: uuid.UUID
     scheme_id: uuid.UUID | None = None
+    source_discovery_candidate_id: uuid.UUID | None = None
     resource_id: uuid.UUID | None = None
 
     group_name: str

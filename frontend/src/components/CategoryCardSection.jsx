@@ -1,13 +1,9 @@
 import { useNavigate } from "react-router-dom";
 import {
-  GraduationCap,
-  BookOpen,
-  Tractor,
-  Users,
-  Accessibility,
   Layers,
   ArrowRight,
 } from "lucide-react";
+import { StudentSvg, BookSvg, CropSvg, SeniorSvg, PwdSvg } from "./icons/BrandIcons";
 import { useLanguage } from "../i18n/LanguageContext";
 import { countSchemesByCitizenType, countSchemesByLens } from "../utils/schemeInsights";
 
@@ -19,7 +15,7 @@ const CATEGORIES = [
     title: "College Student",
     description: "Higher education, scholarships & course assistance",
     image: "/College Students.webp",
-    icon: GraduationCap,
+    icon: StudentSvg,
     targetUrl: "/explore?discovery=STUDENT",
     filterKind: "persona",
     filterValue: "STUDENT",
@@ -31,7 +27,7 @@ const CATEGORIES = [
     title: "School Student",
     description: "School education, stipends & student welfare",
     image: "/School Student Image_1.webp",
-    icon: BookOpen,
+    icon: BookSvg,
     targetUrl: "/explore?discovery=STUDENT",
     filterKind: "persona",
     filterValue: "STUDENT",
@@ -43,7 +39,7 @@ const CATEGORIES = [
     title: "Farmer",
     description: "Agriculture, crop insurance & landholding support",
     image: "/Farmers.webp",
-    icon: Tractor,
+    icon: CropSvg,
     targetUrl: "/explore?discovery=FARMER",
     filterKind: "persona",
     filterValue: "FARMER",
@@ -55,7 +51,7 @@ const CATEGORIES = [
     title: "Senior Citizen / Pensioner",
     description: "Old age pension, financial security & assistance",
     image: "/pensioners.webp",
-    icon: Users,
+    icon: SeniorSvg,
     targetUrl: "/explore?discovery=SENIOR",
     filterKind: "persona",
     filterValue: "SENIOR",
@@ -67,7 +63,7 @@ const CATEGORIES = [
     title: "Divyang / PwD",
     description: "Disability assistance, aid & inclusive welfare",
     image: "/Divyang_new.webp",
-    icon: Accessibility,
+    icon: PwdSvg,
     targetUrl: "/explore?discovery=disability_status",
     filterKind: "lens",
     filterValue: "disability_status",
@@ -166,8 +162,8 @@ export default function CategoryCardSection({ schemes, schemesWithRules }) {
               {/* Content overlay */}
               <div className="relative z-10">
                 <div className="flex items-center justify-between gap-2 mb-2">
-                  <div className="inline-flex items-center justify-center h-8 w-8 rounded-full bg-accent-tint/20 backdrop-blur-sm border border-accent/40 text-amber-300">
-                    <Icon className="h-4.5 w-4.5" />
+                  <div className="inline-flex items-center justify-center h-9 w-9 rounded-full bg-white/95 text-[#0B2C52] shadow-sm border border-white/60">
+                    <Icon className="h-5 w-5" />
                   </div>
                   {count !== null && (
                     <span className="text-xs font-mono font-medium px-2 py-0.5 rounded bg-black/50 text-amber-200 border border-amber-400/30 backdrop-blur-sm">

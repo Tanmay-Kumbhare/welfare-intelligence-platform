@@ -238,6 +238,77 @@ export default function HomePage() {
         )}
       </div>
 
+      {/* WELFARE PILLARS & EMPOWERMENT SHOWCASE */}
+      <section className="mb-11">
+        <div className="grid md:grid-cols-3 gap-4">
+          <Card className="flex flex-col overflow-hidden p-0">
+            <div className="bg-white border-b border-line p-4 flex items-center justify-center h-44">
+              <img
+                src="/education-balance.webp"
+                alt={t("cat.EDUCATION", "Education")}
+                loading="lazy"
+                className="max-h-36 w-auto object-contain"
+              />
+            </div>
+            <div className="p-4 flex flex-col flex-1">
+              <h3 className="text-sm font-semibold text-ink mb-1">
+                {t("cat.EDUCATION", "Education & Scholarships")}
+              </h3>
+              <p className="text-xs text-ink-soft mb-3 flex-1">
+                {t("home.cat.college_student_desc", "Higher education, scholarships & course assistance")}
+              </p>
+              <Button to="/explore?category=EDUCATION" variant="ghost" size="sm" className="self-start px-0">
+                {t("home.cta_explore", "Explore Schemes")}
+              </Button>
+            </div>
+          </Card>
+
+          <Card className="flex flex-col overflow-hidden p-0">
+            <div className="bg-white border-b border-line p-4 flex items-center justify-center h-44">
+              <img
+                src="/welfare-pillars.webp"
+                alt={t("home.trust_title", "Official welfare coverage")}
+                loading="lazy"
+                className="max-h-36 w-full object-contain"
+              />
+            </div>
+            <div className="p-4 flex flex-col flex-1">
+              <h3 className="text-sm font-semibold text-ink mb-1">
+                {t("home.highlights_schemes_title", "Verified Welfare Schemes")}
+              </h3>
+              <p className="text-xs text-ink-soft mb-3 flex-1">
+                {t("home.cat.other_desc", "General welfare, employment, health & family support")}
+              </p>
+              <Button to="/explore" variant="ghost" size="sm" className="self-start px-0">
+                {t("home.view_all_schemes", "View all schemes")}
+              </Button>
+            </div>
+          </Card>
+
+          <Card className="flex flex-col overflow-hidden p-0">
+            <div className="bg-[#f8fafc] border-b border-line p-4 flex items-center justify-center h-44">
+              <img
+                src="/womens-spotlight.webp"
+                alt={t("ctype.women", "Women")}
+                loading="lazy"
+                className="max-h-36 w-auto object-contain"
+              />
+            </div>
+            <div className="p-4 flex flex-col flex-1">
+              <h3 className="text-sm font-semibold text-ink mb-1">
+                {t("ctype.women", "Women & Empowerment")}
+              </h3>
+              <p className="text-xs text-ink-soft mb-3 flex-1">
+                {t("ctype.women_blurb", "Schemes that consider gender and livelihood support")}
+              </p>
+              <Button to="/explore?lens=gender" variant="ghost" size="sm" className="self-start px-0">
+                {t("home.cta_explore", "Explore Schemes")}
+              </Button>
+            </div>
+          </Card>
+        </div>
+      </section>
+
       {/* HOW IT WORKS */}
       <div className="mb-11">
         <SectionHeader title={t("home.how_it_works")} />

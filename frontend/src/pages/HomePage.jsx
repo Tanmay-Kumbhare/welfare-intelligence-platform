@@ -120,6 +120,14 @@ export default function HomePage() {
           aria-label={t("home.highlights_title", "Platform Highlights")}
           className="lg:col-span-5 bg-paper-raised border border-line rounded-xl p-6 shadow-[0_1px_3px_rgba(15,30,54,0.04)]"
         >
+          <div className="mb-4 overflow-hidden rounded-lg bg-[#20a4e3] flex items-center justify-center">
+            <img
+              src="/education-spotlight.webp"
+              alt={t("home.hero_illustration_alt", "Education, scholarships, and welfare scheme intelligence")}
+              className="h-44 w-full object-contain"
+              loading="eager"
+            />
+          </div>
           <p className="text-xs font-semibold uppercase tracking-wider text-accent-ink mb-4">
             {t("home.highlights_title", "Platform Highlights")}
           </p>

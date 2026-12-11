@@ -22,6 +22,10 @@ export default function RuleDiffModal({ candidate, onPublished, onClose }) {
   const [schemes, setSchemes] = useState([]);
   const [assignSchemeId, setAssignSchemeId] = useState("");
   const [assignBusy, setAssignBusy] = useState(false);
+  const [creatingScheme, setCreatingScheme] = useState(false);
+  const [newSchemeName, setNewSchemeName] = useState(
+    candidate?.discovered_scheme_name || candidate?.source_name || ""
+  );
 
   const [changeSummary, setChangeSummary] = useState("");
   const [confirming, setConfirming] = useState(false);
@@ -44,6 +48,7 @@ export default function RuleDiffModal({ candidate, onPublished, onClose }) {
   useEffect(() => {
     if (!candidate) return;
     setLinkedSchemeId(candidate.scheme_id || "");
+    setNewSchemeName(candidate.discovered_scheme_name || candidate.source_name || "");
     if (candidate.scheme_id) {
       loadDiff();
     } else {
@@ -75,6 +80,34 @@ export default function RuleDiffModal({ candidate, onPublished, onClose }) {
       await loadDiff();
     } catch (err) {
       setDiffError(extractApiErrorMessage(err, "Failed to link target scheme."));
+    } finally {
+      setAssignBusy(false);
+    }
+  };
+
+  const handleCreateAndAssignScheme = async () => {
+    const trimmed = newSchemeName.trim();
+    if (!trimmed || !candidate) return;
+    setAssignBusy(true);
+    setDiffError("");
+    try {
+      const createdRes = await api.post("/admin/schemes", {
+        scheme_name: trimmed,
+        status: "ACTIVE",
+      });
+      const created = createdRes?.data;
+      if (!created?.scheme_id) {
+        throw new Error("Scheme creation did not return a scheme_id.");
+      }
+      setSchemes((prev) => [created, ...prev]);
+      await adminService.updateRuleCandidate(candidate.candidate_id, {
+        scheme_id: created.scheme_id,
+      });
+      setLinkedSchemeId(created.scheme_id);
+      setCreatingScheme(false);
+      await loadDiff();
+    } catch (err) {
+      setDiffError(extractApiErrorMessage(err, "Failed to create and link scheme."));
     } finally {
       setAssignBusy(false);
     }
@@ -177,7 +210,36 @@ export default function RuleDiffModal({ candidate, onPublished, onClose }) {
                 >
                   {assignBusy ? "Linking…" : "Assign Scheme & Load Diff"}
                 </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={assignBusy}
+                  onClick={() => setCreatingScheme((v) => !v)}
+                >
+                  {creatingScheme ? "Cancel" : "+ Create New Scheme"}
+                </Button>
               </div>
+              {creatingScheme && (
+                <div className="flex items-center gap-2 flex-wrap pt-2 border-t border-amber-200">
+                  <input
+                    type="text"
+                    aria-label="New Scheme Name"
+                    placeholder="Enter new scheme name…"
+                    className="text-xs border border-amber-400 rounded px-2.5 py-1.5 bg-white text-ink min-w-[240px]"
+                    value={newSchemeName}
+                    onChange={(e) => setNewSchemeName(e.target.value)}
+                    disabled={assignBusy}
+                  />
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={!newSchemeName.trim() || assignBusy}
+                    onClick={handleCreateAndAssignScheme}
+                  >
+                    {assignBusy ? "Creating…" : "Create, Assign & Load Diff"}
+                  </Button>
+                </div>
+              )}
             </div>
           )}
 

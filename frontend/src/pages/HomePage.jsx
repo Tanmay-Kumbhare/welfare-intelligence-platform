@@ -114,6 +114,25 @@ export default function HomePage() {
               {t("home.cta_explore")}
             </Button>
           </div>
+          <div className="mt-5 flex items-center gap-3">
+            <div className="flex -space-x-2 shrink-0">
+              <img
+                src="/schoolgirl.webp"
+                alt=""
+                aria-hidden="true"
+                className="h-9 w-9 rounded-full object-cover ring-2 ring-paper border border-line"
+              />
+              <img
+                src="/schoolboy.webp"
+                alt=""
+                aria-hidden="true"
+                className="h-9 w-9 rounded-full object-cover ring-2 ring-paper border border-line"
+              />
+            </div>
+            <p className="text-xs text-ink-soft mb-0">
+              {t("home.highlights_schemes_desc", "Central and state schemes checked against stored rules.")}
+            </p>
+          </div>
         </div>
 
         <aside

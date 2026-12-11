@@ -9,7 +9,7 @@ from typing import Any, Optional, Sequence  # noqa: F401  (Any used in _sync_and
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.cache import cache, citizen_key, invalidate_citizen
+from app.cache import cache, citizen_key, defer_recommendations_invalidation, invalidate_citizen
 from app.models.citizen import CitizenMaster
 from app.models.education_record import EducationRecord
 from app.repositories.citizen_repository import CitizenRepository
@@ -143,6 +143,7 @@ class CitizenService:
             existing = await self.repo.get_by_owning_user(user_id)
             if existing:
                 updated = await self.repo.update_for_user(user_id, data.model_dump())
+                defer_recommendations_invalidation(self.db, existing.citizen_id)
                 return _to_response(updated or existing)
             created = await self.repo.create_for_user(user_id, data.model_dump())
         else:
@@ -190,6 +191,7 @@ class CitizenService:
             await invalidate_citizen(citizen_id)
         else:
             await self._sync_and_invalidate(citizen_id)
+        defer_recommendations_invalidation(self.db, citizen_id)
         fresh = await self.repo.get_by_id(citizen_id)
         return _to_response(fresh or citizen)
 
@@ -224,6 +226,7 @@ class CitizenService:
             await invalidate_citizen(citizen_id)
         else:
             await self._sync_and_invalidate(citizen_id)
+        defer_recommendations_invalidation(self.db, citizen_id)
         return EducationRecordResponse.model_validate(record)
 
     async def update_education_record(
@@ -240,6 +243,7 @@ class CitizenService:
             await invalidate_citizen(citizen_id)
         else:
             await self._sync_and_invalidate(citizen_id)
+        defer_recommendations_invalidation(self.db, citizen_id)
         return EducationRecordResponse.model_validate(record)
 
     async def delete_education_record(
@@ -251,6 +255,7 @@ class CitizenService:
                 await invalidate_citizen(citizen_id)
             else:
                 await self._sync_and_invalidate(citizen_id)
+            defer_recommendations_invalidation(self.db, citizen_id)
         return success
 
     async def _sync_and_invalidate(self, citizen_id: uuid.UUID) -> dict[str, Any]:

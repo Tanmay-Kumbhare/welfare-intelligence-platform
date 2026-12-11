@@ -27,6 +27,7 @@ from typing import Any, Iterable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.cache import defer_admin_stats_invalidation
 from app.models.admin_audit import AdminAuditLog
 from app.models.auth import UserAccount
 from app.models.form import FormQuestion
@@ -178,6 +179,12 @@ def source_document_state(
         scheme_id=_uuid_str(document.scheme_id),
         document_name=document.document_name,
         document_url=document.document_url,
+        language=document.language,
+        detected_language=document.detected_language,
+        language_detection_method=document.language_detection_method,
+        language_confidence=document.language_confidence,
+        language_overridden=document.language_overridden,
+        translation_status=document.translation_status,
         version=document.version,
         content_hash=document.content_hash,
         processing_status=document.processing_status,
@@ -235,6 +242,35 @@ def citizen_verification_state(citizen: Any) -> dict[str, Any] | None:
     )
 
 
+def _safe_fact_attr(fact: Any, name: str) -> Any:
+    """Read an attribute without triggering lazy/expired IO on an AsyncSession."""
+    try:
+        from sqlalchemy import inspect as sa_inspect
+
+        state = sa_inspect(fact)
+        if name in state.unloaded:
+            return None
+    except Exception:
+        pass
+    return getattr(fact, name, None)
+
+
+def profile_fact_state(fact: Any) -> dict[str, Any] | None:
+    if fact is None:
+        return None
+    return _row(
+        fact_id=_uuid_str(_safe_fact_attr(fact, "fact_id")),
+        citizen_id=_uuid_str(_safe_fact_attr(fact, "citizen_id")),
+        fact_code=_safe_fact_attr(fact, "fact_code"),
+        fact_value=_clip(_safe_fact_attr(fact, "fact_value")),
+        data_type=_safe_fact_attr(fact, "data_type"),
+        source=_safe_fact_attr(fact, "source"),
+        verified=_safe_fact_attr(fact, "verified"),
+        verification_status=_safe_fact_attr(fact, "verification_status"),
+        updated_at=_iso(_safe_fact_attr(fact, "updated_at")),
+    )
+
+
 def form_question_state(question: FormQuestion | None) -> dict[str, Any] | None:
     if question is None:
         return None
@@ -286,4 +322,5 @@ class AdminAuditService:
         # Flush only: the request transaction owns the commit. A failure here
         # rolls back the mutation too, which is the intended coupling.
         await self.db.flush()
+        defer_admin_stats_invalidation(self.db)
         return entry

@@ -10,6 +10,7 @@ import { GoogleIcon, DigiLockerIcon } from "../../components/auth/AuthIcons";
 import { useLanguage } from "../../i18n/LanguageContext";
 import { valueLabel } from "../../utils/ruleFormat";
 import { authService } from "../../services/api";
+import { useAuth } from "../../context/AuthContext";
 import { saveToken, saveUser } from "../../services/auth";
 import {
   buildFullName,
@@ -28,6 +29,7 @@ import {
 export default function RegisterPage() {
   const { t } = useLanguage();
   const navigate = useNavigate();
+  const auth = useAuth();
   const [form, setForm] = useState({
     // Name parts — composed into full_name before sending to the API.
     firstName: "",
@@ -181,8 +183,16 @@ export default function RegisterPage() {
       });
 
       const { token, user_id, email: loggedInEmail, roles } = response.data;
-      saveToken(token);
-      saveUser({ user_id, email: loggedInEmail, roles: roles || [] });
+      if (auth) {
+        auth.setAuthenticatedSession(token, {
+          user_id,
+          email: loggedInEmail,
+          roles: roles || [],
+        });
+      } else {
+        saveToken(token);
+        saveUser({ user_id, email: loggedInEmail, roles: roles || [] });
+      }
       navigate("/profile");
       return;
     } catch (requestError) {

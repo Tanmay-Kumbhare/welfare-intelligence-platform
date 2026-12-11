@@ -1,5 +1,5 @@
 import { NavLink, Outlet, Link as RouterLink, useNavigate } from "react-router-dom";
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import {
   LayoutDashboard,
   Users,
@@ -15,6 +15,9 @@ import {
   ListChecks,
 } from "lucide-react";
 import AdminGate from "../../components/auth/AdminGate";
+import LazyRouteBoundary from "../../components/ui/LazyRouteBoundary";
+import { LoadingState } from "../../components/ui/StatusStates";
+import { useAuth } from "../../context/AuthContext";
 import LanguageSelector from "../../components/layout/LanguageSelector";
 import { useLanguage } from "../../i18n/LanguageContext";
 import { getUser, clearAuth } from "../../services/auth";
@@ -49,7 +52,8 @@ function adminNavClasses({ isActive }) {
 export default function AdminLayout() {
   const { t } = useLanguage();
   const navigate = useNavigate();
-  const user = getUser();
+  const auth = useAuth();
+  const user = auth ? auth.user : getUser();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef(null);
 
@@ -74,9 +78,13 @@ export default function AdminLayout() {
   const handleLogout = async () => {
     setMenuOpen(false);
     try {
-      await authService.logout().catch(() => {});
+      if (auth) {
+        await auth.logout();
+      } else {
+        await authService.logout().catch(() => {});
+        clearAuth();
+      }
     } finally {
-      clearAuth();
       navigate("/login");
     }
   };
@@ -183,7 +191,11 @@ export default function AdminLayout() {
             </nav>
           </aside>
           <main className="flex-1 min-w-0">
-            <Outlet />
+            <LazyRouteBoundary>
+              <Suspense fallback={<LoadingState label="Loading admin section…" />}>
+                <Outlet />
+              </Suspense>
+            </LazyRouteBoundary>
           </main>
         </div>
 

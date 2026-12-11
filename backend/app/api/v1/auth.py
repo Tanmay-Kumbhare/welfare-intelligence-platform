@@ -27,7 +27,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel, EmailStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import _extract_bearer_token, get_current_user
+from app.api.deps import _extract_bearer_token, get_current_user_light
 from app.auth.oauth import (
     OAuthConfigurationError,
     OAuthVerificationError,
@@ -44,7 +44,8 @@ from app.auth.oauth import (
     store_pkce_verifier,
     verify_oauth_state,
 )
-from app.database import get_db
+from app.cache import defer_admin_stats_invalidation
+from app.database import get_db, release_read_only_session
 from app.models.auth import UserAccount
 from app.schemas.citizen import CitizenCreate
 from app.services.auth_service import (
@@ -129,6 +130,7 @@ async def register(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
     user, token, roles = await service.login(body.email, body.password)
+    defer_admin_stats_invalidation(db)
     return TokenResponse(
         token=token,
         user_id=user.user_id,
@@ -214,6 +216,7 @@ async def google_callback(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
     roles = await service.get_roles_for_user(user)
+    defer_admin_stats_invalidation(db)
     return TokenResponse(
         token=token,
         user_id=user.user_id,
@@ -293,6 +296,7 @@ async def digilocker_callback(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
     roles = await service.get_roles_for_user(user)
+    defer_admin_stats_invalidation(db)
     return TokenResponse(
         token=token,
         user_id=user.user_id,
@@ -307,19 +311,21 @@ async def digilocker_callback(
 
 @router.get("/me", response_model=MeResponse)
 async def me(
-    current_user: UserAccount = Depends(get_current_user),
+    current_user: UserAccount = Depends(get_current_user_light),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Return identity and linked citizen profile of the authenticated user."""
     service = AuthService(db)
     citizen = await service.get_citizen_for_user(current_user)
-    return MeResponse(
+    res = MeResponse(
         user_id=current_user.user_id,
         email=current_user.email,
         full_name=current_user.full_name,
         citizen_id=citizen.citizen_id if citizen is not None else None,
         citizen_name=citizen.full_name if citizen is not None else None,
     )
+    await release_read_only_session(db)
+    return res
 
 
 @router.post("/logout", response_model=None)

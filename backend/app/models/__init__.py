@@ -69,6 +69,28 @@ from app.models.scheme_rule_version import (
     SchemeRuleVersion,
 )
 
+# Batch 3A: metadata and required-document candidates
+from app.models.scheme_metadata_candidate import (
+    APPLICATION_MODES,
+    DOCUMENT_REQUIREMENT_LEVELS,
+    METADATA_EXTRACTION_METHODS,
+    SchemeDocumentCandidate,
+    SchemeMetadataCandidate,
+)
+
+# Batch 4A: scheme candidate linking and unified review bundles
+from app.models.scheme_candidate_bundle import (
+    UNIFIED_REVIEW_STATUSES,
+    SchemeCandidateBundle,
+)
+
+# Batch 4B: coordinated scheme publication versions
+from app.models.scheme_publication_version import (
+    PUBLICATION_MODES,
+    PUBLICATION_STATUSES,
+    SchemePublicationVersion,
+)
+
 # RAG Chatbot chunks
 from app.models.rag import RagDocumentChunk
 
@@ -136,4 +158,17 @@ __all__ = [
     # Phase 3D: scheme rule versions
     "SchemeRuleVersion",
     "RULE_VERSION_STATUSES",
+    # Batch 3A: metadata and required-document candidates
+    "APPLICATION_MODES",
+    "DOCUMENT_REQUIREMENT_LEVELS",
+    "METADATA_EXTRACTION_METHODS",
+    "SchemeDocumentCandidate",
+    "SchemeMetadataCandidate",
+    # Batch 4A: scheme candidate linking and unified review bundles
+    "SchemeCandidateBundle",
+    "UNIFIED_REVIEW_STATUSES",
+    # Batch 4B: coordinated scheme publication versions
+    "SchemePublicationVersion",
+    "PUBLICATION_STATUSES",
+    "PUBLICATION_MODES",
 ]

@@ -48,7 +48,7 @@ class CitizenDocument(Base):
         DateTime(timezone=True), nullable=True
     )
 
-    # Phase 3: Structured Data Extraction fields
+    # Structured data extraction fields
     # NOT_PROCESSED | PROCESSING | COMPLETED | FAILED
     extracted_data: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     extraction_status: Mapped[str] = mapped_column(
@@ -59,7 +59,7 @@ class CitizenDocument(Base):
         DateTime(timezone=True), nullable=True
     )
 
-    # Phase 3: Profile Comparison fields
+    # Profile comparison fields
     # NOT_PROCESSED | COMPLETED | FAILED
     comparison_data: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     comparison_status: Mapped[str] = mapped_column(

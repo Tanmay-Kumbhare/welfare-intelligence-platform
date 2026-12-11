@@ -74,6 +74,7 @@ class ProfileFact(Base):
             unique=True,
             postgresql_where=text("effective_until IS NULL"),
         ),
+        Index("ix_profile_fact_verification_status", "verification_status"),
     )
 
     fact_id: Mapped[uuid.UUID] = mapped_column(
@@ -122,9 +123,10 @@ class ProfileFact(Base):
 
 
 class ProfileFactProvenance(Base):
-    """Where a profile fact came from, with optional document linkage and full audit history."""
+    """Where a profile fact came from, with optional document linkage and audit history."""
 
     __tablename__ = "tbl_profile_fact_provenance"
+    __table_args__ = (Index("ix_fact_provenance_document", "document_id"),)
 
     provenance_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -143,19 +145,19 @@ class ProfileFactProvenance(Base):
     # Verbatim excerpt the value was taken from (for explainability).
     source_text: Mapped[str | None] = mapped_column(Text)
     # Optional links into the evidence chain.
-    document_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
+    document_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     form_answer_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("tbl_form_answer.answer_id", ondelete="SET NULL"),
     )
     # USER_PROVIDED | DOCUMENT_EXTRACTED | PENDING_REVIEW | VERIFIED | REJECTED
-    verification_status: Mapped[str] = mapped_column(String(30), default="PENDING")
+    verification_status: Mapped[str] = mapped_column(String(20), default="PENDING")
     verification_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         nullable=False, server_default=func.now()
     )
 
-    # Audit & change tracking (Phase 4)
+    # Audit & change tracking
     previous_value: Mapped[str | None] = mapped_column(Text, nullable=True)
     new_value: Mapped[str | None] = mapped_column(Text, nullable=True)
     action_performed: Mapped[str | None] = mapped_column(String(50), nullable=True)

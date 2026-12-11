@@ -27,14 +27,12 @@ def _extract_bearer_token(authorization: str | None) -> str | None:
     return trimmed
 
 
-async def get_current_user(
-    authorization: str | None = Header(None, description="Bearer <session_token>"),
-    db: AsyncSession = Depends(get_db),
+async def _resolve_current_user(
+    authorization: str | None,
+    db: AsyncSession,
+    *,
+    load_roles: bool,
 ) -> UserAccount:
-    """
-    Standard dependency resolving the authenticated UserAccount from the session token.
-    Raises 401 if missing, invalid, or expired.
-    """
     token = _extract_bearer_token(authorization)
     if not token:
         raise HTTPException(
@@ -45,7 +43,7 @@ async def get_current_user(
 
     service = AuthService(db)
     try:
-        user = await service.get_authenticated_user(token)
+        user = await service.get_authenticated_user(token, load_roles=load_roles)
     except (UnauthorizedError, SessionExpiredError) as exc:
         raise HTTPException(
             status_code=exc.status_code,
@@ -54,6 +52,28 @@ async def get_current_user(
         )
 
     return user
+
+
+async def get_current_user(
+    authorization: str | None = Header(None, description="Bearer <session_token>"),
+    db: AsyncSession = Depends(get_db),
+) -> UserAccount:
+    """
+    Standard dependency resolving the authenticated UserAccount from the session token.
+    Raises 401 if missing, invalid, or expired.
+    """
+    return await _resolve_current_user(authorization, db, load_roles=True)
+
+
+async def get_current_user_light(
+    authorization: str | None = Header(None, description="Bearer <session_token>"),
+    db: AsyncSession = Depends(get_db),
+) -> UserAccount:
+    """
+    Lightweight dependency resolving UserAccount without eagerly loading roles.
+    For identity endpoints (e.g., GET /auth/me) that do not inspect roles.
+    """
+    return await _resolve_current_user(authorization, db, load_roles=False)
 
 
 async def get_current_user_optional(

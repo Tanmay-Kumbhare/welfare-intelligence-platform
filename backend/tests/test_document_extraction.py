@@ -42,7 +42,7 @@ from app.models.auth import UserAccount
 from app.models.citizen import CitizenMaster, FinancialProfile, LocationProfile
 from app.models.document import CitizenDocument
 from app.services.document_comparison_service import DocumentComparisonService, FieldComparison, ComparisonReport
-from app.services.document_extraction_service import DocumentExtractionService
+from app.services.citizen_document_extraction_service import DocumentExtractionService
 
 
 # ===========================================================================
@@ -703,6 +703,10 @@ async def test_extract_document_data_endpoint():
     )
 
     db_mock = AsyncMock()
+    db_mock.add = MagicMock()
+    mock_res = MagicMock()
+    mock_res.scalars.return_value.all.return_value = []
+    db_mock.execute.return_value = mock_res
 
     with patch("app.api.v1.documents.require_same_citizen", new=AsyncMock()):
         with patch("app.api.v1.documents.DocumentService") as mock_doc_svc_cls:
@@ -718,6 +722,48 @@ async def test_extract_document_data_endpoint():
             assert doc.extraction_status == "COMPLETED"
             assert doc.extracted_data is not None
             assert db_mock.commit.called
+
+
+@pytest.mark.asyncio
+async def test_extract_document_data_rolls_back_on_fact_integration_failure():
+    """POST /documents/{document_id}/extract rolls back failed fact integration cleanly."""
+    citizen_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+    user = UserAccount(user_id=uuid.uuid4(), email="citizen@test.org")
+
+    doc = CitizenDocument(
+        document_id=doc_id,
+        citizen_id=citizen_id,
+        requirement_type="AADHAAR_CARD",
+        original_filename="aadhaar.pdf",
+        content_type="application/pdf",
+        file_size=1024,
+        storage_path="docs/aadhaar.pdf",
+        ocr_status="COMPLETED",
+        extracted_text="Name: Aarav Sharma\nDOB: 14/08/2004\nGender: Male",
+        extraction_status="NOT_PROCESSED",
+        validation_status="VALID",
+    )
+
+    db_mock = AsyncMock()
+    db_mock.add = MagicMock()
+
+    with patch("app.api.v1.documents.require_same_citizen", new=AsyncMock()):
+        with patch("app.api.v1.documents.DocumentService") as mock_doc_svc_cls:
+            mock_doc_svc = MagicMock()
+            mock_doc_svc.get_document = AsyncMock(return_value=doc)
+            mock_doc_svc_cls.return_value = mock_doc_svc
+            with patch(
+                "app.api.v1.documents.DocumentProvenanceService.integrate_document_facts",
+                new=AsyncMock(side_effect=RuntimeError("DB flush error")),
+            ):
+                response = await extract_document_data(document_id=doc_id, db=db_mock, user=user)
+
+    assert response["extraction_status"] == "COMPLETED"
+    assert response["fact_integration"] == {"error": "Profile fact integration failed"}
+    assert "DB flush error" not in str(response["fact_integration"])
+    assert db_mock.commit.await_count == 2
+    db_mock.rollback.assert_awaited_once()
 
 
 # ===========================================================================
@@ -809,6 +855,10 @@ async def test_non_destructive_guarantee_validation_status_preserved():
     )
 
     db_mock = AsyncMock()
+    db_mock.add = MagicMock()
+    mock_res = MagicMock()
+    mock_res.scalars.return_value.all.return_value = []
+    db_mock.execute.return_value = mock_res
 
     with patch("app.api.v1.documents.require_same_citizen", new=AsyncMock()):
         with patch("app.api.v1.documents.DocumentService") as mock_doc_svc_cls:

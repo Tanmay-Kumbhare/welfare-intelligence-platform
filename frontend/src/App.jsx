@@ -1,20 +1,25 @@
 import { lazy, Suspense } from "react";
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
+import { AuthProvider } from "./context/AuthContext";
 import { LanguageProvider } from "./i18n/LanguageContext";
 import Layout from "./components/layout/Layout";
 import AuthLayout from "./components/auth/AuthLayout";
-import ChatWidget from "./components/chat/ChatWidget";
-import HomePage from "./pages/HomePage";
-import DashboardPage from "./pages/DashboardPage";
-import CheckEligibilityPage from "./pages/CheckEligibilityPage";
-import ProfilePage from "./pages/ProfilePage";
-import LoginPage from "./pages/auth/LoginPage";
-import RegisterPage from "./pages/auth/RegisterPage";
-import OAuthCallbackPage from "./pages/auth/OAuthCallbackPage";
-import ProfileCompletionGate from "./pages/auth/ProfileCompletionGate";
-import NotFoundPage from "./pages/NotFoundPage";
+import LazyRouteBoundary from "./components/ui/LazyRouteBoundary";
+import { LoadingState } from "./components/ui/StatusStates";
 
-// Route-level lazy loading for secondary citizen pages & admin portal
+// Route-level lazy loading: keep initial entry limited to shell + router + auth context.
+// Citizen routes and admin portal are split into separate on-demand chunks.
+const ChatWidget = lazy(() => import("./components/chat/ChatWidget"));
+const HomePage = lazy(() => import("./pages/HomePage"));
+const DashboardPage = lazy(() => import("./pages/DashboardPage"));
+const CheckEligibilityPage = lazy(() => import("./pages/CheckEligibilityPage"));
+const ProfilePage = lazy(() => import("./pages/ProfilePage"));
+const LoginPage = lazy(() => import("./pages/auth/LoginPage"));
+const RegisterPage = lazy(() => import("./pages/auth/RegisterPage"));
+const OAuthCallbackPage = lazy(() => import("./pages/auth/OAuthCallbackPage"));
+const ProfileCompletionGate = lazy(() => import("./pages/auth/ProfileCompletionGate"));
+const NotFoundPage = lazy(() => import("./pages/NotFoundPage"));
+
 const SchemeDetailPage = lazy(() => import("./pages/SchemeDetailPage"));
 const ExplorePage = lazy(() => import("./pages/ExplorePage"));
 const ResultsPage = lazy(() => import("./pages/ResultsPage"));
@@ -42,8 +47,8 @@ const AdminRuleCandidatesPage = lazy(() => import("./pages/admin/AdminRuleCandid
 
 function RouteLoader() {
   return (
-    <div className="flex items-center justify-center min-h-[50vh]">
-      <div className="text-sm text-slate-500 animate-pulse">Loading…</div>
+    <div className="min-h-[50vh] flex items-center justify-center">
+      <LoadingState label="Loading page…" />
     </div>
   );
 }
@@ -65,15 +70,17 @@ function SchemesRedirect() {
 
 function App() {
   return (
-    <LanguageProvider>
-      <BrowserRouter>
-        <Suspense fallback={<RouteLoader />}>
-          <Routes>
-            {/* Citizen area: shared Layout with the citizen Header/Footer. */}
-            <Route element={<Layout />}>
-              <Route path="/login" element={<LoginPage />} />
-              <Route path="/register" element={<RegisterPage />} />
-              <Route path="/auth/callback" element={<OAuthCallbackPage />} />
+    <AuthProvider>
+      <LanguageProvider>
+        <BrowserRouter>
+          <LazyRouteBoundary>
+            <Suspense fallback={<RouteLoader />}>
+              <Routes>
+                {/* Citizen area: shared Layout with the citizen Header/Footer. */}
+                <Route element={<Layout />}>
+                  <Route path="/login" element={<LoginPage />} />
+                  <Route path="/register" element={<RegisterPage />} />
+                  <Route path="/auth/callback" element={<OAuthCallbackPage />} />
 
               <Route path="/" element={<HomePage />} />
 
@@ -113,11 +120,15 @@ function App() {
           </Route>
 
           <Route path="*" element={<NotFoundPage />} />
-        </Routes>
-      </Suspense>
-      <ChatWidget />
-      </BrowserRouter>
-    </LanguageProvider>
+              </Routes>
+            </Suspense>
+          </LazyRouteBoundary>
+          <Suspense fallback={null}>
+            <ChatWidget />
+          </Suspense>
+        </BrowserRouter>
+      </LanguageProvider>
+    </AuthProvider>
   );
 }
 

@@ -17,6 +17,7 @@ values still change only through the reviewed ingestion workflow.
 from __future__ import annotations
 
 import html as html_module
+import json
 import re
 import uuid
 from datetime import datetime, timezone
@@ -37,14 +38,39 @@ from app.models.scheme_source import (
 # Sentences longer than this are split-fragments or page noise; cap them so
 # the provenance viewer shows quotable text, not concatenated paragraphs.
 _MAX_SENTENCE_CHARS = 600
-_MIN_SENTENCE_CHARS = 20
+_MIN_SENTENCE_CHARS = 12
 
-_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(])")
+_DOT_PLACEHOLDER = "\uE000"
+_ABBREV_DOT_RE = re.compile(
+    r"(?:(?<=^)|(?<=[\s(\"'/]))"
+    r"(Rs|Dr|Mr|Mrs|Ms|Prof|Sr|Jr|Smt|Shri|Kum|Hon|No|Nos|Sec|Fig|Ref|Approx|Govt|Dept|e\.g|i\.e"
+    r"|रु|क्र|डॉ|सौ|कु|प्रा|दि|उदा|ता|जि|पृ|स्व|मा|सं|अनु)\.",
+    re.IGNORECASE,
+)
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?।॥])\s+(?=[^\s])")
 _TAG_RE = re.compile(r"<[^>]+>")
+_BLOCK_BREAK_RE = re.compile(
+    r"</?(?:p|div|li|tr|br|h[1-6]|ul|ol|dl|section|article|header|footer|blockquote)\b[^>]*>",
+    re.IGNORECASE,
+)
+_CELL_SEP_RE = re.compile(r"</(?:t[dh]|dt)\s*>", re.IGNORECASE)
 _SCRIPT_RE = re.compile(
-    r"<(script|style|noscript)[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL
+    r"<(script|style|noscript|svg)[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL
+)
+_NEXT_DATA_RE = re.compile(
+    r"<script[^>]*id=[\"']__NEXT_DATA__[\"'][^>]*>(.*?)</script>",
+    re.IGNORECASE | re.DOTALL,
+)
+_JSON_LD_RE = re.compile(
+    r"<script[^>]*type=[\"']application/ld\+json[\"'][^>]*>(.*?)</script>",
+    re.IGNORECASE | re.DOTALL,
 )
 _WS_RE = re.compile(r"\s+")
+_HWS_RE = re.compile(r"[ \t]+")
+_BULLET_START_RE = re.compile(
+    r"^(?:[\u2022\u25cf\u25cb\uf0b7\uf0d8\-\*•►]|(?:\(?\d{1,2}[.)])|(?:[ivxlcdm]{1,4}[.)])|(?:\[[Pp]age\s+\d+\])|(?:===+\s*Page\s+\d+))\s+"
+)
+_SENTENCE_END_CHARS = (".", "!", "?", "।", "॥", ":")
 
 
 class ProvenanceError(Exception):
@@ -57,33 +83,203 @@ class ProvenanceError(Exception):
             self.message = message
 
 
-def extract_sentences(raw_html: str) -> list[str]:
-    """Deterministic HTML → sentence list. No NLP: strip scripts/styles/tags,
-    unescape entities, split on sentence boundaries. Same input always
-    yields the same sentences — the citation must be reproducible."""
-    text = _SCRIPT_RE.sub(" ", raw_html)
-    text = _TAG_RE.sub(" ", text)
-    text = html_module.unescape(text)
-    text = _WS_RE.sub(" ", text)
+def _walk_json_strings(node: Any, collected: list[str]) -> None:
+    if isinstance(node, str):
+        cleaned = _TAG_RE.sub(" ", node)
+        cleaned = html_module.unescape(cleaned)
+        cleaned = _WS_RE.sub(" ", cleaned).strip()
+        if len(cleaned) >= _MIN_SENTENCE_CHARS and not cleaned.startswith(("http://", "https://", "/")):
+            collected.append(cleaned)
+    elif isinstance(node, dict):
+        for k, v in node.items():
+            if str(k).lower() in ("slug", "id", "_id", "__typename", "token", "buildid", "@context"):
+                continue
+            _walk_json_strings(v, collected)
+    elif isinstance(node, list):
+        for item in node:
+            _walk_json_strings(item, collected)
 
-    sentences: list[str] = []
-    for chunk in _SENTENCE_SPLIT.split(text):
-        chunk = chunk.strip()
+
+def _extract_next_data_strings(raw_html: str) -> list[str]:
+    """Extract readable scheme/eligibility text from __NEXT_DATA__ and JSON-LD."""
+    collected: list[str] = []
+    match = _NEXT_DATA_RE.search(raw_html)
+    if match:
+        try:
+            payload = json.loads(match.group(1))
+            page_props = payload.get("props", {}).get("pageProps")
+            if page_props:
+                _walk_json_strings(page_props, collected)
+        except Exception:
+            pass
+    for ld_match in _JSON_LD_RE.finditer(raw_html):
+        try:
+            payload = json.loads(ld_match.group(1))
+            _walk_json_strings(payload, collected)
+        except Exception:
+            pass
+    return collected
+
+
+def _append_chunked_sentences(out: list[str], seen: set[str], raw_line: str) -> None:
+    line = _WS_RE.sub(" ", raw_line).strip()
+    if len(line) < _MIN_SENTENCE_CHARS:
+        return
+    masked = _ABBREV_DOT_RE.sub(lambda m: f"{m.group(1)}{_DOT_PLACEHOLDER}", line)
+    for chunk in _SENTENCE_SPLIT.split(masked):
+        chunk = chunk.replace(_DOT_PLACEHOLDER, ".").strip()
         if len(chunk) < _MIN_SENTENCE_CHARS:
             continue
         if len(chunk) > _MAX_SENTENCE_CHARS:
-            # Keep long lead-ins quotable: hard-truncate at a word boundary.
+            subparts = [p.strip() for p in re.split(r"\s*;\s+", chunk) if len(p.strip()) >= _MIN_SENTENCE_CHARS]
+            if len(subparts) > 1:
+                for sub in subparts:
+                    _append_chunked_sentences(out, seen, sub)
+                continue
             cut = chunk.rfind(" ", 0, _MAX_SENTENCE_CHARS)
             chunk = chunk[: cut if cut > _MIN_SENTENCE_CHARS else _MAX_SENTENCE_CHARS].rstrip()
-        sentences.append(chunk)
+        sig = chunk.lower()
+        if sig not in seen:
+            seen.add(sig)
+            out.append(chunk)
+
+
+def _merge_pdf_wrapped_lines(lines: list[str]) -> list[str]:
+    """Rejoin soft line-wraps in PDF/plain text while preserving headings, tables & bullets."""
+    paragraphs: list[str] = []
+    buf: list[str] = []
+
+    def _flush() -> None:
+        if buf:
+            paragraphs.append(" ".join(buf))
+            buf.clear()
+
+    for raw in lines:
+        line = _HWS_RE.sub(" ", raw).strip()
+        if not line:
+            if len(buf) == 1 and buf[0].endswith(":") and len(buf[0]) <= 65:
+                continue
+            _flush()
+            continue
+        if (line.startswith("[Page ") and line.endswith("]")) or (
+            line.startswith("=== Page ") and line.endswith(" ===")
+        ):
+            _flush()
+            continue
+        if line.startswith("[Table Row] "):
+            _flush()
+            row_body = line[len("[Table Row] "):]
+            cells = [c.strip() for c in row_body.split(" | ") if c.strip()]
+            if len(cells) == 2 and ":" not in cells[0]:
+                paragraphs.append(f"{cells[0]}: {cells[1]}")
+            elif all(":" in c for c in cells):
+                paragraphs.extend(cells)
+            elif cells:
+                paragraphs.append(" — ".join(cells))
+            continue
+        if _BULLET_START_RE.match(line):
+            _flush()
+            buf.append(line)
+            continue
+        if not buf:
+            buf.append(line)
+        else:
+            prev = buf[-1]
+            is_short_colon_label = prev.endswith(":") and len(prev) <= 65
+            if (
+                prev.endswith(_SENTENCE_END_CHARS)
+                and not is_short_colon_label
+                and not (prev.endswith(".") and _ABBREV_DOT_RE.search(prev))
+            ):
+                _flush()
+                buf.append(line)
+            else:
+                buf.append(line)
+    _flush()
+    return paragraphs
+
+
+def extract_sentences(raw_html: str) -> list[str]:
+    """Deterministic HTML / plain-text / PDF text -> sentence list.
+
+    Decodes legacy C-DAC ISM / DV-TTYogesh glyphs to Unicode Devanagari,
+    normalizes HTML tables via extract_structured_html (or fallback table-row
+    preservation), preserves PDF paragraph/colon-label boundaries, and splits
+    cleanly on English (.!?) and Devanagari danda (। ॥) punctuation.
+    """
+    from app.services.multilingual_nlp_service import sanitize_extracted_text
+
+    if not raw_html or not raw_html.strip():
+        return []
+
+    raw_clean = sanitize_extracted_text(raw_html)
+    extra_blocks: list[str] = []
+    sentences: list[str] = []
+    seen: set[str] = set()
+
+    is_html = "<" in raw_clean and bool(
+        re.search(r"</?(?:html|body|div|p|li|tr|br|span|script|h[1-6])\b", raw_clean, re.IGNORECASE)
+    )
+
+    if is_html:
+        extra_blocks = _extract_next_data_strings(raw_clean)
+        used_structured = False
+        try:
+            from app.services.document_extraction_service import (
+                DocumentExtractionError,
+                extract_structured_html,
+            )
+
+            structured = sanitize_extracted_text(extract_structured_html(raw_clean))
+            for para in _merge_pdf_wrapped_lines(structured.splitlines()):
+                _append_chunked_sentences(sentences, seen, para)
+            used_structured = bool(sentences)
+        except DocumentExtractionError:
+            used_structured = False
+
+        if not used_structured:
+            text = _SCRIPT_RE.sub("\n", raw_clean)
+            text = _WS_RE.sub(" ", text)
+            text = _CELL_SEP_RE.sub(": ", text)
+            text = re.sub(r"</dd\s*>", "\n", text, flags=re.IGNORECASE)
+            text = _BLOCK_BREAK_RE.sub("\n", text)
+            text = _TAG_RE.sub(" ", text)
+            text = html_module.unescape(text)
+            text = re.sub(r":\s*:", ":", text)
+            for line in text.splitlines():
+                line = _HWS_RE.sub(" ", line).strip()
+                if line:
+                    _append_chunked_sentences(sentences, seen, line)
+    else:
+        for para in _merge_pdf_wrapped_lines(raw_clean.splitlines()):
+            _append_chunked_sentences(sentences, seen, para)
+
+    for block in extra_blocks:
+        _append_chunked_sentences(sentences, seen, block)
+
     return sentences
+
+
+def is_spa_error_shell(raw_text: str, sentences: Sequence[str]) -> bool:
+    """Detect client-side rendered portals that returned only a shell/error notice."""
+    joined = " ".join(sentences).lower()
+    if "something went wrong" in joined and len(sentences) <= 12:
+        return True
+    if "enable javascript" in joined and len(sentences) <= 12:
+        return True
+    if "<html" in (raw_text or "").lower() and len(sentences) <= 5 and "__next_data__" in (raw_text or "").lower():
+        if not _extract_next_data_strings(raw_text):
+            return True
+    return False
 
 
 async def ensure_extracted_content(
     db: AsyncSession, document: SchemeSourceDocument, raw_content: str
 ) -> SchemeSourceContent:
-    """Create (or reuse) the EXTRACTED_TEXT variant of a document's RAW
+    """Create (or upgrade/reuse) the EXTRACTED_TEXT variant of a document's RAW
     content. Idempotent per (document, content_type, language)."""
+    from app.services.multilingual_nlp_service import decode_legacy_ism_text
+
     existing = await db.execute(
         select(SchemeSourceContent).where(
             SchemeSourceContent.source_document_id == document.source_document_id,
@@ -91,10 +287,26 @@ async def ensure_extracted_content(
         )
     )
     extracted = existing.scalars().first()
-    if extracted is not None and extracted.raw_content:
+    if (
+        extracted is not None
+        and extracted.raw_content
+        and extracted.extraction_version == "sentence-segment-v4"
+    ):
         return extracted
 
-    sentences = extract_sentences(raw_content)
+    decoded_raw, was_legacy = decode_legacy_ism_text(raw_content)
+    if was_legacy:
+        raw_res = await db.execute(
+            select(SchemeSourceContent).where(
+                SchemeSourceContent.source_document_id == document.source_document_id,
+                SchemeSourceContent.content_type == "RAW",
+            )
+        )
+        raw_row = raw_res.scalars().first()
+        if raw_row is not None:
+            raw_row.raw_content = decoded_raw.replace("\x00", "")
+
+    sentences = extract_sentences(decoded_raw)
     body = "\n".join(f"[{index}] {sentence}" for index, sentence in enumerate(sentences))
     if extracted is None:
         extracted = SchemeSourceContent(
@@ -103,14 +315,14 @@ async def ensure_extracted_content(
             raw_content=body,
             language=document.language or "en",
             processing_status="PROCESSED",
-            extraction_version="sentence-segment-v1",
+            extraction_version="sentence-segment-v4",
             retrieved_at=document.retrieved_at,
         )
         db.add(extracted)
     else:
         extracted.raw_content = body
         extracted.processing_status = "PROCESSED"
-        extracted.extraction_version = "sentence-segment-v1"
+        extracted.extraction_version = "sentence-segment-v4"
     await db.flush()
     return extracted
 
@@ -118,8 +330,9 @@ async def ensure_extracted_content(
 async def sentences_for_document(
     db: AsyncSession, source_document_id: uuid.UUID
 ) -> list[str]:
-    """Parsed sentence list for an extracted document. Extracts on demand
-    if the RAW content exists but was never processed."""
+    """Parsed sentence list for an extracted document. Extracts or re-segments cleanly on demand."""
+    from app.services.multilingual_nlp_service import sanitize_extracted_text
+
     doc_result = await db.execute(
         select(SchemeSourceDocument).where(
             SchemeSourceDocument.source_document_id == source_document_id
@@ -136,23 +349,47 @@ async def sentences_for_document(
         )
     )
     extracted = extracted_result.scalars().first()
-    if extracted is None or not extracted.raw_content:
-        raw_result = await db.execute(
-            select(SchemeSourceContent).where(
-                SchemeSourceContent.source_document_id == source_document_id,
-                SchemeSourceContent.content_type == "RAW",
+    if extracted is not None and extracted.raw_content:
+        # Preserve Batch 2A structured extraction without overwriting it, while applying
+        # multilingual/table/line-wrap sentence segmentation on read.
+        if extracted.extraction_version == "sentence-segment-v4":
+            return [
+                sanitize_extracted_text(line.split("] ", 1)[1])
+                for line in extracted.raw_content.splitlines()
+                if line.startswith("[") and "] " in line and not line.startswith("[Table")
+            ]
+        # Upgrade legacy sentence-segment versions only if RAW exists; otherwise segment extract-v2 directly
+        if (extracted.extraction_version or "").startswith("sentence-segment-"):
+            raw_res = await db.execute(
+                select(SchemeSourceContent).where(
+                    SchemeSourceContent.source_document_id == source_document_id,
+                    SchemeSourceContent.content_type == "RAW",
+                )
             )
-        )
-        raw = raw_result.scalars().first()
-        if raw is None or not raw.raw_content:
-            raise ProvenanceError("No RAW snapshot stored for this document")
-        extracted = await ensure_extracted_content(db, document, raw.raw_content)
+            raw = raw_res.scalars().first()
+            if raw is not None and raw.raw_content:
+                extracted = await ensure_extracted_content(db, document, raw.raw_content)
+                return [
+                    line.split("] ", 1)[1]
+                    for line in extracted.raw_content.splitlines()
+                    if line.startswith("[") and "] " in line and not line.startswith("[Table")
+                ]
+        return extract_sentences(extracted.raw_content)
 
-    # Stored as "[n] sentence" lines; strip the markers for display.
+    raw_result = await db.execute(
+        select(SchemeSourceContent).where(
+            SchemeSourceContent.source_document_id == source_document_id,
+            SchemeSourceContent.content_type == "RAW",
+        )
+    )
+    raw = raw_result.scalars().first()
+    if raw is None or not raw.raw_content:
+        raise ProvenanceError("No RAW snapshot stored for this document")
+    extracted = await ensure_extracted_content(db, document, raw.raw_content)
     return [
         line.split("] ", 1)[1]
         for line in extracted.raw_content.splitlines()
-        if line.startswith("[") and "] " in line
+        if line.startswith("[") and "] " in line and not line.startswith("[Table")
     ]
 
 

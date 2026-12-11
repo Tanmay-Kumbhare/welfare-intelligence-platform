@@ -72,6 +72,7 @@ class Settings(BaseSettings):
     APP_PORT: int = 8000
     LOG_LEVEL: str = "INFO"
     TESTING: bool = False
+    SQL_ECHO: bool = False
 
     # ------------------------------------------------------------------
     # CORS
@@ -93,6 +94,14 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379/0"
     TEST_REDIS_URL: str = "redis://localhost:6379/15"
     REDIS_CACHE_ENABLED: bool = True
+    # Sized per worker at ~2x DB capacity (DB_POOL_SIZE + DB_MAX_OVERFLOW = 30
+    # in .env) and above the P2-B 50-concurrent-request single-worker ceiling.
+    # For 4-8 workers, total sockets (256-512) stay <6% of Redis maxclients=10000.
+    REDIS_POOL_MAX_CONNECTIONS: int = 64
+    REDIS_POOL_BLOCKING: bool = True
+    REDIS_POOL_TIMEOUT_SECONDS: float = 0.25
+    REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS: float = 0.5
+    REDIS_SOCKET_TIMEOUT_SECONDS: float = 1.5
 
     # ------------------------------------------------------------------
     # Google OAuth (configured via environment variables)
@@ -116,6 +125,8 @@ class Settings(BaseSettings):
     TRANSLATION_PROVIDER: str = "indictrans2"
     INDICTRANS2_MODEL_ID: str = "ai4bharat/indictrans2-en-indic-dist-200M"
     INDICTRANS2_MODEL_DIR: str = ""
+    INDICTRANS2_INDIC_EN_MODEL_ID: str = "ai4bharat/indictrans2-indic-en-dist-200M"
+    INDICTRANS2_INDIC_EN_MODEL_DIR: str = ""
     HF_TOKEN: str = ""
     INDICTRANS2_DEVICE: str = "cpu"
     INDICTRANS2_QUANTIZE_INT8: bool = True
@@ -150,6 +161,12 @@ class Settings(BaseSettings):
     OCR_MAX_PAGES: int = 10
     OCR_TIMEOUT_SECONDS: int = 30
     OCR_MIN_DIGITAL_TEXT_CHARS: int = 50
+    CPU_EXECUTOR_MAX_WORKERS: int = 4
+    OCR_MAX_CONCURRENCY: int = 2
+    OCR_MAX_QUEUE_WAITERS: int = 8
+    OCR_QUEUE_WAIT_TIMEOUT_SECONDS: float = 30.0
+    OCR_PREVIEW_RATE_LIMIT_REQUESTS: int = 15
+    OCR_PREVIEW_RATE_LIMIT_WINDOW_SECONDS: int = 60
 
     # ------------------------------------------------------------------
     # RAG Chatbot & LLM Settings
@@ -160,6 +177,8 @@ class Settings(BaseSettings):
     GROQ_MODEL: str = "openai/gpt-oss-20b"
     RAG_EMBEDDING_MODEL: str = "BAAI/bge-small-en-v1.5"
     RAG_EMBEDDING_DIM: int = 384
+    EMBED_MAX_CONCURRENCY: int = 4
+    EMBED_MAX_QUEUE_WAITERS: int = 16
 
     # ------------------------------------------------------------------
     # Derived helpers

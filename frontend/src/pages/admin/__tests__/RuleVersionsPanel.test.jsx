@@ -9,6 +9,7 @@ const { mockAdminService } = vi.hoisted(() => {
     mockAdminService: {
       listSchemeRuleVersions: vi.fn(),
       getSchemeRuleVersion: vi.fn(),
+      rollbackSchemeRuleVersion: vi.fn(),
     },
   };
 });
@@ -125,5 +126,100 @@ describe("RuleVersionsPanel", () => {
     expect(
       screen.getByText(/Eligibility is currently evaluated against legacy scheme rules/)
     ).toBeInTheDocument();
+  });
+
+  it("handles Paged {items} API envelope, canonical AST fields, and executes rollback", async () => {
+    const user = userEvent.setup();
+    const pagedVersions = {
+      items: [
+        {
+          version_id: "ver-2",
+          scheme_id: "scheme-1",
+          version_number: 2,
+          status: "ACTIVE",
+          tree_hash: "a1b2c3d4e5f67890",
+          change_summary: "Tightened income cap",
+          criteria_count: 1,
+          published_at: "2026-10-25T10:00:00Z",
+          publisher_email: "admin@gov.in",
+          approver_email: "reviewer@gov.in",
+        },
+        {
+          version_id: "ver-1",
+          scheme_id: "scheme-1",
+          version_number: 1,
+          status: "SUPERSEDED",
+          tree_hash: "f9e8d7c6b5a43210",
+          change_summary: "Baseline GR policy",
+          criteria_count: 2,
+          published_at: "2026-10-01T10:00:00Z",
+          publisher_email: "admin@gov.in",
+          approver_email: "reviewer@gov.in",
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      total_pages: 1,
+    };
+
+    mockAdminService.listSchemeRuleVersions.mockResolvedValue({ data: pagedVersions });
+    mockAdminService.getSchemeRuleVersion.mockResolvedValue({
+      data: {
+        ...pagedVersions.items[0],
+        human_explanation: "annual family income is at most 150000",
+        rule_tree: {
+          type: "group",
+          group_name: "Income Gate",
+          operator: "AND",
+          children: [
+            {
+              type: "condition",
+              parameter_name: "annual_income",
+              operator: "<=",
+              required_value: "150000",
+              rule_description: "Income <= 1.5L",
+            },
+          ],
+        },
+      },
+    });
+    mockAdminService.rollbackSchemeRuleVersion.mockResolvedValue({
+      data: {
+        version_id: "ver-3",
+        version_number: 3,
+        status: "ACTIVE",
+      },
+    });
+
+    const onChanged = vi.fn();
+    render(<RuleVersionsPanel schemeId="scheme-1" onVersionsChanged={onChanged} />);
+
+    expect(await screen.findByText("v2")).toBeInTheDocument();
+    expect(screen.getByText("Tightened income cap")).toBeInTheDocument();
+    expect(screen.getByText("Baseline GR policy")).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalledWith(pagedVersions.items);
+
+    const viewBtns = screen.getAllByRole("button", { name: "View details" });
+    await user.click(viewBtns[0]);
+    expect(await screen.findByText("150000")).toBeInTheDocument();
+    expect(screen.getByText("Income <= 1.5L")).toBeInTheDocument();
+
+    const rollbackBtn = screen.getByRole("button", { name: "Roll back" });
+    await user.click(rollbackBtn);
+    await user.type(screen.getByLabelText(/Rollback Reason/i), "Restoring baseline cap");
+    await user.click(screen.getByRole("button", { name: "Confirm Rollback" }));
+
+    await waitFor(() => {
+      expect(mockAdminService.rollbackSchemeRuleVersion).toHaveBeenCalledWith(
+        "scheme-1",
+        "ver-1",
+        {
+          reason: "Restoring baseline cap",
+          expected_active_version_id: "ver-2",
+        }
+      );
+    });
+    expect(await screen.findByText(/Rolled back to v1 rules; v3 is now ACTIVE/)).toBeInTheDocument();
   });
 });

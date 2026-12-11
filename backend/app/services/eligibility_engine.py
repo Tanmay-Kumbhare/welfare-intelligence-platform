@@ -11,6 +11,7 @@ from typing import Any, Tuple
 
 from app.models.citizen import CitizenMaster
 from app.models.scheme import SchemeMaster, SchemeEligibilityRule
+from app.services.profile_mapping import canonical_education_level, canonical_social_category
 from app.utils.date_calc import calculate_age
 
 logger = logging.getLogger(__name__)
@@ -457,7 +458,9 @@ class EligibilityEngine:
             return facts_dict.get(fact_code)
         for fact in (getattr(citizen, "profile_facts", None) or []):
             if fact.fact_code == fact_code and fact.effective_until is None:
-                # Eligibility protection: unverified document-extracted facts do NOT drive eligibility
+                # Eligibility protection: rejected or unverified document-extracted facts do NOT drive eligibility
+                if getattr(fact, "verification_status", None) == "REJECTED":
+                    continue
                 if getattr(fact, "source", None) in ("DOCUMENT", "OCR") and not getattr(fact, "verified", False):
                     continue
                 return fact.fact_value
@@ -568,15 +571,31 @@ class EligibilityEngine:
 
         elif parameter_name == "social_category":
             soc_val = self._fact_value(citizen, "SOCIAL_CATEGORY", facts_dict=facts_dict)
-            if soc_val is not None:
-                return soc_val
-            return citizen.demographic_profile.social_category if citizen.demographic_profile else None
+            if soc_val is None and citizen.demographic_profile:
+                soc_val = citizen.demographic_profile.social_category
+            return canonical_social_category(soc_val)
 
         elif parameter_name == "education_level":
             fact_value = self._fact_value(citizen, "EDUCATION_LEVEL", facts_dict=facts_dict)
-            if fact_value is not None:
-                return fact_value
-            return citizen.demographic_profile.education_level if citizen.demographic_profile else None
+            if fact_value is None and citizen.demographic_profile:
+                fact_value = citizen.demographic_profile.education_level
+            return canonical_education_level(fact_value)
+
+        elif parameter_name in ("course", "course_name", "degree"):
+            for fact_code in ("COURSE", "CURRENT_DEGREE"):
+                val = self._fact_value(citizen, fact_code, facts_dict=facts_dict)
+                if val is not None:
+                    return val
+            records = getattr(citizen, "education_records", None) or []
+            curr = next((r for r in records if getattr(r, "is_current", False)), None)
+            if curr and isinstance(getattr(curr, "details", None), dict):
+                return (
+                    curr.details.get("course")
+                    or curr.details.get("degree")
+                    or curr.details.get("course_name")
+                    or curr.details.get("course_trade")
+                )
+            return None
 
         elif parameter_name in ("currently_studying", "is_studying", "is_enrolled", "is_currently_enrolled"):
             fact_val = self._fact_value(citizen, "CURRENTLY_STUDYING", facts_dict=facts_dict)
@@ -584,7 +603,21 @@ class EligibilityEngine:
 
         elif parameter_name == "disability_status":
             fact_value = self._fact_value(citizen, "DISABILITY_STATUS", facts_dict=facts_dict)
-            if fact_value == "YES":
+            pct_raw = self._fact_value(citizen, "DISABILITY_PERCENTAGE", facts_dict=facts_dict)
+            if fact_value is None and citizen.demographic_profile:
+                fact_value = citizen.demographic_profile.disability_status
+            # Benchmark disability threshold (RPwD Act >= 40%):
+            # PWD_UNDER_40 or explicit DISABILITY_PERCENTAGE < 40 does not qualify
+            # for statutory benchmark disability schemes checking disability_status != NONE.
+            if fact_value == "PWD_UNDER_40":
+                return "NONE"
+            if pct_raw is not None:
+                try:
+                    if float(pct_raw) < 40.0 and fact_value not in (None, "NONE"):
+                        return "NONE"
+                except (TypeError, ValueError):
+                    pass
+            if fact_value == "YES" or fact_value == "PWD_40_PLUS":
                 return "PHYSICALLY_DISABLED"
             if fact_value == "NO":
                 return "NONE"
@@ -592,7 +625,7 @@ class EligibilityEngine:
                 return "PENDING"
             if fact_value is not None:
                 return fact_value
-            return citizen.demographic_profile.disability_status if citizen.demographic_profile else None
+            return None
             
         elif parameter_name == "area_type":
             area_val = self._fact_value(citizen, "AREA_TYPE", facts_dict=facts_dict)

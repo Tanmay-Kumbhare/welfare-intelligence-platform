@@ -9,7 +9,8 @@ import Card from "../../components/ui/Card";
 import { extractApiErrorMessage } from "../../utils/apiError";
 import { useLanguage } from "../../i18n/LanguageContext";
 import { authService } from "../../services/api";
-import { saveToken, saveUser, getUser, clearAuth } from "../../services/auth";
+import { useAuth } from "../../context/AuthContext";
+import { saveToken, saveUser, getToken, getUser, clearAuth } from "../../services/auth";
 
 import { GoogleIcon, DigiLockerIcon } from "../../components/auth/AuthIcons";
 
@@ -18,6 +19,7 @@ export default function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
+  const auth = useAuth();
 
   // /login?mode=admin is reached from the header's "Admin Login" entry.
   const adminMode = new URLSearchParams(location.search).get("mode") === "admin";
@@ -31,13 +33,19 @@ export default function LoginPage() {
   const [loadingGoogle, setLoadingGoogle] = useState(false);
   const [loadingDigiLocker, setLoadingDigiLocker] = useState(false);
 
-  // If already logged in, redirect to home or returnTo
+  // Only redirect when there is a verified active session (prevents ping-pong with stale localStorage)
   useEffect(() => {
+    if (auth) {
+      if (auth.isAuthenticated) {
+        navigate(returnTo, { replace: true });
+      }
+      return;
+    }
     const existing = getUser();
-    if (existing?.user_id) {
+    if (getToken() && existing?.user_id) {
       navigate(returnTo, { replace: true });
     }
-  }, [navigate, returnTo]);
+  }, [auth, navigate, returnTo]);
 
   // Handle URL errors (e.g. from cancelled OAuth)
   useEffect(() => {
@@ -76,8 +84,16 @@ export default function LoginPage() {
         return;
       }
 
-      saveToken(token);
-      saveUser({ user_id, email: loggedInEmail, roles: effectiveRoles });
+      if (auth) {
+        auth.setAuthenticatedSession(token, {
+          user_id,
+          email: loggedInEmail,
+          roles: effectiveRoles,
+        });
+      } else {
+        saveToken(token);
+        saveUser({ user_id, email: loggedInEmail, roles: effectiveRoles });
+      }
 
       const params = new URLSearchParams(location.search);
       const from = params.get("from");

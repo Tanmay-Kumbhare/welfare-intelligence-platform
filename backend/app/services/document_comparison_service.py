@@ -28,7 +28,7 @@ from typing import Any, Optional
 
 from app.models.citizen import CitizenMaster
 from app.models.document import CitizenDocument
-from app.services.document_extraction_service import DocumentExtractionService
+from app.services.citizen_document_extraction_service import DocumentExtractionService
 
 logger = logging.getLogger(__name__)
 

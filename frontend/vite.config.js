@@ -15,6 +15,33 @@ export default defineConfig({
   esbuild: {
     jsx: "automatic",
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return;
+          if (
+            id.includes("/react/") ||
+            id.includes("\\react\\") ||
+            id.includes("/react-dom/") ||
+            id.includes("\\react-dom\\") ||
+            id.includes("/react-router") ||
+            id.includes("\\react-router") ||
+            id.includes("/scheduler/") ||
+            id.includes("\\scheduler\\")
+          ) {
+            return "vendor-react";
+          }
+          if (id.includes("/axios/") || id.includes("\\axios\\")) {
+            return "vendor-http";
+          }
+          if (id.includes("/lucide-react/") || id.includes("\\lucide-react\\")) {
+            return "vendor-icons";
+          }
+        },
+      },
+    },
+  },
   test: {
     environment: "jsdom",
     globals: true,

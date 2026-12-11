@@ -150,6 +150,7 @@ async def test_integrate_creates_new_candidate_fact():
 
     # Mock DB session
     db = AsyncMock()
+    db.add = MagicMock()
     # No existing open facts
     mock_result = MagicMock()
     mock_result.scalars.return_value.all.return_value = []
@@ -199,6 +200,7 @@ async def test_integrate_confirms_matching_fact():
     )
 
     db = AsyncMock()
+    db.add = MagicMock()
     mock_result = MagicMock()
     mock_result.scalars.return_value.all.return_value = [existing_fact]
     db.execute.return_value = mock_result
@@ -258,6 +260,7 @@ async def test_conflict_preserves_profile_value_and_marks_pending_review():
     )
 
     db = AsyncMock()
+    db.add = MagicMock()
     mock_result = MagicMock()
     mock_result.scalars.return_value.all.return_value = [existing_fact]
     db.execute.return_value = mock_result
@@ -321,6 +324,7 @@ async def test_integrate_facts_is_idempotent():
     )
 
     db = AsyncMock()
+    db.add = MagicMock()
     mock_result = MagicMock()
     mock_result.scalars.return_value.all.return_value = [existing_fact]
     db.execute.return_value = mock_result
@@ -397,6 +401,96 @@ def test_eligibility_engine_ignores_unverified_document_facts():
     assert is_eligible_now is True
 
 
+@pytest.mark.asyncio
+async def test_load_all_active_facts_and_fast_path_exclude_unverified_doc_facts():
+    """
+    Both ProfileRepository.load_all_active_facts (facts_dict fast-path) and the
+    ORM profile_facts fallback ignore unverified DOCUMENT/OCR facts while preserving
+    tri-state UNKNOWN (is_missing=True) until the fact is verified.
+    """
+    from app.repositories.profile_repository import ProfileRepository
+
+    citizen_id = uuid.uuid4()
+    citizen = CitizenMaster(
+        citizen_id=citizen_id,
+        full_name="Fast Path Student",
+        date_of_birth=date(2005, 5, 10),
+        gender="MALE",
+    )
+    unverified_ocr_fact = ProfileFact(
+        fact_id=uuid.uuid4(),
+        citizen_id=citizen_id,
+        fact_code="ANNUAL_INCOME",
+        fact_value="45000",
+        data_type="DECIMAL",
+        source="OCR",
+        verified=False,
+        verification_status="DOCUMENT_EXTRACTED",
+        effective_until=None,
+    )
+    citizen.profile_facts = [unverified_ocr_fact]
+
+    scheme = SchemeMaster(
+        scheme_id=uuid.uuid4(),
+        scheme_name="Income Threshold Scholarship",
+        group_combining_operator="AND",
+    )
+    group = SchemeRuleGroup(
+        group_id=uuid.uuid4(),
+        group_name="Income Criteria",
+        intra_group_operator="AND",
+    )
+    rule = SchemeEligibilityRule(
+        rule_id=uuid.uuid4(),
+        parameter_name="annual_income",
+        operator="<=",
+        required_value="100000",
+    )
+    group.rules = [rule]
+    scheme.rule_groups = [group]
+
+    # Simulate SQL result of ProfileRepository.load_all_active_facts (unverified OCR filtered out in SQL)
+    db_mock = AsyncMock()
+    sql_res = MagicMock()
+    sql_res.all.return_value = []
+    db_mock.execute.return_value = sql_res
+
+    repo = ProfileRepository(db_mock)
+    with patch("app.repositories.profile_repository.cache.get", new=AsyncMock(return_value=None)), patch(
+        "app.repositories.profile_repository.cache.set", new=AsyncMock()
+    ):
+        facts_dict = await repo.load_all_active_facts(citizen_id)
+
+    # Confirm the SQL WHERE clause filters unverified DOCUMENT/OCR rows
+    executed_stmt = db_mock.execute.call_args[0][0]
+    compiled = str(executed_stmt)
+    assert "source NOT IN" in compiled
+    assert "verified IS true" in compiled
+
+    engine = EligibilityEngine()
+    fast_eligible, fast_details, _ = engine.evaluate_scheme(citizen, scheme, facts_dict=facts_dict)
+    fallback_eligible, fallback_details, _ = engine.evaluate_scheme(citizen, scheme, facts_dict=None)
+
+    assert fast_eligible is False
+    assert fallback_eligible is False
+    assert fast_details["groups"][0]["rules"][0]["is_missing"] is True
+    assert fallback_details["groups"][0]["rules"][0]["is_missing"] is True
+
+    # Once verified, facts_dict includes it and both paths match as eligible
+    sql_res.all.return_value = [("ANNUAL_INCOME", "45000")]
+    with patch("app.repositories.profile_repository.cache.get", new=AsyncMock(return_value=None)), patch(
+        "app.repositories.profile_repository.cache.set", new=AsyncMock()
+    ):
+        verified_facts_dict = await repo.load_all_active_facts(citizen_id)
+    unverified_ocr_fact.verified = True
+    unverified_ocr_fact.verification_status = "VERIFIED"
+
+    fast_ok, _, _ = engine.evaluate_scheme(citizen, scheme, facts_dict=verified_facts_dict)
+    fallback_ok, _, _ = engine.evaluate_scheme(citizen, scheme, facts_dict=None)
+    assert fast_ok is True
+    assert fallback_ok is True
+
+
 # ===========================================================================
 # 9. Admin Verification Readiness (Phase 5 prep)
 # ===========================================================================
@@ -419,6 +513,7 @@ async def test_admin_verification_readiness():
     candidate_fact.provenance_records = []
 
     db = AsyncMock()
+    db.add = MagicMock()
     mock_result = MagicMock()
     mock_result.scalar_one_or_none.return_value = candidate_fact
     db.execute.return_value = mock_result
@@ -667,5 +762,180 @@ async def test_extracted_prefill_aggregator_and_compute_prefill_fallback():
     assert prefill["values"]["MARKS_PERCENTAGE"] == 84.83
     assert prefill["values"]["HAS_INCOME_CERTIFICATE"] is True
     assert "ANNUAL_INCOME" in prefill["extracted_prefilled_codes"]
+
+
+@pytest.mark.asyncio
+async def test_admin_verify_existing_value_resolves_conflict_preserving_history():
+    """
+    When an admin verifies the citizen's existing profile value after a conflicting
+    document extraction, the conflict must be marked resolved (has_conflict=False),
+    excluded from get_conflicting_facts(), and preserve complete audit provenance.
+    """
+    citizen_id = uuid.uuid4()
+    fact_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+    admin_id = uuid.uuid4()
+
+    t1 = datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc)
+    t2 = datetime(2026, 12, 7, 10, 5, tzinfo=timezone.utc)
+
+    fact = ProfileFact(
+        fact_id=fact_id,
+        citizen_id=citizen_id,
+        fact_code="FULL_NAME",
+        fact_value="Khushi S Ghumre",
+        data_type="STRING",
+        source="USER_INPUT",
+        verified=False,
+        verification_status="PENDING_REVIEW",
+    )
+    conflict_prov = ProfileFactProvenance(
+        provenance_id=uuid.uuid4(),
+        fact_id=fact_id,
+        source_type="DOCUMENT",
+        source_reference="10th_marksheet.pdf",
+        document_id=doc_id,
+        previous_value="Khushi S Ghumre",
+        new_value="Khushi Ghumre",
+        action_performed="CONFLICT_DETECTED",
+        verification_status="PENDING_REVIEW",
+        created_at=t1,
+    )
+    fact.provenance_records = [conflict_prov]
+
+    db = AsyncMock()
+    db.add = MagicMock()
+
+    facts_result = MagicMock()
+    facts_result.scalars.return_value.all.return_value = [fact]
+    docs_result = MagicMock()
+    docs_result.all.return_value = [(doc_id, "10th_marksheet.pdf")]
+    single_result = MagicMock()
+    single_result.scalar_one_or_none.return_value = fact
+
+    service = DocumentProvenanceService(db)
+
+    # 1. Before admin review: conflict is active
+    db.execute.side_effect = [facts_result, docs_result, facts_result, docs_result]
+    before_facts = await service.get_citizen_facts_with_provenance(citizen_id)
+    assert len(before_facts) == 1
+    assert before_facts[0]["has_conflict"] is True
+    assert before_facts[0]["conflicting_value"] == "Khushi Ghumre"
+    before_conflicts = await service.get_conflicting_facts(citizen_id)
+    assert len(before_conflicts) == 1
+
+    # 2. Admin approves existing profile value (leaving fact_value != conflict_prov.new_value)
+    def _capture_add(obj):
+        if isinstance(obj, ProfileFactProvenance):
+            if obj.created_at is None:
+                obj.created_at = t2
+            fact.provenance_records.append(obj)
+
+    db.add.side_effect = _capture_add
+    db.execute.side_effect = [single_result]
+    verified_fact = await service.admin_verify_fact(
+        fact_id=fact_id,
+        admin_user_id=admin_id,
+        approved_value="Khushi S Ghumre",
+        reason="Verified middle initial matches citizen ID",
+    )
+    assert verified_fact.verified is True
+    assert verified_fact.verification_status == "VERIFIED"
+    assert verified_fact.fact_value == "Khushi S Ghumre"
+
+    # 3. After verification: active conflict cleared, history preserved
+    db.execute.side_effect = [facts_result, docs_result, facts_result, docs_result, single_result, docs_result]
+    after_facts = await service.get_citizen_facts_with_provenance(citizen_id)
+    assert len(after_facts) == 1
+    assert after_facts[0]["has_conflict"] is False
+    assert after_facts[0]["conflicting_value"] is None
+    assert after_facts[0]["verification_status"] == "VERIFIED"
+    assert after_facts[0]["verified"] is True
+
+    after_conflicts = await service.get_conflicting_facts(citizen_id)
+    assert after_conflicts == []
+
+    history = await service.get_fact_history(fact_id, citizen_id)
+    assert [r["action_performed"] for r in history["provenance_records"]] == [
+        "CONFLICT_DETECTED",
+        "ADMIN_VERIFIED",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_subsequent_conflict_after_verification_still_surfaces():
+    """
+    If a new conflicting document arrives AFTER an earlier ADMIN_VERIFIED resolution,
+    the newer conflict still surfaces while the authoritative verified value stays intact.
+    """
+    citizen_id = uuid.uuid4()
+    fact_id = uuid.uuid4()
+    old_doc_id = uuid.uuid4()
+    new_doc_id = uuid.uuid4()
+
+    t1 = datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc)
+    t2 = datetime(2026, 12, 7, 10, 5, tzinfo=timezone.utc)
+    t3 = datetime(2026, 12, 7, 10, 10, tzinfo=timezone.utc)
+
+    fact = ProfileFact(
+        fact_id=fact_id,
+        citizen_id=citizen_id,
+        fact_code="ANNUAL_INCOME",
+        fact_value="80000",
+        data_type="DECIMAL",
+        source="ADMIN_VERIFIED",
+        verified=True,
+        verification_status="VERIFIED",
+    )
+    fact.provenance_records = [
+        ProfileFactProvenance(
+            provenance_id=uuid.uuid4(),
+            fact_id=fact_id,
+            source_type="DOCUMENT",
+            document_id=old_doc_id,
+            previous_value="80000",
+            new_value="95000",
+            action_performed="CONFLICT_DETECTED",
+            verification_status="PENDING_REVIEW",
+            created_at=t1,
+        ),
+        ProfileFactProvenance(
+            provenance_id=uuid.uuid4(),
+            fact_id=fact_id,
+            source_type="ADMIN_VERIFIED",
+            source_reference="ADMIN_REVIEW",
+            previous_value="80000",
+            new_value="80000",
+            action_performed="ADMIN_VERIFIED",
+            verification_status="VERIFIED",
+            created_at=t2,
+        ),
+        ProfileFactProvenance(
+            provenance_id=uuid.uuid4(),
+            fact_id=fact_id,
+            source_type="DOCUMENT",
+            source_reference="newer_income_cert.pdf",
+            document_id=new_doc_id,
+            previous_value="80000",
+            new_value="120000",
+            action_performed="CONFLICT_DETECTED",
+            verification_status="PENDING_REVIEW",
+            created_at=t3,
+        ),
+    ]
+
+    db = AsyncMock()
+    facts_result = MagicMock()
+    facts_result.scalars.return_value.all.return_value = [fact]
+    docs_result = MagicMock()
+    docs_result.all.return_value = [(old_doc_id, "old.pdf"), (new_doc_id, "newer_income_cert.pdf")]
+    db.execute.side_effect = [facts_result, docs_result]
+
+    service = DocumentProvenanceService(db)
+    facts = await service.get_citizen_facts_with_provenance(citizen_id)
+    assert len(facts) == 1
+    assert facts[0]["has_conflict"] is True
+    assert facts[0]["conflicting_value"] == "120000"
+    assert facts[0]["fact_value"] == "80000"
 
 

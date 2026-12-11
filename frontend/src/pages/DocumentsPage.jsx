@@ -1,6 +1,6 @@
-﻿import { useLanguage } from "../i18n/LanguageContext";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { useLanguage } from "../i18n/LanguageContext";
 import {
   UploadCloud,
   CheckCircle,
@@ -18,6 +18,7 @@ import Button from "../components/ui/Button";
 import Card from "../components/ui/Card";
 import Badge from "../components/ui/Badge";
 import { LoadingState, ErrorState } from "../components/ui/StatusStates";
+import { useAuth } from "../context/AuthContext";
 import DocumentTableUploader from "../components/profile/DocumentTableUploader";
 import { authService, citizenService, documentService } from "../services/api";
 import { getStoredCitizenId, clearStoredCitizenId } from "../utils/citizenStorage";
@@ -967,52 +968,80 @@ function DocumentUploadCard({ requirement, citizenId, onUploadComplete }) {
 
 export default function DocumentsPage() {
   const { t } = useLanguage();
+  const auth = useAuth();
+  const resolveCurrentUser = auth?.resolveCurrentUser;
   const [identity, setIdentity] = useState(null);
   const [requirements, setRequirements] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const reqSeqRef = useRef(0);
   const [ocrDraft, setOcrDraft] = useState(() => getOcrAutofillDraft());
 
-  const fetchRequirements = async (citizenId) => {
+  const fetchRequirements = useCallback(async (citizenId) => {
+    const seq = ++reqSeqRef.current;
     try {
       const response = await documentService.getRequirements(citizenId);
+      if (seq !== reqSeqRef.current) return;
       setRequirements(response.data);
+      setError(null);
     } catch (err) {
+      if (seq !== reqSeqRef.current) return;
       setError("Unable to load document requirements.");
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
+    let cancelled = false;
+
     const loadCitizen = async () => {
       try {
-        const me = await authService.me();
-        const citizenId = me.data?.citizen_id;
+        const meData = resolveCurrentUser
+          ? await resolveCurrentUser()
+          : (await authService.me())?.data;
+        if (cancelled) return;
+
+        const citizenId = meData?.citizen_id;
         if (citizenId) {
-          const response = await citizenService.get(citizenId);
-          setIdentity({ citizenId: response.data.citizen_id, fullName: response.data.full_name });
-          fetchRequirements(response.data.citizen_id);
+          setIdentity({
+            citizenId,
+            fullName: meData?.citizen_name || meData?.full_name || "",
+          });
+          await fetchRequirements(citizenId);
           return;
         }
       } catch {}
 
+      if (cancelled) return;
       const stored = getStoredCitizenId();
       if (!stored) {
         setLoading(false);
         return;
       }
       try {
-        const response = await citizenService.get(stored);
-        setIdentity({ citizenId: response.data.citizen_id, fullName: response.data.full_name });
-        fetchRequirements(response.data.citizen_id);
+        const [citResp] = await Promise.all([
+          citizenService.get(stored),
+          fetchRequirements(stored),
+        ]);
+        if (cancelled) return;
+        setIdentity({ citizenId: citResp.data.citizen_id, fullName: citResp.data.full_name });
       } catch {
-        clearStoredCitizenId();
-        setLoading(false);
+        if (!cancelled) {
+          clearStoredCitizenId();
+          setLoading(false);
+        }
       }
     };
     loadCitizen();
-  }, []);
+
+    return () => {
+      cancelled = true;
+      reqSeqRef.current += 1;
+    };
+  }, [resolveCurrentUser, fetchRequirements]);
 
   if (loading) return <LoadingState label="Loading your documents..." />;
   if (error) return <ErrorState title="Error" message={error} />;

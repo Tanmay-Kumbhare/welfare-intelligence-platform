@@ -8,7 +8,8 @@ from app.api.v1.deps import (
     get_authenticated_user,
     require_same_citizen,
 )
-from app.database import get_db
+from app.cache import defer_admin_stats_invalidation, defer_recommendations_invalidation
+from app.database import commit_and_release_session, get_db
 from app.models.auth import UserAccount
 from app.repositories.assessment_repository import AssessmentRepository
 from app.repositories.citizen_repository import CitizenRepository
@@ -33,7 +34,7 @@ async def evaluate_citizen_eligibility(
     Enforces authentication, ownership, and profile completeness gates.
     """
     # 1. Authenticated callers may only evaluate their own profile (403 if mismatch)
-    await require_same_citizen(user, citizen_id, db)
+    verified_citizen = await require_same_citizen(user, citizen_id, db, full_profile=True)
 
     citizen_repo = CitizenRepository(db)
     profile_repo = ProfileRepository(db)
@@ -41,7 +42,13 @@ async def evaluate_citizen_eligibility(
     assessment_repo = AssessmentRepository(db)
     engine = EligibilityEngine()
 
-    citizen = await citizen_repo.get_full_profile(citizen_id)
+    from app.models.citizen import CitizenMaster
+
+    citizen = (
+        verified_citizen
+        if isinstance(verified_citizen, CitizenMaster) and verified_citizen.citizen_id == citizen_id
+        else await citizen_repo.get_by_id(citizen_id)
+    )
     if not citizen:
         raise HTTPException(status_code=404, detail="Citizen not found")
 
@@ -109,8 +116,13 @@ async def evaluate_citizen_eligibility(
             }
         )
 
-    # 4. Batch persist all assessments in a single upsert
-    return await assessment_repo.upsert_assessments(assessment_rows)
+    # 4. Batch persist all assessments in a single upsert, commit and release DB conn before JSON serialization
+    assessments = await assessment_repo.upsert_assessments(assessment_rows)
+    response_items = [AssessmentResponse.model_validate(a) for a in assessments]
+    defer_recommendations_invalidation(db, citizen_id)
+    defer_admin_stats_invalidation(db)
+    await commit_and_release_session(db)
+    return response_items
 
 @router.post("/simulate/{citizen_id}", response_model=SimulationResponse)
 async def simulate_citizen_eligibility(

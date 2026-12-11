@@ -120,6 +120,7 @@ class ProfileRepository:
             .where(
                 ProfileFact.citizen_id == citizen_id,
                 ProfileFact.effective_until.is_(None),
+                ProfileFact.verification_status != "REJECTED",
                 or_(
                     ProfileFact.source.notin_(["DOCUMENT", "OCR"]),
                     ProfileFact.verified.is_(True),

@@ -60,7 +60,12 @@ class RulePublishingService:
         if not candidate.scheme_id:
             raise RulePublishingError("Candidate is not associated with any scheme", status_code=400)
 
-        # 3. Candidate review status check: ONLY APPROVED can be published
+        # 3. Candidate review & validation status checks: ONLY valid APPROVED candidates can publish
+        if getattr(candidate, "validation_status", None) == "INVALID":
+            raise RulePublishingError(
+                "Cannot publish an INVALID candidate rule tree. Resolve evidence or contradiction errors first.",
+                status_code=400,
+            )
         if candidate.status != "APPROVED":
             raise RulePublishingError(
                 f"Only APPROVED candidates can be published. Current candidate status is '{candidate.status}'.",
@@ -190,6 +195,7 @@ class RulePublishingService:
                 "previous_version_id": str(current_active_id) if current_active_id else None,
                 "publisher_user_id": str(publisher.user_id),
                 "approved_by_user_id": str(candidate.reviewed_by_user_id),
+                "maker_checker_separated": publisher.user_id != candidate.reviewed_by_user_id,
                 "version_number": new_version.version_number,
                 "tree_hash": new_version.tree_hash,
                 "change_summary": change_summary,
@@ -238,3 +244,138 @@ class RulePublishingService:
         )
         items = (await self.db.execute(stmt)).scalars().all()
         return items, total
+
+    async def rollback_to_version(
+        self,
+        scheme_id: uuid.UUID,
+        target_version_id: uuid.UUID,
+        actor: UserAccount,
+        reason: str,
+        expected_active_version_id: Optional[uuid.UUID] = None,
+    ) -> SchemeRuleVersion:
+        """
+        Safely roll back a scheme to a previous immutable SchemeRuleVersion.
+
+        Invariants:
+          - Holds a row-level lock on SchemeMaster throughout the transaction.
+          - Never deletes or mutates historical version payloads; instead marks the
+            outgoing active version as ROLLED_BACK and appends a new monotonic
+            ACTIVE version carrying the restored rule_tree & hash.
+          - Records an append-only audit log entry within the same transaction.
+        """
+        scheme_stmt = (
+            select(SchemeMaster)
+            .where(SchemeMaster.scheme_id == scheme_id)
+            .with_for_update()
+        )
+        scheme = (await self.db.execute(scheme_stmt)).scalar_one_or_none()
+        if scheme is None:
+            raise RulePublishingError("Scheme not found", status_code=404)
+
+        target_version = (
+            await self.db.execute(
+                select(SchemeRuleVersion).where(
+                    SchemeRuleVersion.scheme_id == scheme_id,
+                    SchemeRuleVersion.version_id == target_version_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if target_version is None:
+            raise RulePublishingError("Target rule version not found for this scheme", status_code=404)
+
+        current_active_id = scheme.active_rule_version_id
+        if expected_active_version_id is not None and expected_active_version_id != current_active_id:
+            raise RulePublishingError(
+                "The scheme's active rule version has changed since preview. Refresh before rolling back.",
+                status_code=409,
+            )
+
+        if target_version.version_id == current_active_id or target_version.status == "ACTIVE":
+            raise RulePublishingError(
+                f"Version v{target_version.version_number} is already the active rule version.",
+                status_code=409,
+            )
+
+        try:
+            validated_tree = self.extraction_service.validate_rule_tree(target_version.rule_tree)
+        except ExtractionError as exc:
+            raise RulePublishingError(
+                f"Target version rule tree cannot be restored: {exc.message}", status_code=400
+            ) from exc
+
+        tree_dict = canonicalize_tree(validated_tree)
+        restored_hash = hash_rule_tree(tree_dict)
+
+        max_ver = (
+            await self.db.execute(
+                select(func.coalesce(func.max(SchemeRuleVersion.version_number), 0)).where(
+                    SchemeRuleVersion.scheme_id == scheme_id
+                )
+            )
+        ).scalar_one()
+        next_version_number = max_ver + 1
+
+        previous_active_number = None
+        if current_active_id:
+            prev_ver = await self.db.get(SchemeRuleVersion, current_active_id)
+            if prev_ver:
+                previous_active_number = prev_ver.version_number
+            await self.db.execute(
+                update(SchemeRuleVersion)
+                .where(
+                    SchemeRuleVersion.scheme_id == scheme_id,
+                    SchemeRuleVersion.status == "ACTIVE",
+                )
+                .values(status="ROLLED_BACK")
+            )
+
+        now_ts = datetime.now(timezone.utc)
+        summary_text = f"Rollback to v{target_version.version_number}: {reason.strip()}"
+        rollback_version = SchemeRuleVersion(
+            scheme_id=scheme.scheme_id,
+            version_number=next_version_number,
+            status="ACTIVE",
+            rule_tree=tree_dict,
+            tree_hash=restored_hash,
+            change_summary=summary_text,
+            candidate_id=target_version.candidate_id,
+            published_by_user_id=actor.user_id,
+            approved_by_user_id=target_version.approved_by_user_id,
+            published_at=now_ts,
+            created_at=now_ts,
+        )
+        self.db.add(rollback_version)
+        await self.db.flush()
+
+        scheme.active_rule_version_id = rollback_version.version_id
+        scheme.last_updated_at = now_ts
+        await self.db.flush()
+
+        await self.audit_service.record(
+            actor=actor,
+            action="SCHEME_RULE_VERSION_ROLLED_BACK",
+            entity_type="SCHEME_RULE_VERSION",
+            entity_id=rollback_version.version_id,
+            before={
+                "active_rule_version_id": str(current_active_id) if current_active_id else None,
+                "active_version_number": previous_active_number,
+            },
+            after={
+                "version_id": str(rollback_version.version_id),
+                "version_number": rollback_version.version_number,
+                "status": "ACTIVE",
+                "restored_from_version_id": str(target_version.version_id),
+                "restored_from_version_number": target_version.version_number,
+                "tree_hash": rollback_version.tree_hash,
+                "change_summary": summary_text,
+            },
+            context={
+                "scheme_id": str(scheme.scheme_id),
+                "reason": reason.strip(),
+                "previous_version_id": str(current_active_id) if current_active_id else None,
+                "restored_from_version_id": str(target_version.version_id),
+                "restored_from_version_number": target_version.version_number,
+            },
+        )
+
+        return rollback_version

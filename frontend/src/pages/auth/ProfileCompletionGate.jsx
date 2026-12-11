@@ -3,6 +3,7 @@ import { Outlet, useNavigate } from "react-router-dom";
 import Button from "../../components/ui/Button";
 import Card from "../../components/ui/Card";
 import { LoadingState, ErrorState } from "../../components/ui/StatusStates";
+import { useAuth } from "../../context/AuthContext";
 import { authService, citizenService } from "../../services/api";
 import { getUser } from "../../services/auth";
 import { useLanguage } from "../../i18n/LanguageContext";
@@ -21,6 +22,8 @@ const PROFILE_TYPE_OPTIONS = [
 export default function ProfileCompletionGate() {
   const { t } = useLanguage();
   const navigate = useNavigate();
+  const auth = useAuth();
+  const resolveCurrentUser = auth?.resolveCurrentUser;
   const [status, setStatus] = useState("loading"); // loading | guest | error | needs-profile | needs-onboarding | ready
   const [citizen, setCitizen] = useState(null);
   const [selectedTypes, setSelectedTypes] = useState([]);
@@ -28,33 +31,57 @@ export default function ProfileCompletionGate() {
   const [saveError, setSaveError] = useState("");
 
   useEffect(() => {
-    const user = getUser();
-    if (!user?.user_id) {
-      setStatus("guest");
-      return;
-    }
-    authService
-      .me()
-      .then((response) => {
-        const data = response.data;
-        if (!data.citizen_id) {
+    let cancelled = false;
+
+    const loadGate = async () => {
+      try {
+        let userData;
+        if (resolveCurrentUser) {
+          userData = await resolveCurrentUser();
+        } else {
+          const cached = getUser();
+          if (!cached?.user_id) {
+            if (!cancelled) setStatus("guest");
+            return;
+          }
+          const res = await authService.me();
+          userData = res.data;
+        }
+
+        if (cancelled) return;
+        if (!userData) {
+          setStatus("guest");
+          return;
+        }
+        if (!userData.citizen_id) {
           setStatus("needs-profile");
           return;
         }
-        return citizenService
-          .get(data.citizen_id)
-          .then((res) => {
-            setCitizen(res.data);
-            if (!res.data.profile_types || res.data.profile_types.length === 0) {
-              setStatus("needs-onboarding");
-            } else {
-              setStatus("ready");
-            }
-          })
-          .catch(() => setStatus("error"));
-      })
-      .catch(() => setStatus("guest"));
-  }, []);
+
+        try {
+          const citRes = await citizenService.get(userData.citizen_id);
+          if (cancelled) return;
+          setCitizen(citRes.data);
+          if (!citRes.data.profile_types || citRes.data.profile_types.length === 0) {
+            setStatus("needs-onboarding");
+          } else {
+            setStatus("ready");
+          }
+        } catch {
+          if (!cancelled) setStatus("error");
+        }
+      } catch (err) {
+        if (cancelled) return;
+        const code = err?.response?.status;
+        setStatus(code === 401 || code === 403 ? "guest" : "error");
+      }
+    };
+
+    loadGate();
+    return () => {
+      cancelled = true;
+    };
+  }, [resolveCurrentUser]);
 
   const handleSaveOnboarding = async () => {
     if (selectedTypes.length === 0) {
@@ -64,10 +91,11 @@ export default function ProfileCompletionGate() {
     setSaving(true);
     setSaveError("");
     try {
-      await citizenService.update(citizen.citizen_id, {
+      const updated = await citizenService.update(citizen.citizen_id, {
         ...citizen,
         profile_types: selectedTypes,
       });
+      setCitizen(updated?.data || { ...citizen, profile_types: selectedTypes });
       setStatus("ready");
     } catch (e) {
       setSaveError("Failed to save profile types. Please try again.");
@@ -166,5 +194,5 @@ export default function ProfileCompletionGate() {
     );
   }
 
-  return <Outlet />;
+  return <Outlet context={{ citizen, setCitizen }} />;
 }

@@ -23,6 +23,7 @@ from sqlalchemy import (
     CheckConstraint,
     Date,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     Numeric,
@@ -55,6 +56,15 @@ CONTENT_TYPES = ("RAW", "NORMALIZED", "EXTRACTED_TEXT")
 # Canonical processing statuses.
 PROCESSING_STATUSES = ("PENDING", "PROCESSING", "PROCESSED", "FAILED")
 
+# Canonical translation statuses (Batch 2B).
+TRANSLATION_STATUSES = (
+    "PENDING",
+    "PROCESSING",
+    "PROCESSED",
+    "REVIEW_REQUIRED",
+    "FAILED",
+)
+
 # Canonical resource types for tbl_scheme_source_resource (frozen Task 1E).
 RESOURCE_TYPES = (
     "CATALOGUE_PAGE",
@@ -69,8 +79,36 @@ RESOURCE_TYPES = (
 # Canonical resource statuses (frozen Task 1E).
 RESOURCE_STATUSES = ("ACTIVE", "INACTIVE", "RETIRED")
 
+# Canonical snapshot document types.
+SCHEME_DOCUMENT_TYPES = (
+    "GUIDELINE",
+    "NOTIFICATION",
+    "RESOLUTION",
+    "APPLICATION_FORM",
+    "OTHER",
+)
+
+# Canonical snapshot ingestion modes (migration 0019).
+DOCUMENT_INGESTION_MODES = (
+    "URL_FETCH",
+    "MANUAL_PDF_UPLOAD",
+    "MANUAL_TEXT_SUBMISSION",
+)
+
 # Canonical ingestion-item statuses (frozen Task 1E).
 INGESTION_ITEM_STATUSES = ("PENDING", "RUNNING", "SUCCEEDED", "FAILED", "SKIPPED")
+
+# Canonical scheme source org types (migration 0011).
+SCHEME_SOURCE_ORG_TYPES = (
+    "DEPARTMENT",
+    "COMMISSIONERATE",
+    "DIRECTORATE",
+    "BOARD",
+    "CORPORATION",
+    "MISSION",
+    "COMMISSION",
+    "PLATFORM",
+)
 
 
 class SchemeSource(Base):
@@ -81,6 +119,11 @@ class SchemeSource(Base):
             "'GOVERNMENT_PDF','OTHER_AUTHORIZED_SOURCE')",
             name="ck_scheme_source_type",
         ),
+        CheckConstraint(
+            "org_type IS NULL OR org_type IN ('DEPARTMENT','COMMISSIONERATE',"
+            "'DIRECTORATE','BOARD','CORPORATION','MISSION','COMMISSION','PLATFORM')",
+            name="ck_scheme_source_org_type",
+        ),
         UniqueConstraint("source_name", name="uq_scheme_source_name"),
     )
 
@@ -90,7 +133,11 @@ class SchemeSource(Base):
     source_name: Mapped[str] = mapped_column(String(255), nullable=False)
     source_type: Mapped[str] = mapped_column(String(50), nullable=False)
     base_url: Mapped[str | None] = mapped_column(String(500))
+    canonical_base_url: Mapped[str | None] = mapped_column(String(500))
     authority_name: Mapped[str | None] = mapped_column(String(255))
+    precedence_rank: Mapped[int | None] = mapped_column(Integer)
+    fetch_policy: Mapped[str | None] = mapped_column(String(50))
+    org_type: Mapped[str | None] = mapped_column(String(50))
     # ACTIVE | INACTIVE | RETIRED
     status: Mapped[str] = mapped_column(String(20), default="ACTIVE")
     created_at: Mapped[datetime] = mapped_column(
@@ -123,6 +170,11 @@ class SchemeSourceDocument(Base):
         # Same document (by URL) may be re-retrieved as new versions;
         # uniqueness is enforced on (source, name, version) instead of URL
         # so URL changes don't duplicate logical documents.
+        CheckConstraint(
+            "translation_status IS NULL OR translation_status IN "
+            "('PENDING','PROCESSING','PROCESSED','REVIEW_REQUIRED','FAILED')",
+            name="ck_source_document_translation_status",
+        ),
         UniqueConstraint(
             "source_id", "document_name", "version", name="uq_source_document_version"
         ),
@@ -177,6 +229,19 @@ class SchemeSourceDocument(Base):
     content_type: Mapped[str | None] = mapped_column(String(200))
     content_length: Mapped[int | None] = mapped_column(BigInteger)
     error_detail: Mapped[str | None] = mapped_column(Text)
+    # --- Batch 1B (migration 0019): persistent PDF storage & provenance mode.
+    storage_path: Mapped[str | None] = mapped_column(String(500))
+    source_filename: Mapped[str | None] = mapped_column(String(255))
+    ingestion_mode: Mapped[str | None] = mapped_column(String(30))
+    # --- Batch 2B (migration 0021): language detection & translation lifecycle.
+    detected_language: Mapped[str | None] = mapped_column(String(20))
+    language_detection_method: Mapped[str | None] = mapped_column(String(50))
+    language_confidence: Mapped[float | None] = mapped_column(Float)
+    language_overridden: Mapped[bool | None] = mapped_column(
+        Boolean, server_default=false()
+    )
+    translation_status: Mapped[str | None] = mapped_column(String(30))
+    translation_error: Mapped[str | None] = mapped_column(Text)
 
     source: Mapped[SchemeSource] = relationship(back_populates="documents")
     resource: Mapped["SchemeSourceResource"] = relationship(
@@ -230,6 +295,20 @@ class SchemeSourceContent(Base):
     processing_status: Mapped[str] = mapped_column(String(20), default="PENDING")
     # Version tag of the extraction pipeline that produced this content.
     extraction_version: Mapped[str | None] = mapped_column(String(50))
+    # --- Batch 2A (migration 0020): OCR engine, confidence, page-level spans.
+    ocr_engine: Mapped[str | None] = mapped_column(String(50))
+    confidence: Mapped[float | None] = mapped_column(Float)
+    page_map_json: Mapped[list | None] = mapped_column(JSONB)
+    # --- Batch 2B (migration 0021): translation provenance & validation warnings.
+    source_content_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("tbl_scheme_source_content.content_id", ondelete="SET NULL"),
+    )
+    source_text_hash: Mapped[str | None] = mapped_column(String(64))
+    translation_provider: Mapped[str | None] = mapped_column(String(50))
+    translation_model: Mapped[str | None] = mapped_column(String(120))
+    translation_warnings: Mapped[list | None] = mapped_column(JSONB)
+    normalized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     retrieved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         nullable=False, server_default=func.now()
@@ -373,6 +452,8 @@ class SchemeSourceResource(Base):
     resource_name: Mapped[str] = mapped_column(String(500), nullable=False)
     # Normalized by the application layer before persistence (Task 1E rules).
     resource_url: Mapped[str] = mapped_column(String(1000), nullable=False)
+    # Exact operator-submitted URL (nullable for pre-0019 rows); used when fetching.
+    raw_resource_url: Mapped[str | None] = mapped_column(String(1000))
     # CATALOGUE_PAGE | SCHEME_PAGE | PDF | APPLICATION_PORTAL | API_ENDPOINT
     # | DOCUMENT_ARCHIVE | OTHER
     resource_type: Mapped[str] = mapped_column(String(50), nullable=False)

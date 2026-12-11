@@ -1,6 +1,12 @@
 import axios from "axios";
 
-import { attachAuthHeaders, getToken } from "./auth";
+import {
+  AUTH_CHANGE_EVENT,
+  AUTH_CLEARED_EVENT,
+  attachAuthHeaders,
+  clearAuth,
+  getToken,
+} from "./auth";
 
 const API_URL = import.meta.env.VITE_API_URL || "/api/v1";
 
@@ -13,6 +19,23 @@ const api = axios.create({
 
 // Auto-attach auth headers to any request that goes through the main api client.
 api.interceptors.request.use(attachAuthHeaders);
+
+// Clear stale local auth state automatically if an authenticated API call gets 401.
+// Guard against recursive logout calls or public auth endpoints (authApi is separate).
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const status = error?.response?.status;
+    const url = error?.config?.url || "";
+    const hadAuth = Boolean(
+      error?.config?.headers?.Authorization || error?.config?.headers?.authorization
+    );
+    if (status === 401 && hadAuth && !url.includes("/auth/logout")) {
+      clearAuth();
+    }
+    return Promise.reject(error);
+  }
+);
 
 // Auth-specific client keeps its own interceptors separate so login/register
 // requests never get polluted by a stale token.
@@ -29,6 +52,7 @@ export const authApi = axios.create({
 
 const clientCache = new Map();
 const inFlightRequests = new Map();
+let lastObservedToken = getToken();
 
 // TTL configurations in milliseconds
 const CACHE_RULES = [
@@ -46,6 +70,7 @@ function getCacheTTL(url) {
 export function invalidateClientCache(urlPattern = null) {
   if (!urlPattern) {
     clientCache.clear();
+    inFlightRequests.clear();
     return;
   }
   for (const key of clientCache.keys()) {
@@ -57,11 +82,29 @@ export function invalidateClientCache(urlPattern = null) {
   }
 }
 
-// Clear client cache on authentication change
+// Clear client cache only on explicit auth-clear or actual token change
+// (so enriching user metadata for the same valid token preserves cache hits).
 if (typeof window !== "undefined") {
-  window.addEventListener("auth-change", () => {
+  window.addEventListener(AUTH_CLEARED_EVENT, () => {
+    lastObservedToken = null;
     clientCache.clear();
     inFlightRequests.clear();
+  });
+  window.addEventListener(AUTH_CHANGE_EVENT, () => {
+    const nextToken = getToken();
+    if (nextToken !== lastObservedToken) {
+      lastObservedToken = nextToken;
+      clientCache.clear();
+      inFlightRequests.clear();
+    }
+  });
+  window.addEventListener("storage", () => {
+    const nextToken = getToken();
+    if (nextToken !== lastObservedToken) {
+      lastObservedToken = nextToken;
+      clientCache.clear();
+      inFlightRequests.clear();
+    }
   });
 }
 
@@ -254,6 +297,8 @@ export const adminService = {
     api.get(`/admin/schemes/${schemeId}/rule-versions`, { params }),
   getSchemeRuleVersion: (schemeId, versionId) =>
     api.get(`/admin/schemes/${schemeId}/rule-versions/${versionId}`),
+  rollbackSchemeRuleVersion: (schemeId, versionId, data) =>
+    api.post(`/admin/schemes/${schemeId}/rule-versions/${versionId}/rollback`, data),
 };
 
 export const authService = {

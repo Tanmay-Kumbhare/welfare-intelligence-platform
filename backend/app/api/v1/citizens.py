@@ -6,7 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user_optional
 from app.api.v1.deps import get_authenticated_user, require_same_citizen
-from app.database import get_db
+from app.cache import defer_admin_stats_invalidation, defer_recommendations_invalidation
+from app.database import get_db, release_read_only_session
 from app.models.auth import UserAccount
 from app.schemas.citizen import (
     CitizenCreate,
@@ -34,7 +35,9 @@ async def register_citizen(
 ) -> Any:
     service = CitizenService(db)
     user_id = current_user.user_id if current_user else None
-    return await service.register_citizen(data, user_id=user_id)
+    created = await service.register_citizen(data, user_id=user_id)
+    defer_admin_stats_invalidation(db)
+    return created
 
 
 @router.get("/{citizen_id}", response_model=CitizenResponse)
@@ -49,6 +52,7 @@ async def get_citizen(
     citizen = await service.get_citizen(citizen_id)
     if not citizen:
         raise HTTPException(status_code=404, detail="Citizen not found")
+    await release_read_only_session(db)
     return citizen
 
 
@@ -72,6 +76,7 @@ async def update_citizen(
     )
     if not citizen:
         raise HTTPException(status_code=404, detail="Citizen not found")
+    defer_recommendations_invalidation(db, citizen_id)
     return citizen
 
 
@@ -104,9 +109,11 @@ async def add_education_record(
 ) -> EducationRecordResponse:
     await require_same_citizen(user, citizen_id, db)
     service = CitizenService(db)
-    return await service.add_education_record(
+    record = await service.add_education_record(
         citizen_id, data, skip_fact_sync=skip_fact_sync
     )
+    defer_recommendations_invalidation(db, citizen_id)
+    return record
 
 
 @router.put(
@@ -128,6 +135,7 @@ async def update_education_record(
     )
     if not updated:
         raise HTTPException(status_code=404, detail="Education record not found")
+    defer_recommendations_invalidation(db, citizen_id)
     return updated
 
 
@@ -149,6 +157,7 @@ async def delete_education_record(
     )
     if not deleted:
         raise HTTPException(status_code=404, detail="Education record not found")
+    defer_recommendations_invalidation(db, citizen_id)
     return {"deleted": True, "record_id": str(record_id)}
 
 
@@ -195,6 +204,7 @@ async def audit_citizen_profile(
 # Profile Facts & Provenance Endpoints (Phase 4)
 # ----------------------------------------------------------------------
 
+
 @router.get("/{citizen_id}/facts")
 async def get_citizen_profile_facts(
     citizen_id: uuid.UUID,
@@ -207,8 +217,11 @@ async def get_citizen_profile_facts(
     """
     await require_same_citizen(user, citizen_id, db)
     from app.services.document_provenance_service import DocumentProvenanceService
+
     service = DocumentProvenanceService(db)
-    return await service.get_citizen_facts_with_provenance(citizen_id)
+    facts = await service.get_citizen_facts_with_provenance(citizen_id)
+    await release_read_only_session(db)
+    return facts
 
 
 @router.get("/{citizen_id}/facts/conflicts")
@@ -223,8 +236,11 @@ async def get_citizen_conflicting_facts(
     """
     await require_same_citizen(user, citizen_id, db)
     from app.services.document_provenance_service import DocumentProvenanceService
+
     service = DocumentProvenanceService(db)
-    return await service.get_conflicting_facts(citizen_id)
+    conflicts = await service.get_conflicting_facts(citizen_id)
+    await release_read_only_session(db)
+    return conflicts
 
 
 @router.get("/{citizen_id}/extracted-prefill")
@@ -239,8 +255,11 @@ async def get_citizen_extracted_prefill(
     """
     await require_same_citizen(user, citizen_id, db)
     from app.services.document_provenance_service import DocumentProvenanceService
+
     service = DocumentProvenanceService(db)
-    return await service.build_extracted_prefill(citizen_id)
+    prefill = await service.build_extracted_prefill(citizen_id)
+    await release_read_only_session(db)
+    return prefill
 
 
 @router.get("/{citizen_id}/facts/{fact_id}/history")
@@ -255,8 +274,10 @@ async def get_fact_provenance_history(
     """
     await require_same_citizen(user, citizen_id, db)
     from app.services.document_provenance_service import DocumentProvenanceService
+
     service = DocumentProvenanceService(db)
     history = await service.get_fact_history(fact_id, citizen_id)
+    await release_read_only_session(db)
     if not history:
         raise HTTPException(status_code=404, detail="Profile fact not found")
     return history

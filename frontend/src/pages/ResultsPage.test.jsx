@@ -733,3 +733,448 @@ describe("ResultsPage Task 2 integration", () => {
     });
   });
 });
+
+describe("ResultsPage Phase 4B Batch 1B optimization", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("1. Fresh assessment: loads recommendations without calling POST /eligibility/evaluate", async () => {
+    const citizenId = "cit-fresh-1";
+    api.citizenService.get.mockResolvedValue({
+      data: { citizen_id: citizenId, full_name: "Fresh Citizen", citizen_type: "Farmer" },
+    });
+    api.recommendationService.getForCitizen.mockResolvedValue({
+      data: {
+        citizen_id: citizenId,
+        total_schemes_evaluated: 2,
+        eligible_count: 1,
+        ineligible_count: 1,
+        information_needed_count: 0,
+        is_stale: false,
+        requires_reevaluation: false,
+        reevaluation_reason: null,
+        eligible_schemes: [
+          {
+            scheme: { scheme_id: "s1", scheme_name: "Fresh Eligible Scheme", status: "ACTIVE" },
+            eligibility_result: true,
+            eligibility_status: "ELIGIBLE",
+            is_stale: false,
+          },
+        ],
+        ineligible_schemes: [
+          {
+            scheme: { scheme_id: "s2", scheme_name: "Fresh Ineligible Scheme", status: "ACTIVE" },
+            eligibility_result: false,
+            eligibility_status: "NOT_ELIGIBLE",
+            is_stale: false,
+          },
+        ],
+        information_needed_schemes: [],
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={[`/results/${citizenId}`]}>
+        <Routes>
+          <Route path="/results/:citizenId" element={<ResultsPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Fresh Eligible Scheme")).toBeInTheDocument();
+    });
+
+    expect(api.recommendationService.getForCitizen).toHaveBeenCalledTimes(1);
+    expect(api.eligibilityService.evaluate).not.toHaveBeenCalled();
+  });
+
+  it("2. Stale assessment: triggers POST /eligibility/evaluate then reloads recommendations", async () => {
+    const citizenId = "cit-stale-opt";
+    api.citizenService.get.mockResolvedValue({
+      data: { citizen_id: citizenId, full_name: "Stale Citizen", citizen_type: "Student" },
+    });
+    api.recommendationService.getForCitizen
+      .mockResolvedValueOnce({
+        data: {
+          citizen_id: citizenId,
+          total_schemes_evaluated: 1,
+          eligible_count: 1,
+          ineligible_count: 0,
+          is_stale: true,
+          requires_reevaluation: true,
+          reevaluation_reason: "profile_updated",
+          eligible_schemes: [
+            {
+              scheme: { scheme_id: "s1", scheme_name: "Old Cached Scheme", status: "ACTIVE" },
+              eligibility_result: true,
+              eligibility_status: "ELIGIBLE",
+              is_stale: true,
+            },
+          ],
+          ineligible_schemes: [],
+          information_needed_schemes: [],
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          citizen_id: citizenId,
+          total_schemes_evaluated: 1,
+          eligible_count: 1,
+          ineligible_count: 0,
+          is_stale: false,
+          requires_reevaluation: false,
+          eligible_schemes: [
+            {
+              scheme: { scheme_id: "s1", scheme_name: "Refreshed Scheme Result", status: "ACTIVE" },
+              eligibility_result: true,
+              eligibility_status: "ELIGIBLE",
+              is_stale: false,
+            },
+          ],
+          ineligible_schemes: [],
+          information_needed_schemes: [],
+        },
+      });
+    api.eligibilityService.evaluate.mockResolvedValue({ data: [] });
+
+    render(
+      <MemoryRouter initialEntries={[`/results/${citizenId}`]}>
+        <Routes>
+          <Route path="/results/:citizenId" element={<ResultsPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Refreshed Scheme Result")).toBeInTheDocument();
+    });
+
+    expect(api.eligibilityService.evaluate).toHaveBeenCalledTimes(1);
+    expect(api.eligibilityService.evaluate).toHaveBeenCalledWith(citizenId);
+    expect(api.recommendationService.getForCitizen).toHaveBeenCalledTimes(2);
+  });
+
+  it("3. No assessment: triggers initial POST /eligibility/evaluate then loads results", async () => {
+    const citizenId = "cit-empty-opt";
+    api.citizenService.get.mockResolvedValue({
+      data: { citizen_id: citizenId, full_name: "New Citizen", citizen_type: "General" },
+    });
+    api.recommendationService.getForCitizen
+      .mockResolvedValueOnce({
+        data: {
+          citizen_id: citizenId,
+          total_schemes_evaluated: 0,
+          eligible_count: 0,
+          ineligible_count: 0,
+          requires_reevaluation: true,
+          reevaluation_reason: "no_assessments",
+          eligible_schemes: [],
+          ineligible_schemes: [],
+          information_needed_schemes: [],
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          citizen_id: citizenId,
+          total_schemes_evaluated: 1,
+          eligible_count: 1,
+          ineligible_count: 0,
+          requires_reevaluation: false,
+          eligible_schemes: [
+            {
+              scheme: { scheme_id: "s-init", scheme_name: "Initially Evaluated Scheme", status: "ACTIVE" },
+              eligibility_result: true,
+              eligibility_status: "ELIGIBLE",
+              is_stale: false,
+            },
+          ],
+          ineligible_schemes: [],
+          information_needed_schemes: [],
+        },
+      });
+    api.eligibilityService.evaluate.mockResolvedValue({ data: [] });
+
+    render(
+      <MemoryRouter initialEntries={[`/results/${citizenId}`]}>
+        <Routes>
+          <Route path="/results/:citizenId" element={<ResultsPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Initially Evaluated Scheme")).toBeInTheDocument();
+    });
+
+    expect(api.eligibilityService.evaluate).toHaveBeenCalledTimes(1);
+    expect(api.recommendationService.getForCitizen).toHaveBeenCalledTimes(2);
+  });
+
+  it("4. Manual reevaluation: clicking Re-evaluate All triggers POST evaluation even when fresh", async () => {
+    const citizenId = "cit-manual-opt";
+    api.citizenService.get.mockResolvedValue({
+      data: { citizen_id: citizenId, full_name: "Manual Citizen", citizen_type: "General" },
+    });
+    api.recommendationService.getForCitizen.mockResolvedValue({
+      data: {
+        citizen_id: citizenId,
+        total_schemes_evaluated: 1,
+        eligible_count: 1,
+        ineligible_count: 0,
+        is_stale: false,
+        requires_reevaluation: false,
+        eligible_schemes: [
+          {
+            scheme: { scheme_id: "s-man", scheme_name: "Manual Check Scheme", status: "ACTIVE" },
+            eligibility_result: true,
+            eligibility_status: "ELIGIBLE",
+          },
+        ],
+        ineligible_schemes: [],
+        information_needed_schemes: [],
+      },
+    });
+    api.eligibilityService.evaluate.mockResolvedValue({ data: [] });
+
+    render(
+      <MemoryRouter initialEntries={[`/results/${citizenId}`]}>
+        <Routes>
+          <Route path="/results/:citizenId" element={<ResultsPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Manual Check Scheme")).toBeInTheDocument();
+    });
+    expect(api.eligibilityService.evaluate).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: /re-evaluate all/i }));
+
+    await waitFor(() => {
+      expect(api.eligibilityService.evaluate).toHaveBeenCalledTimes(1);
+      expect(api.recommendationService.getForCitizen).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("5. Failed evaluation: stale/missing evaluation failure shows ErrorState instead of stale data", async () => {
+    const citizenId = "cit-fail-opt";
+    api.citizenService.get.mockResolvedValue({
+      data: { citizen_id: citizenId, full_name: "Fail Citizen" },
+    });
+    api.recommendationService.getForCitizen.mockResolvedValue({
+      data: {
+        citizen_id: citizenId,
+        total_schemes_evaluated: 1,
+        eligible_count: 1,
+        ineligible_count: 0,
+        is_stale: true,
+        requires_reevaluation: true,
+        eligible_schemes: [
+          {
+            scheme: { scheme_id: "s-stale", scheme_name: "Should Not Appear Stale", status: "ACTIVE" },
+            eligibility_result: true,
+            is_stale: true,
+          },
+        ],
+        ineligible_schemes: [],
+        information_needed_schemes: [],
+      },
+    });
+    api.eligibilityService.evaluate.mockRejectedValue({
+      response: { status: 500, data: { detail: "Backend failure" } },
+    });
+
+    render(
+      <MemoryRouter initialEntries={[`/results/${citizenId}`]}>
+        <Routes>
+          <Route path="/results/:citizenId" element={<ResultsPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Unable to load your eligibility results.")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("Should Not Appear Stale")).not.toBeInTheDocument();
+  });
+
+  it("6. Preserves all three eligibility outcomes cleanly on fresh load", async () => {
+    const citizenId = "cit-all-3";
+    api.citizenService.get.mockResolvedValue({
+      data: { citizen_id: citizenId, full_name: "Tri Citizen", citizen_type: "Student" },
+    });
+    api.recommendationService.getForCitizen.mockResolvedValue({
+      data: {
+        citizen_id: citizenId,
+        total_schemes_evaluated: 3,
+        eligible_count: 1,
+        ineligible_count: 1,
+        information_needed_count: 1,
+        is_stale: false,
+        requires_reevaluation: false,
+        eligible_schemes: [
+          {
+            scheme: { scheme_id: "s-el", scheme_name: "Scheme Alpha Eligible", status: "ACTIVE" },
+            eligibility_result: true,
+            eligibility_status: "ELIGIBLE",
+          },
+        ],
+        information_needed_schemes: [
+          {
+            scheme: { scheme_id: "s-inf", scheme_name: "Scheme Beta Info", status: "ACTIVE" },
+            eligibility_result: false,
+            eligibility_status: "INSUFFICIENT_INFORMATION",
+            missing_critical_facts: ["annual_income"],
+          },
+        ],
+        ineligible_schemes: [
+          {
+            scheme: { scheme_id: "s-nel", scheme_name: "Scheme Gamma Ineligible", status: "ACTIVE" },
+            eligibility_result: false,
+            eligibility_status: "NOT_ELIGIBLE",
+          },
+        ],
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={[`/results/${citizenId}`]}>
+        <Routes>
+          <Route path="/results/:citizenId" element={<ResultsPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Scheme Alpha Eligible")).toBeInTheDocument();
+      expect(screen.getByText("Scheme Beta Info")).toBeInTheDocument();
+      expect(screen.getByText("Scheme Gamma Ineligible")).toBeInTheDocument();
+    });
+    expect(api.eligibilityService.evaluate).not.toHaveBeenCalled();
+  });
+
+  it("7. Fresh results + failed manual reevaluation: keeps fresh cards visible and shows error alert", async () => {
+    const citizenId = "cit-manual-fail-fresh";
+    api.citizenService.get.mockResolvedValue({
+      data: { citizen_id: citizenId, full_name: "Fresh Manual Fail", citizen_type: "General" },
+    });
+    api.recommendationService.getForCitizen.mockResolvedValue({
+      data: {
+        citizen_id: citizenId,
+        total_schemes_evaluated: 3,
+        eligible_count: 1,
+        ineligible_count: 1,
+        information_needed_count: 1,
+        is_stale: false,
+        requires_reevaluation: false,
+        eligible_schemes: [
+          {
+            scheme: { scheme_id: "s-el", scheme_name: "Fresh Eligible Card", status: "ACTIVE" },
+            eligibility_result: true,
+            eligibility_status: "ELIGIBLE",
+          },
+        ],
+        information_needed_schemes: [
+          {
+            scheme: { scheme_id: "s-inf", scheme_name: "Fresh Info Card", status: "ACTIVE" },
+            eligibility_result: false,
+            eligibility_status: "INSUFFICIENT_INFORMATION",
+            missing_critical_facts: ["annual_income"],
+          },
+        ],
+        ineligible_schemes: [
+          {
+            scheme: { scheme_id: "s-nel", scheme_name: "Fresh Ineligible Card", status: "ACTIVE" },
+            eligibility_result: false,
+            eligibility_status: "NOT_ELIGIBLE",
+          },
+        ],
+      },
+    });
+    api.eligibilityService.evaluate.mockRejectedValue({
+      response: { status: 500, data: { detail: "Server error" } },
+    });
+
+    render(
+      <MemoryRouter initialEntries={[`/results/${citizenId}`]}>
+        <Routes>
+          <Route path="/results/:citizenId" element={<ResultsPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Fresh Eligible Card")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /re-evaluate all/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Re-evaluation failed. Please try again.");
+    });
+
+    // Valid fresh cards across all three outcomes remain displayed
+    expect(screen.getByText("Fresh Eligible Card")).toBeInTheDocument();
+    expect(screen.getByText("Fresh Info Card")).toBeInTheDocument();
+    expect(screen.getByText("Fresh Ineligible Card")).toBeInTheDocument();
+  });
+
+  it("8. Stale results + failed manual reevaluation: hides stale cards and shows ErrorState", async () => {
+    const citizenId = "cit-manual-fail-stale";
+    api.citizenService.get.mockResolvedValue({
+      data: { citizen_id: citizenId, full_name: "Stale Manual Fail", citizen_type: "General" },
+    });
+    // First mount: auto-reeval succeeds (resolve #1) but backend still returns stale item (edge state)
+    api.eligibilityService.evaluate
+      .mockResolvedValueOnce({ data: [] })
+      .mockRejectedValueOnce({ response: { status: 500, data: { detail: "Upstream timeout" } } });
+
+    api.recommendationService.getForCitizen.mockResolvedValue({
+      data: {
+        citizen_id: citizenId,
+        total_schemes_evaluated: 1,
+        eligible_count: 1,
+        ineligible_count: 0,
+        is_stale: true,
+        requires_reevaluation: true,
+        eligible_schemes: [
+          {
+            scheme: { scheme_id: "s-st", scheme_name: "Stale Visible Card", status: "ACTIVE" },
+            eligibility_result: true,
+            eligibility_status: "ELIGIBLE",
+            is_stale: true,
+          },
+        ],
+        ineligible_schemes: [],
+        information_needed_schemes: [],
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={[`/results/${citizenId}`]}>
+        <Routes>
+          <Route path="/results/:citizenId" element={<ResultsPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Stale Visible Card")).toBeInTheDocument();
+    });
+
+    // Trigger manual reevaluation which fails with 500
+    fireEvent.click(screen.getByRole("button", { name: /re-evaluate all/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Unable to load your eligibility results.")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("Stale Visible Card")).not.toBeInTheDocument();
+  });
+});

@@ -299,6 +299,10 @@ class ProfileSyncService:
             desired.append(("TWELFTH_PERCENTAGE", str(float(hsc_rec.percentage)), "DECIMAL"))
 
         # 4. Current education facts
+        has_current = any(bool(getattr(r, "is_current", False)) for r in records)
+        if has_current:
+            desired.append(("CURRENTLY_STUDYING", "TRUE", "BOOLEAN"))
+
         curr_rec = next((r for r in records if r.is_current), None) or highest_rec
         if curr_rec:
             desired.append(("CURRENT_EDUCATION_LEVEL", curr_rec.level, "STRING"))
@@ -306,6 +310,9 @@ class ProfileSyncService:
             degree = details.get("degree") or details.get("course_name") or details.get("course_trade")
             if degree:
                 desired.append(("CURRENT_DEGREE", str(degree), "STRING"))
+            course = details.get("course") or details.get("course_name") or details.get("course_trade") or degree
+            if course:
+                desired.append(("COURSE", str(course), "STRING"))
             branch = details.get("branch") or details.get("stream") or details.get("specialization")
             if branch:
                 desired.append(("CURRENT_BRANCH", str(branch), "STRING"))
@@ -469,8 +476,9 @@ class ProfileSyncService:
         unavailable: list[str] = []
         extracted_codes: list[str] = []
 
-        # Lazy read of extracted document prefill for any missing/multi-row/document fields
+        # Lazy read of extracted document prefill for missing/multi-row/document fields
         from app.services.document_provenance_service import DocumentProvenanceService
+
         extracted_bundle = await DocumentProvenanceService(self.db).build_extracted_prefill(citizen_id)
         ext_fields: dict[str, Any] = extracted_bundle.get("form_fields") or {}
 

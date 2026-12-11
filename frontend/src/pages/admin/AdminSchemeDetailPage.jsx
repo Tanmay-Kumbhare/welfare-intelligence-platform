@@ -1,11 +1,12 @@
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { useLanguage } from "../../i18n/LanguageContext";
-import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import Button from "../../components/ui/Button";
 import Badge from "../../components/ui/Badge";
 import Card from "../../components/ui/Card";
 import Input from "../../components/ui/Input";
 import Select from "../../components/ui/Select";
+import LazyRouteBoundary from "../../components/ui/LazyRouteBoundary";
 import { ErrorState, LoadingState } from "../../components/ui/StatusStates";
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
 import useAdminDraft from "../../components/admin/useAdminDraft";
@@ -18,11 +19,12 @@ import {
   SCHEME_SOURCE_TYPES,
   SCHEME_STATUSES,
 } from "../../components/admin/rulesVocabulary";
-import RuleManager from "../../components/admin/RuleManager";
-import DocumentManager from "../../components/admin/DocumentManager";
-import SourceLinkPanel from "../../components/admin/SourceLinkPanel";
-import VerificationPanel from "../../components/admin/VerificationPanel";
-import RuleVersionsPanel from "../../components/admin/RuleVersionsPanel";
+
+const RuleManager = lazy(() => import("../../components/admin/RuleManager"));
+const DocumentManager = lazy(() => import("../../components/admin/DocumentManager"));
+const SourceLinkPanel = lazy(() => import("../../components/admin/SourceLinkPanel"));
+const VerificationPanel = lazy(() => import("../../components/admin/VerificationPanel"));
+const RuleVersionsPanel = lazy(() => import("../../components/admin/RuleVersionsPanel"));
 
 const TABS = [
   { key: "overview", label: "Overview" },
@@ -299,7 +301,8 @@ export default function AdminSchemeDetailPage() {
     adminService
       .listSchemeRuleVersions(id)
       .then((res) => {
-        const activeVer = (res.data || []).find((v) => v.status === "ACTIVE");
+        const items = Array.isArray(res.data) ? res.data : res.data?.items || [];
+        const activeVer = items.find((v) => v.status === "ACTIVE");
         setActiveRuleVersion(activeVer || null);
       })
       .catch(() => {
@@ -509,19 +512,25 @@ export default function AdminSchemeDetailPage() {
         </section>
       )}
 
-      {tab === "rules" && <RuleManager scheme={scheme} onSchemeChanged={load} />}
-      {tab === "versions" && (
-        <RuleVersionsPanel
-          schemeId={id}
-          onVersionsChanged={(vList) => {
-            const activeVer = (vList || []).find((v) => v.status === "ACTIVE");
-            setActiveRuleVersion(activeVer || null);
-          }}
-        />
+      {tab !== "overview" && (
+        <LazyRouteBoundary>
+          <Suspense fallback={<LoadingState label="Loading tab…" />}>
+            {tab === "rules" && <RuleManager scheme={scheme} onSchemeChanged={load} />}
+            {tab === "versions" && (
+              <RuleVersionsPanel
+                schemeId={id}
+                onVersionsChanged={(vList) => {
+                  const activeVer = (vList || []).find((v) => v.status === "ACTIVE");
+                  setActiveRuleVersion(activeVer || null);
+                }}
+              />
+            )}
+            {tab === "documents" && <DocumentManager schemeId={id} />}
+            {tab === "sources" && <SourceLinkPanel schemeId={id} />}
+            {tab === "verification" && <VerificationPanel scheme={scheme} onVerified={load} />}
+          </Suspense>
+        </LazyRouteBoundary>
       )}
-      {tab === "documents" && <DocumentManager schemeId={id} />}
-      {tab === "sources" && <SourceLinkPanel schemeId={id} />}
-      {tab === "verification" && <VerificationPanel scheme={scheme} onVerified={load} />}
     </div>
   );
 }

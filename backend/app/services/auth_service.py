@@ -221,13 +221,13 @@ class AuthService:
         return user, token
 
     async def logout(self, token: str) -> None:
-        session = await self.users.find_session_by_token(token)
+        session = await self.users.find_session_by_token(token, load_roles=False)
         if session is not None:
             await self.users.db.delete(session)
             await self.users.db.flush()
 
     async def refresh_session(self, token: str) -> tuple[UserAccount, str]:
-        session = await self.users.find_session_by_token(token)
+        session = await self.users.find_session_by_token(token, load_roles=False)
         if session is None:
             raise SessionExpiredError()
         if session.expires_at <= datetime.now(timezone.utc):
@@ -249,8 +249,10 @@ class AuthService:
             raise UnauthorizedError()
         return user, new_token
 
-    async def get_authenticated_user(self, token: str) -> UserAccount:
-        session = await self.users.find_session_by_token(token)
+    async def get_authenticated_user(
+        self, token: str, *, load_roles: bool = True
+    ) -> UserAccount:
+        session = await self.users.find_session_by_token(token, load_roles=load_roles)
         if session is None:
             raise UnauthorizedError()
         if session.expires_at <= datetime.now(timezone.utc):
@@ -274,8 +276,12 @@ class AuthService:
                 return [getattr(r, "role", r) for r in roles_attr]
         return await self.users.get_roles(user.user_id)
 
-    async def get_citizen_for_user(self, user: UserAccount) -> CitizenMaster | None:
-        return await self.citizens.get_by_owning_user(user.user_id)
+    async def get_citizen_for_user(
+        self, user: UserAccount, *, full_profile: bool = False
+    ) -> CitizenMaster | None:
+        if full_profile:
+            return await self.citizens.get_by_owning_user(user.user_id)
+        return await self.citizens.get_identity_by_owning_user(user.user_id)
 
 
     async def _create_citizen_profile(

@@ -1,15 +1,18 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Link } from "react-router-dom";
 import AdminListTable from "../../components/admin/AdminListTable";
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
-import RuleTreeEditor from "../../components/admin/RuleTreeEditor";
-import RuleDiffModal from "../../components/admin/RuleDiffModal";
+import LazyRouteBoundary from "../../components/ui/LazyRouteBoundary";
+import { LoadingState } from "../../components/ui/StatusStates";
 import useAdminList from "../../components/admin/useAdminList";
 import Button from "../../components/ui/Button";
 import Card from "../../components/ui/Card";
 import { adminService } from "../../services/api";
 import { extractApiErrorMessage } from "../../utils/apiError";
 import { formatDateTime, shortId } from "../../components/admin/ingestionVocabulary";
+
+const RuleTreeEditor = lazy(() => import("../../components/admin/RuleTreeEditor"));
+const RuleDiffModal = lazy(() => import("../../components/admin/RuleDiffModal"));
 
 const CANDIDATE_STATUS_STYLES = {
   EXTRACTED: "bg-paper-raised text-ink-soft border border-line",
@@ -105,7 +108,7 @@ export default function AdminRuleCandidatesPage() {
           <p className="text-xs italic text-ink font-serif line-clamp-2 bg-accent-tint/20 px-2 py-1 rounded">
             &ldquo;{row.source_text}&rdquo;
           </p>
-          <div className="flex items-center gap-2 mt-1 text-[11px] text-ink-soft">
+          <div className="flex items-center gap-2 mt-1 text-[11px] text-ink-soft flex-wrap">
             <span>Snapshot:</span>
             <Link
               to={`/admin/snapshots/${row.source_document_id}`}
@@ -115,6 +118,12 @@ export default function AdminRuleCandidatesPage() {
             </Link>
             {row.source_section && (
               <span className="font-mono text-[10px]">({row.source_section})</span>
+            )}
+            <span className="text-line">|</span>
+            {row.scheme_name ? (
+              <span className="font-mono text-ink font-medium">{row.scheme_name}</span>
+            ) : (
+              <span className="font-mono text-amber-700">Unassigned scheme</span>
             )}
           </div>
         </div>
@@ -309,29 +318,37 @@ export default function AdminRuleCandidatesPage() {
 
       {/* DECISION TREE VISUAL EDITOR MODAL */}
       {editingTreeCandidate && (
-        <RuleTreeEditor
-          candidate={editingTreeCandidate}
-          onSave={() => {
-            setEditingTreeCandidate(null);
-            list.reload();
-          }}
-          onClose={() => setEditingTreeCandidate(null)}
-        />
+        <LazyRouteBoundary>
+          <Suspense fallback={<LoadingState label="Loading rule tree editor…" />}>
+            <RuleTreeEditor
+              candidate={editingTreeCandidate}
+              onSave={() => {
+                setEditingTreeCandidate(null);
+                list.reload();
+              }}
+              onClose={() => setEditingTreeCandidate(null)}
+            />
+          </Suspense>
+        </LazyRouteBoundary>
       )}
 
       {/* CANDIDATE DIFF & PUBLISHING MODAL */}
       {diffCandidate && (
-        <RuleDiffModal
-          candidate={diffCandidate}
-          onPublished={(version) => {
-            setDiffCandidate(null);
-            setPublishedNotice(
-              `Successfully published Scheme Rule Version v${version.version_number} (Status: ACTIVE). The scheme's active policy has been updated.`
-            );
-            list.reload();
-          }}
-          onClose={() => setDiffCandidate(null)}
-        />
+        <LazyRouteBoundary>
+          <Suspense fallback={<LoadingState label="Loading diff & publish view…" />}>
+            <RuleDiffModal
+              candidate={diffCandidate}
+              onPublished={(version) => {
+                setDiffCandidate(null);
+                setPublishedNotice(
+                  `Successfully published Scheme Rule Version v${version.version_number} (Status: ACTIVE). The scheme's active policy has been updated.`
+                );
+                list.reload();
+              }}
+              onClose={() => setDiffCandidate(null)}
+            />
+          </Suspense>
+        </LazyRouteBoundary>
       )}
 
       {/* REVIEW CONFIRMATION DIALOG */}

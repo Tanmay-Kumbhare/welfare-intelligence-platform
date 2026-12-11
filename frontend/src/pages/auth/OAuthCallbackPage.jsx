@@ -4,6 +4,7 @@ import Card from "../../components/ui/Card";
 import Button from "../../components/ui/Button";
 import { LoadingState } from "../../components/ui/StatusStates";
 import { authService } from "../../services/api";
+import { useAuth } from "../../context/AuthContext";
 import { saveToken, saveUser } from "../../services/auth";
 import { extractApiErrorMessage } from "../../utils/apiError";
 import { useLanguage } from "../../i18n/LanguageContext";
@@ -12,6 +13,7 @@ export default function OAuthCallbackPage() {
   const { t } = useLanguage();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const auth = useAuth();
   const [error, setError] = useState("");
   const [providerName, setProviderName] = useState("External");
   const processedRef = useRef(false);
@@ -92,8 +94,12 @@ export default function OAuthCallbackPage() {
           return;
         }
 
-        saveToken(token);
-        saveUser({ user_id, email, roles });
+        if (auth) {
+          auth.setAuthenticatedSession(token, { user_id, email, roles });
+        } else {
+          saveToken(token);
+          saveUser({ user_id, email, roles });
+        }
 
         // Clean up OAuth session storage
         sessionStorage.removeItem("oauth_provider");

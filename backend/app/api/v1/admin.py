@@ -43,19 +43,35 @@ Groups:
 
 from __future__ import annotations
 
+import logging
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Any, Optional
+from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, EmailStr
-from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy import String, cast, exists, func, inspect as sa_inspect, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.deps import require_admin
-from app.cache import cache, invalidate_schemes, invalidate_form
-from app.database import get_db
+from app.cache import (
+    ADMIN_STATS_CACHE_TTL_SECONDS,
+    ADMIN_STATS_CACHE_VERSION,
+    KEY_ADMIN_STATS_EPOCH,
+    admin_stats_key,
+    cache,
+    defer_all_recommendations_invalidation,
+    defer_schemes_invalidation,
+    invalidate_admin_stats,
+    invalidate_citizen,
+    invalidate_form,
+    invalidate_schemes,
+)
+from app.config import get_settings
+from app.database import get_db, release_read_only_session, session_has_uncommitted_writes
 from app.models.admin_audit import AdminAuditLog
 from app.models.auth import UserAccount, UserRole
 from app.models.citizen import CitizenMaster
@@ -72,6 +88,7 @@ from app.models.scheme_source import (
     RESOURCE_STATUSES,
     RESOURCE_TYPES,
     INGESTION_ITEM_STATUSES,
+    SCHEME_SOURCE_ORG_TYPES,
     SCHEME_SOURCE_TYPES,
     SchemeIngestionItem,
     SchemeIngestionRun,
@@ -91,6 +108,7 @@ from app.services.admin_audit_service import (
     citizen_verification_state,
     document_state,
     form_question_state,
+    profile_fact_state,
     provenance_state,
     resource_state,
     roles_state,
@@ -105,10 +123,41 @@ from app.services.document_admin_service import (
     DocumentAdminError,
     DocumentAdminService,
 )
-from app.services.ingestion_service import IngestionError, run_manual_fetch
-from app.services.resource_service import ResourceError, ResourceService
+from app.services.document_extraction_service import (
+    DocumentExtractionError,
+    extract_snapshot_document,
+)
+from app.services.document_language_service import (
+    DocumentLanguageError,
+    detect_snapshot_language,
+    get_snapshot_translation_view,
+    override_snapshot_language,
+    translate_snapshot_document,
+)
+from app.services.document_service import (
+    delete_physical_file,
+    resolve_safe_storage_path,
+    sanitize_filename,
+)
+from app.services.ingestion_service import (
+    MAX_CONTENT_BYTES,
+    IngestionError,
+    ingest_manual_official_text,
+    ingest_manual_pdf_upload,
+    run_manual_fetch,
+)
+from app.services.resource_service import (
+    ResourceError,
+    ResourceService,
+    canonicalize_source_url,
+    find_domain_warnings,
+)
 from app.services.rule_admin_service import RuleAdminError, RuleAdminService
-from app.services.rule_provenance_service import ProvenanceError, RuleProvenanceService
+from app.services.rule_provenance_service import (
+    ProvenanceError,
+    RuleProvenanceService,
+    is_spa_error_shell,
+)
 from app.services.scheme_admin_service import SchemeAdminError, SchemeAdminService
 from app.services.scheme_source_link_service import (
     SchemeSourceLinkError,
@@ -119,12 +168,40 @@ from app.models.scheme_rule_candidate import (
     EXTRACTION_METHODS,
     SchemeRuleCandidate,
 )
+from app.models.scheme_metadata_candidate import (
+    METADATA_EXTRACTION_METHODS,
+    SchemeDocumentCandidate,
+    SchemeMetadataCandidate,
+)
+from app.schemas.scheme_metadata_candidate import (
+    CandidateReviewDecisionRequest,
+    DocumentCandidateOut,
+    DocumentCandidateUpdate,
+    MetadataCandidateDetailOut,
+    MetadataCandidateSummaryOut,
+    MetadataCandidateUpdate,
+    MetadataExtractionRequest,
+    MetadataExtractionResponse,
+)
+from app.services.scheme_metadata_extraction_service import (
+    SchemeMetadataExtractionError,
+    SchemeMetadataExtractionService,
+)
 from app.schemas.rule_candidate import (
+    AstCandidateOut,
+    AstCandidateUpdateRequest,
+    AstExtractionRequest,
+    AstExtractionResponse,
+    CandidateGroup,
     RuleCandidateOut,
     RuleCandidateReviewDecision,
     RuleCandidateUpdate,
     RuleExtractionRequest,
     RuleExtractionSummary,
+)
+from app.services.eligibility_ast_extraction_service import (
+    EligibilityAstExtractionError,
+    EligibilityAstExtractionService,
 )
 from app.services.rule_extraction_service import (
     ExtractionError,
@@ -136,6 +213,7 @@ from app.schemas.rule_version import (
     RuleTreeDiffOut,
     RuleVersionListItem,
     RuleVersionOut,
+    RuleVersionRollbackRequest,
 )
 from app.services.rule_diff_service import (
     RuleDiffError,
@@ -145,6 +223,39 @@ from app.services.rule_diff_service import (
 from app.services.rule_publishing_service import (
     RulePublishingError,
     RulePublishingService,
+)
+from app.schemas.scheme_review_bundle import (
+    BundleReviewDecisionRequest,
+    SchemeCandidateLinkRequest,
+    SchemeCandidateLinkResponse,
+    SchemeCandidateUnlinkRequest,
+    SchemeReviewBundleDetailOut,
+)
+from app.services.scheme_candidate_linking_service import (
+    SchemeCandidateLinkingError,
+    SchemeCandidateLinkingService,
+)
+from app.schemas.scheme_publication import (
+    BundlePublishPreviewRequest,
+    BundlePublishRequest,
+    SchemePublicationPreviewOut,
+    SchemePublicationRollbackRequest,
+    SchemePublicationVersionOut,
+)
+from app.services.scheme_publishing_service import (
+    SchemePublishingError,
+    SchemePublishingService,
+)
+from app.schemas.fact_review import (
+    AdminFactActionResponse,
+    AdminFactConflictResolveRequest,
+    AdminFactRejectRequest,
+    AdminFactReviewItemOut,
+    AdminFactVerifyRequest,
+)
+from app.services.document_provenance_service import (
+    DocumentProvenanceService,
+    FactReviewError,
 )
 
 router = APIRouter(dependencies=[Depends(require_admin)])
@@ -224,102 +335,145 @@ async def admin_stats(db: AsyncSession = Depends(get_db)) -> Any:
     """Headline counts + scheme status/verification breakdown + short
     recent-activity feeds for the overview page.
 
-    Everything derives from stored data (tbl_scheme_master, the audit
-    foundation); nothing is estimated client-side. The breakdown lives here
-    so the overview cannot mislabel or over-fetch a whole table range.
+    Consolidated into 3 SQL queries (one combined aggregate query across counts
+    and scheme breakdown, plus top-5 users and top-8 audit logs) and backed by a
+    short-lived 20s Redis cache invalidated after committed mutations.
     """
     import logging
     logger = logging.getLogger(__name__)
     try:
-        async def count(model):
-            result = await db.execute(select(func.count()).select_from(model))
-            return result.scalar_one()
-
-        users = await count(UserAccount)
-        citizens = await count(CitizenMaster)
-        schemes = await count(SchemeMaster)
-        submissions = await count(FormSubmission)
-        assessments = await count(EligibilityAssessment)
-
-        # One grouped query for the status split + derived verification
-        # split; the without-rules row needs its own EXISTS comparison.
-        status_rows = await db.execute(
-            select(SchemeMaster.status, func.count()).group_by(SchemeMaster.status)
+        can_use_cache = (
+            isinstance(db, AsyncSession)
+            and not session_has_uncommitted_writes(db)
         )
-        by_status = dict(status_rows.all())
+        cache_key = admin_stats_key()
 
-        verified_schemes = (
-            await db.execute(
-                select(func.count())
-                .select_from(SchemeMaster)
-                .where(SchemeMaster.last_verified_at.is_not(None))
+        def _valid_stats_envelope(cached_val: Any) -> bool:
+            return (
+                isinstance(cached_val, dict)
+                and cached_val.get("cache_version") == ADMIN_STATS_CACHE_VERSION
+                and isinstance(cached_val.get("payload"), dict)
             )
-        ).scalar_one()
 
-        active_without_rules = (
-            await db.execute(
-                select(func.count())
-                .select_from(SchemeMaster)
-                .where(
-                    SchemeMaster.status == "ACTIVE",
-                    ~select(1).exists().where(
-                        SchemeEligibilityRule.scheme_id == SchemeMaster.scheme_id
-                    ),
+        async def _compute_stats_envelope() -> dict[str, Any]:
+            rule_exists = exists().where(
+                SchemeEligibilityRule.scheme_id == SchemeMaster.scheme_id
+            )
+            scheme_agg = (
+                select(
+                    func.count().label("schemes_total"),
+                    func.count()
+                    .filter(SchemeMaster.status == "ACTIVE")
+                    .label("schemes_active"),
+                    func.count()
+                    .filter(SchemeMaster.status.in_(("INACTIVE", "EXPIRED")))
+                    .label("schemes_inactive"),
+                    func.count()
+                    .filter(SchemeMaster.last_verified_at.is_not(None))
+                    .label("schemes_verified"),
+                    func.count()
+                    .filter(SchemeMaster.status == "ACTIVE", ~rule_exists)
+                    .label("schemes_active_without_rules"),
                 )
+                .select_from(SchemeMaster)
+                .subquery()
             )
-        ).scalar_one()
-
-        recent_users = await db.execute(
-            select(UserAccount.email, UserAccount.created_at)
-            .order_by(UserAccount.created_at.desc())
-            .limit(5)
-        )
-        recent_registrations = [
-            {"email": row.email, "created_at": row.created_at}
-            for row in recent_users.all()
-        ]
-
-        recent_audits = await db.execute(
-            select(
-                AdminAuditLog.action,
-                AdminAuditLog.entity_type,
-                AdminAuditLog.outcome,
-                AdminAuditLog.actor_email,
-                AdminAuditLog.created_at,
+            counts_stmt = select(
+                select(func.count()).select_from(UserAccount).scalar_subquery().label("users"),
+                select(func.count()).select_from(CitizenMaster).scalar_subquery().label("citizens"),
+                select(func.count()).select_from(FormSubmission).scalar_subquery().label("submissions"),
+                select(func.count()).select_from(EligibilityAssessment).scalar_subquery().label("assessments"),
+                scheme_agg.c.schemes_total,
+                scheme_agg.c.schemes_active,
+                scheme_agg.c.schemes_inactive,
+                scheme_agg.c.schemes_verified,
+                scheme_agg.c.schemes_active_without_rules,
             )
-            .order_by(AdminAuditLog.created_at.desc())
-            .limit(8)
-        )
-        recent_activity = [
-            {
-                "action": row.action,
-                "entity_type": row.entity_type,
-                "outcome": row.outcome,
-                "actor_email": row.actor_email,
-                "created_at": row.created_at,
+            counts_row = (await db.execute(counts_stmt)).one()
+
+            users = int(counts_row.users or 0)
+            citizens = int(counts_row.citizens or 0)
+            submissions = int(counts_row.submissions or 0)
+            assessments = int(counts_row.assessments or 0)
+            schemes = int(counts_row.schemes_total or 0)
+            schemes_active = int(counts_row.schemes_active or 0)
+            schemes_inactive = int(counts_row.schemes_inactive or 0)
+            verified_schemes = int(counts_row.schemes_verified or 0)
+            active_without_rules = int(counts_row.schemes_active_without_rules or 0)
+
+            recent_users = await db.execute(
+                select(UserAccount.email, UserAccount.created_at)
+                .order_by(UserAccount.created_at.desc())
+                .limit(5)
+            )
+            recent_registrations = [
+                {"email": row.email, "created_at": row.created_at}
+                for row in recent_users.all()
+            ]
+
+            recent_audits = await db.execute(
+                select(
+                    AdminAuditLog.action,
+                    AdminAuditLog.entity_type,
+                    AdminAuditLog.outcome,
+                    AdminAuditLog.actor_email,
+                    AdminAuditLog.created_at,
+                )
+                .order_by(AdminAuditLog.created_at.desc())
+                .limit(8)
+            )
+            recent_activity = [
+                {
+                    "action": row.action,
+                    "entity_type": row.entity_type,
+                    "outcome": row.outcome,
+                    "actor_email": row.actor_email,
+                    "created_at": row.created_at,
+                }
+                for row in recent_audits.all()
+            ]
+            await release_read_only_session(db)
+
+            raw_payload = {
+                "counts": {
+                    "users": users,
+                    "citizens": citizens,
+                    "schemes": schemes,
+                    "submissions": submissions,
+                    "assessments": assessments,
+                },
+                "schemes": {
+                    "total": schemes,
+                    "active": schemes_active,
+                    "inactive": schemes_inactive,
+                    "verified": verified_schemes,
+                    "unverified": max(schemes - verified_schemes, 0),
+                    "active_without_rules": active_without_rules,
+                },
+                "recent_registrations": recent_registrations,
+                "recent_activity": recent_activity,
             }
-            for row in recent_audits.all()
-        ]
+            if not can_use_cache:
+                return {"cache_version": ADMIN_STATS_CACHE_VERSION, "payload": raw_payload}
+            from pydantic_core import to_jsonable_python
 
-        return {
-            "counts": {
-                "users": users,
-                "citizens": citizens,
-                "schemes": schemes,
-                "submissions": submissions,
-                "assessments": assessments,
-            },
-            "schemes": {
-                "total": schemes,
-                "active": by_status.get("ACTIVE", 0),
-                "inactive": by_status.get("INACTIVE", 0) + by_status.get("EXPIRED", 0),
-                "verified": verified_schemes,
-                "unverified": max(schemes - verified_schemes, 0),
-                "active_without_rules": active_without_rules,
-            },
-            "recent_registrations": recent_registrations,
-            "recent_activity": recent_activity,
-        }
+            return {
+                "cache_version": ADMIN_STATS_CACHE_VERSION,
+                "payload": to_jsonable_python(raw_payload),
+            }
+
+        if not can_use_cache:
+            return (await _compute_stats_envelope())["payload"]
+
+        envelope = await cache.singleflight_get_or_set(
+            cache_key,
+            _compute_stats_envelope,
+            ttl=ADMIN_STATS_CACHE_TTL_SECONDS,
+            validate_cached=_valid_stats_envelope,
+            epoch_keys=(KEY_ADMIN_STATS_EPOCH,),
+        )
+        await release_read_only_session(db)
+        return envelope["payload"]
     except Exception:
         # The real error (SQL, driver, configuration) is logged server-side
         # only; the response must never expose internal exception text.
@@ -532,6 +686,8 @@ async def admin_update_roles(
                 outcome=OUTCOME_DENIED,
             )
             await db.commit()
+            db.info.pop("_post_commit_admin_stats", None)
+            await invalidate_admin_stats()
             raise HTTPException(status_code=status_code, detail=detail)
 
     for role_name, membership in existing.items():
@@ -768,7 +924,7 @@ async def admin_update_scheme(
         raise _scheme_admin_error(exc) from exc
 
     # The scheme catalogue/detail served to citizens changed.
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="SCHEME_UPDATED",
@@ -777,6 +933,7 @@ async def admin_update_scheme(
         before=before,
         after=scheme_state(scheme),
     )
+    defer_all_recommendations_invalidation(db)
 
     rule_count_result = await db.execute(
         select(func.count())
@@ -862,7 +1019,7 @@ async def admin_create_scheme(
     except SchemeAdminError as exc:
         raise _scheme_admin_error(exc) from exc
 
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="SCHEME_CREATED",
@@ -870,6 +1027,7 @@ async def admin_create_scheme(
         entity_id=scheme.scheme_id,
         after=scheme_state(scheme),
     )
+    defer_all_recommendations_invalidation(db)
     return await _scheme_out(db, scheme.scheme_id, 0)
 
 
@@ -936,7 +1094,7 @@ async def admin_archive_scheme(
         scheme = await service.archive(scheme_id)
     except SchemeAdminError as exc:
         raise _scheme_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="SCHEME_ARCHIVED",
@@ -945,6 +1103,7 @@ async def admin_archive_scheme(
         before=before,
         after=scheme_state(scheme),
     )
+    defer_all_recommendations_invalidation(db)
     return await _scheme_out(db, scheme.scheme_id)
 
 
@@ -961,7 +1120,7 @@ async def admin_restore_scheme(
         scheme = await service.restore(scheme_id)
     except SchemeAdminError as exc:
         raise _scheme_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="SCHEME_RESTORED",
@@ -970,6 +1129,7 @@ async def admin_restore_scheme(
         before=before,
         after=scheme_state(scheme),
     )
+    defer_all_recommendations_invalidation(db)
     return await _scheme_out(db, scheme.scheme_id)
 
 
@@ -990,7 +1150,7 @@ async def admin_delete_scheme(
         await service.delete(scheme_id)
     except SchemeAdminError as exc:
         raise _scheme_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="SCHEME_DELETED",
@@ -999,6 +1159,7 @@ async def admin_delete_scheme(
         before=before,
         context={"deleted": True},
     )
+    defer_all_recommendations_invalidation(db)
     return {"deleted": True, "scheme_id": str(scheme_id)}
 
 
@@ -1029,7 +1190,7 @@ async def admin_verify_scheme(
         )
     except SchemeAdminError as exc:
         raise _scheme_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="SCHEME_VERIFIED",
@@ -1039,6 +1200,7 @@ async def admin_verify_scheme(
         after=scheme_state(scheme),
         context={"verified_on": body.verified_on},
     )
+    defer_all_recommendations_invalidation(db)
     return await _scheme_out(db, scheme.scheme_id)
 
 
@@ -1188,7 +1350,7 @@ async def admin_create_rule_group(
         )
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="RULE_GROUP_CREATED",
@@ -1196,6 +1358,7 @@ async def admin_create_rule_group(
         entity_id=group.group_id,
         after=rule_group_state(group),
     )
+    defer_all_recommendations_invalidation(db)
     return _group_out(group)
 
 
@@ -1222,7 +1385,7 @@ async def admin_update_rule_group(
         )
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="RULE_GROUP_UPDATED",
@@ -1231,6 +1394,7 @@ async def admin_update_rule_group(
         before=before,
         after=rule_group_state(group),
     )
+    defer_all_recommendations_invalidation(db)
     return _group_out(group)
 
 
@@ -1249,7 +1413,7 @@ async def admin_delete_rule_group(
         await service.delete_group(scheme_id, group_id)
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="RULE_GROUP_DELETED",
@@ -1258,6 +1422,7 @@ async def admin_delete_rule_group(
         before=before,
         context={"scheme_id": str(scheme_id)},
     )
+    defer_all_recommendations_invalidation(db)
     return {"deleted": True, "group_id": str(group_id)}
 
 
@@ -1285,7 +1450,7 @@ async def admin_set_group_combining_operator(
         )
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="SCHEME_GROUP_OPERATOR_CHANGED",
@@ -1294,6 +1459,7 @@ async def admin_set_group_combining_operator(
         before=before,
         after={"group_combining_operator": scheme.group_combining_operator},
     )
+    defer_all_recommendations_invalidation(db)
     return await _scheme_out(db, scheme.scheme_id)
 
 
@@ -1334,7 +1500,7 @@ async def admin_create_rule(
         )
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="RULE_CREATED",
@@ -1342,6 +1508,7 @@ async def admin_create_rule(
         entity_id=rule.rule_id,
         after=rule_state(rule),
     )
+    defer_all_recommendations_invalidation(db)
     return _rule_out(rule)
 
 
@@ -1387,7 +1554,7 @@ async def admin_update_rule(
         )
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="RULE_UPDATED",
@@ -1396,6 +1563,7 @@ async def admin_update_rule(
         before=before,
         after=rule_state(rule),
     )
+    defer_all_recommendations_invalidation(db)
     return _rule_out(rule)
 
 
@@ -1415,7 +1583,7 @@ async def admin_delete_rule(
         await service.delete_rule(scheme_id, rule_id)
     except RuleAdminError as exc:
         raise _rule_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="RULE_DELETED",
@@ -1424,6 +1592,7 @@ async def admin_delete_rule(
         before=before,
         context={"scheme_id": str(scheme_id)},
     )
+    defer_all_recommendations_invalidation(db)
     return {"deleted": True, "rule_id": str(rule_id)}
 
 
@@ -1520,7 +1689,7 @@ async def admin_create_document(
         )
     except DocumentAdminError as exc:
         raise _document_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="DOCUMENT_CREATED",
@@ -1528,6 +1697,7 @@ async def admin_create_document(
         entity_id=document.document_id,
         after=document_state(document),
     )
+    defer_all_recommendations_invalidation(db)
     return _document_out(document)
 
 
@@ -1555,7 +1725,7 @@ async def admin_update_document(
         )
     except DocumentAdminError as exc:
         raise _document_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="DOCUMENT_UPDATED",
@@ -1564,6 +1734,7 @@ async def admin_update_document(
         before=before,
         after=document_state(document),
     )
+    defer_all_recommendations_invalidation(db)
     return _document_out(document)
 
 
@@ -1586,7 +1757,7 @@ async def admin_delete_document(
         await service.delete_document(scheme_id, document_id)
     except DocumentAdminError as exc:
         raise _document_admin_error(exc) from exc
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
     await AdminAuditService(db).record(
         actor=admin,
         action="DOCUMENT_DELETED",
@@ -1595,6 +1766,7 @@ async def admin_delete_document(
         before=before,
         context={"scheme_id": str(scheme_id)},
     )
+    defer_all_recommendations_invalidation(db)
     return {"deleted": True, "document_id": str(document_id)}
 
 
@@ -1960,6 +2132,11 @@ async def admin_update_verification(
         before=before,
         after=citizen_verification_state(citizen),
     )
+    # Commit before invalidating cache so a rolled-back transaction never evicts Redis.
+    await db.commit()
+    db.info.pop("_post_commit_admin_stats", None)
+    await invalidate_citizen(citizen_id)
+    await invalidate_admin_stats()
     return {
         "citizen_id": citizen_id,
         "verification_status": status,
@@ -1977,6 +2154,9 @@ class SourceCreate(BaseModel):
     base_url: str
     authority_name: str | None = None
     status: str = "ACTIVE"
+    org_type: str | None = None
+    precedence_rank: int | None = None
+    fetch_policy: str | None = None
 
 
 class SourceUpdate(BaseModel):
@@ -1985,6 +2165,9 @@ class SourceUpdate(BaseModel):
     base_url: str | None = None
     authority_name: str | None = None
     status: str | None = None
+    org_type: str | None = None
+    precedence_rank: int | None = None
+    fetch_policy: str | None = None
 
 
 class SourceOut(BaseModel):
@@ -1992,7 +2175,11 @@ class SourceOut(BaseModel):
     source_name: str
     source_type: str
     base_url: str | None = None
+    canonical_base_url: str | None = None
     authority_name: str | None = None
+    org_type: str | None = None
+    precedence_rank: int | None = None
+    fetch_policy: str | None = None
     status: str
     created_at: Any
     updated_at: Any | None = None
@@ -2004,6 +2191,7 @@ class SourceOut(BaseModel):
     last_run_at: Any | None = None
     last_success_at: Any | None = None
     last_failed_at: Any | None = None
+    domain_warnings: list[dict[str, str]] = []
 
 
 class SourceDetailOut(SourceOut):
@@ -2016,6 +2204,17 @@ def _require_source_type(value: str) -> str:
         raise HTTPException(
             status_code=400,
             detail=f"source_type must be one of: {', '.join(SCHEME_SOURCE_TYPES)}",
+        )
+    return value
+
+
+def _require_org_type(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if value not in SCHEME_SOURCE_ORG_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"org_type must be one of: {', '.join(SCHEME_SOURCE_ORG_TYPES)}",
         )
     return value
 
@@ -2043,6 +2242,16 @@ def _require_http_url(field: str, value: str | None) -> str:
     if not value.lower().startswith(("http://", "https://")):
         raise HTTPException(
             status_code=400, detail=f"{field} must be an absolute http(s) URL"
+        )
+    parsed = urlparse(value)
+    if parsed.username is not None or parsed.password is not None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{field} must not contain embedded credentials",
+        )
+    if not parsed.hostname:
+        raise HTTPException(
+            status_code=400, detail=f"{field} must contain a valid hostname"
         )
     if len(value) > 500:
         raise HTTPException(
@@ -2140,12 +2349,20 @@ async def admin_source_detail(
         ).all()
     }
 
+    domain_warnings = await find_domain_warnings(
+        db, source.canonical_base_url or source.base_url, exclude_source_id=source_id
+    )
+
     return SourceDetailOut(
         source_id=source.source_id,
         source_name=source.source_name,
         source_type=source.source_type,
         base_url=source.base_url,
+        canonical_base_url=source.canonical_base_url,
         authority_name=source.authority_name,
+        org_type=source.org_type,
+        precedence_rank=source.precedence_rank,
+        fetch_policy=source.fetch_policy,
         status=source.status,
         created_at=source.created_at,
         updated_at=source.updated_at,
@@ -2157,6 +2374,7 @@ async def admin_source_detail(
         last_run_at=last_run[2] if last_run else None,
         last_success_at=outcomes.get("COMPLETED"),
         last_failed_at=outcomes.get("FAILED"),
+        domain_warnings=domain_warnings,
     )
 
 
@@ -2313,7 +2531,11 @@ async def admin_list_sources(
             source_name=source.source_name,
             source_type=source.source_type,
             base_url=source.base_url,
+            canonical_base_url=source.canonical_base_url,
             authority_name=source.authority_name,
+            org_type=source.org_type,
+            precedence_rank=source.precedence_rank,
+            fetch_policy=source.fetch_policy,
             status=source.status,
             created_at=source.created_at,
             updated_at=source.updated_at,
@@ -2349,7 +2571,12 @@ async def admin_create_source(
     """
     name = _require_source_name(body.source_name)
     base_url = _require_http_url("base_url", body.base_url)
+    try:
+        canonical_base_url = canonicalize_source_url(base_url)
+    except ResourceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     _require_source_type(body.source_type)
+    org_type = _require_org_type(body.org_type)
     if body.status not in ("ACTIVE", "INACTIVE", "RETIRED"):
         raise HTTPException(status_code=400, detail="status must be ACTIVE, INACTIVE, or RETIRED")
     if await _source_name_conflict(db, name):
@@ -2362,7 +2589,11 @@ async def admin_create_source(
         source_name=name,
         source_type=body.source_type,
         base_url=base_url,
+        canonical_base_url=canonical_base_url,
         authority_name=body.authority_name,
+        org_type=org_type,
+        precedence_rank=body.precedence_rank,
+        fetch_policy=body.fetch_policy,
         status=body.status,
     )
     db.add(source)
@@ -2376,6 +2607,10 @@ async def admin_create_source(
             detail="A source with this name already exists",
         ) from None
 
+    domain_warnings = await find_domain_warnings(
+        db, canonical_base_url, exclude_source_id=source.source_id
+    )
+
     await AdminAuditService(db).record(
         actor=admin,
         action="SOURCE_CREATED",
@@ -2388,12 +2623,17 @@ async def admin_create_source(
         source_name=source.source_name,
         source_type=source.source_type,
         base_url=source.base_url,
+        canonical_base_url=source.canonical_base_url,
         authority_name=source.authority_name,
+        org_type=source.org_type,
+        precedence_rank=source.precedence_rank,
+        fetch_policy=source.fetch_policy,
         status=source.status,
         created_at=source.created_at,
         updated_at=source.updated_at,
         document_count=0,
         resource_count=0,
+        domain_warnings=domain_warnings,
     )
 
 
@@ -2433,8 +2673,18 @@ async def admin_update_source(
         source.source_name = name
     if body.base_url is not None:
         source.base_url = _require_http_url("base_url", body.base_url)
+        try:
+            source.canonical_base_url = canonicalize_source_url(source.base_url)
+        except ResourceError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     if body.authority_name is not None:
         source.authority_name = body.authority_name
+    if body.org_type is not None:
+        source.org_type = _require_org_type(body.org_type)
+    if body.precedence_rank is not None:
+        source.precedence_rank = body.precedence_rank
+    if body.fetch_policy is not None:
+        source.fetch_policy = body.fetch_policy
     if body.status is not None:
         source.status = body.status
 
@@ -2449,6 +2699,10 @@ async def admin_update_source(
     # updated_at is server-generated (onupdate); reload it inside the async
     # session so response serialization never triggers a lazy load.
     await db.refresh(source)
+
+    domain_warnings = await find_domain_warnings(
+        db, source.canonical_base_url or source.base_url, exclude_source_id=source_id
+    )
 
     # Status transitions get their own audit action; every other edit stays
     # SOURCE_UPDATED with a full before/after snapshot either way.
@@ -2471,10 +2725,15 @@ async def admin_update_source(
         source_name=source.source_name,
         source_type=source.source_type,
         base_url=source.base_url,
+        canonical_base_url=source.canonical_base_url,
         authority_name=source.authority_name,
+        org_type=source.org_type,
+        precedence_rank=source.precedence_rank,
+        fetch_policy=source.fetch_policy,
         status=source.status,
         created_at=source.created_at,
         updated_at=source.updated_at,
+        domain_warnings=domain_warnings,
     )
 
 
@@ -2490,6 +2749,7 @@ class ResourceCreate(BaseModel):
     resource_type: str
     language: str | None = None
     status: str = "ACTIVE"
+    fetch_method: str | None = None
     is_application_portal: bool = False
     notes: str | None = None
 
@@ -2507,6 +2767,7 @@ class ResourceUpdate(BaseModel):
     resource_type: str | None = None
     language: str | None = None
     status: str | None = None
+    fetch_method: str | None = None
     is_application_portal: bool | None = None
     notes: str | None = None
 
@@ -2516,6 +2777,7 @@ class ResourceOut(BaseModel):
     source_id: uuid.UUID
     resource_name: str
     resource_url: str
+    raw_resource_url: str | None = None
     resource_type: str
     language: str | None = None
     status: str | None = None
@@ -2539,6 +2801,7 @@ class ResourceOut(BaseModel):
             source_name=source_name,
             resource_name=r.resource_name,
             resource_url=r.resource_url,
+            raw_resource_url=r.raw_resource_url,
             resource_type=r.resource_type,
             language=r.language,
             status=r.status,
@@ -2578,6 +2841,7 @@ async def _create_resource(
             resource_type=body.resource_type,
             language=body.language,
             status=body.status,
+            fetch_method=body.fetch_method,
             is_application_portal=body.is_application_portal,
             notes=body.notes,
         )
@@ -2767,6 +3031,7 @@ async def admin_update_resource(
             resource_type=body.resource_type,
             language=body.language,
             status=body.status,
+            fetch_method=body.fetch_method,
             is_application_portal=body.is_application_portal,
             notes=body.notes,
         )
@@ -2838,6 +3103,7 @@ async def admin_retire_resource(
 @router.post("/sources/{source_id}/fetch")
 async def admin_fetch_source(
     source_id: uuid.UUID,
+    force: bool = Query(default=False),
     admin: UserAccount = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -2846,6 +3112,7 @@ async def admin_fetch_source(
     One ingestion ITEM per ACTIVE resource (or the source base_url when the
     registry has no active resources yet). Each item stores status, HTTP
     evidence and the snapshot it produced; run counters aggregate them.
+    Unchanged snapshots (matching SHA-256) are skipped unless ``force=true``.
     Never modifies scheme or rule data — the run stops at the raw snapshot
     layer by design. The attempt (including a failed fetch) is audited with
     its outcome and run summary.
@@ -2874,10 +3141,11 @@ async def admin_fetch_source(
 
     before = source_state(source)
     try:
-        run = await run_manual_fetch(db, source)
+        run = await run_manual_fetch(db, source, force=force)
     except IngestionError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+    skipped_unchanged = getattr(run, "_skipped_unchanged", 0)
     await AdminAuditService(db).record(
         actor=admin,
         action="SOURCE_FETCHED",
@@ -2888,6 +3156,8 @@ async def admin_fetch_source(
             "ingestion_run_id": str(run.ingestion_run_id),
             "status": run.status,
             "records_created": run.records_created,
+            "skipped_unchanged": skipped_unchanged,
+            "force": force,
             "error_summary": run.error_summary,
         },
         outcome=OUTCOME_SUCCESS if run.status == "COMPLETED" else OUTCOME_FAILED,
@@ -2901,7 +3171,280 @@ async def admin_fetch_source(
         "records_discovered": run.records_discovered,
         "records_created": run.records_created,
         "records_failed": run.records_failed,
+        "skipped_unchanged": skipped_unchanged,
         "completed_at": run.completed_at,
+    }
+
+
+@router.post("/resources/{resource_id}/fetch")
+async def admin_fetch_resource(
+    resource_id: uuid.UUID,
+    force: bool = Query(default=False),
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Trigger one manual ingestion run scoped to a single ACTIVE resource.
+
+    Reuses ``run_manual_fetch`` so SSRF/DNS-rebinding checks, size limits,
+    SHA-256 idempotency, and audit evidence behave identically to source-wide
+    fetches without duplicating ingestion logic.
+    """
+    resource = await db.get(SchemeSourceResource, resource_id)
+    if resource is None:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    source = await db.get(SchemeSource, resource.source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="Source not found")
+    if resource.status != "ACTIVE":
+        raise HTTPException(status_code=400, detail="Resource is not ACTIVE")
+    if source.status != "ACTIVE":
+        raise HTTPException(status_code=400, detail="Source is not ACTIVE")
+
+    before = resource_state(resource)
+    try:
+        run = await run_manual_fetch(db, source, resources=[resource], force=force)
+    except IngestionError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    skipped_unchanged = getattr(run, "_skipped_unchanged", 0)
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="RESOURCE_FETCHED",
+        entity_type="SOURCE_RESOURCE",
+        entity_id=resource_id,
+        before=before,
+        after={
+            "ingestion_run_id": str(run.ingestion_run_id),
+            "source_id": str(source.source_id),
+            "status": run.status,
+            "records_created": run.records_created,
+            "skipped_unchanged": skipped_unchanged,
+            "force": force,
+            "error_summary": run.error_summary,
+        },
+        outcome=OUTCOME_SUCCESS if run.status == "COMPLETED" else OUTCOME_FAILED,
+    )
+
+    return {
+        "ingestion_run_id": run.ingestion_run_id,
+        "source_id": source.source_id,
+        "resource_id": resource.resource_id,
+        "status": run.status,
+        "error_summary": run.error_summary,
+        "records_discovered": run.records_discovered,
+        "records_created": run.records_created,
+        "records_failed": run.records_failed,
+        "skipped_unchanged": skipped_unchanged,
+        "completed_at": run.completed_at,
+    }
+
+
+async def _validate_optional_source_links(
+    db: AsyncSession,
+    source_id: uuid.UUID,
+    scheme_id: uuid.UUID | None,
+    resource_id: uuid.UUID | None,
+) -> None:
+    if scheme_id is not None and await db.get(SchemeMaster, scheme_id) is None:
+        raise HTTPException(status_code=404, detail="Scheme not found")
+    if resource_id is not None:
+        res = await db.get(SchemeSourceResource, resource_id)
+        if res is None:
+            raise HTTPException(status_code=404, detail="Resource not found")
+        if res.source_id != source_id:
+            raise HTTPException(
+                status_code=400, detail="Resource does not belong to this source"
+            )
+
+
+class ManualTextSubmissionRequest(BaseModel):
+    document_name: str
+    raw_text: str
+    language: str = "en"
+    scheme_id: uuid.UUID | None = None
+    resource_id: uuid.UUID | None = None
+    document_type: str | None = None
+    reference_url: str | None = None
+    published_at: date | None = None
+
+
+@router.post("/sources/{source_id}/upload-pdf", status_code=201)
+async def admin_upload_source_pdf(
+    source_id: uuid.UUID,
+    file: UploadFile = File(...),
+    scheme_id: uuid.UUID | None = Form(default=None),
+    resource_id: uuid.UUID | None = Form(default=None),
+    document_name: str | None = Form(default=None),
+    document_type: str | None = Form(default=None),
+    language: str = Form(default="en"),
+    document_url: str | None = Form(default=None),
+    published_at: date | None = Form(default=None),
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Upload an official government PDF directly under an ACTIVE source."""
+    source = await db.get(SchemeSource, source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="Source not found")
+    if source.status != "ACTIVE":
+        raise HTTPException(status_code=400, detail="Source is not ACTIVE")
+    await _validate_optional_source_links(db, source_id, scheme_id, resource_id)
+
+    chunks: list[bytes] = []
+    total_size = 0
+    while True:
+        chunk = await file.read(65536)
+        if not chunk:
+            break
+        total_size += len(chunk)
+        if total_size > MAX_CONTENT_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Uploaded PDF exceeds maximum size ({MAX_CONTENT_BYTES} bytes)",
+            )
+        chunks.append(chunk)
+    raw_bytes = b"".join(chunks)
+
+    try:
+        document = await ingest_manual_pdf_upload(
+            db,
+            source=source,
+            raw_bytes=raw_bytes,
+            filename=file.filename or "uploaded.pdf",
+            document_name=document_name,
+            document_type=document_type,
+            language=language,
+            scheme_id=scheme_id,
+            resource_id=resource_id,
+            document_url=document_url,
+            published_at=published_at,
+        )
+    except IngestionError as exc:
+        raise HTTPException(
+            status_code=exc.http_status or 400,
+            detail=exc.detail,
+        ) from exc
+
+    try:
+        extracted_len = (
+            await db.execute(
+                select(func.length(SchemeSourceContent.raw_content))
+                .where(
+                    SchemeSourceContent.source_document_id == document.source_document_id,
+                    SchemeSourceContent.content_type == "EXTRACTED_TEXT",
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+        await AdminAuditService(db).record(
+            actor=admin,
+            action="SOURCE_PDF_UPLOADED",
+            entity_type="SCHEME_SOURCE_DOCUMENT",
+            entity_id=document.source_document_id,
+            after={
+                **(source_document_state(document) or {}),
+                "storage_path": document.storage_path,
+                "source_filename": document.source_filename,
+                "ingestion_mode": document.ingestion_mode,
+            },
+        )
+    except Exception:
+        if getattr(document, "_created_physical_file", False) and document.storage_path:
+            from app.utils.async_offload import run_io_bound
+
+            await run_io_bound(
+                delete_physical_file,
+                get_settings().document_storage_path,
+                document.storage_path,
+            )
+        raise
+
+    return {
+        "source_document_id": document.source_document_id,
+        "source_id": document.source_id,
+        "scheme_id": document.scheme_id,
+        "resource_id": document.resource_id,
+        "document_name": document.document_name,
+        "document_url": document.document_url,
+        "document_type": document.document_type,
+        "language": document.language,
+        "version": document.version,
+        "source_filename": document.source_filename,
+        "storage_path": document.storage_path,
+        "content_hash": document.content_hash,
+        "content_type": document.content_type,
+        "content_length": document.content_length,
+        "ingestion_mode": document.ingestion_mode,
+        "processing_status": document.processing_status,
+        "has_extracted_text": extracted_len is not None and extracted_len > 0,
+        "extracted_char_length": extracted_len or 0,
+        "retrieved_at": document.retrieved_at,
+    }
+
+
+@router.post("/sources/{source_id}/manual-text", status_code=201)
+async def admin_submit_manual_official_text(
+    source_id: uuid.UUID,
+    body: ManualTextSubmissionRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Create a curated RAW snapshot from official policy/GR text submitted by an admin."""
+    source = await db.get(SchemeSource, source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="Source not found")
+    if source.status != "ACTIVE":
+        raise HTTPException(status_code=400, detail="Source is not ACTIVE")
+    await _validate_optional_source_links(db, source_id, body.scheme_id, body.resource_id)
+
+    try:
+        document = await ingest_manual_official_text(
+            db,
+            source=source,
+            document_name=body.document_name,
+            raw_text=body.raw_text,
+            language=body.language,
+            scheme_id=body.scheme_id,
+            resource_id=body.resource_id,
+            document_type=body.document_type,
+            reference_url=body.reference_url,
+            published_at=body.published_at,
+        )
+    except IngestionError as exc:
+        raise HTTPException(
+            status_code=exc.http_status or 400,
+            detail=exc.detail,
+        ) from exc
+
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="SOURCE_MANUAL_TEXT_SUBMITTED",
+        entity_type="SCHEME_SOURCE_DOCUMENT",
+        entity_id=document.source_document_id,
+        after={
+            **(source_document_state(document) or {}),
+            "ingestion_mode": document.ingestion_mode,
+        },
+    )
+
+    return {
+        "source_document_id": document.source_document_id,
+        "source_id": document.source_id,
+        "scheme_id": document.scheme_id,
+        "resource_id": document.resource_id,
+        "document_name": document.document_name,
+        "document_url": document.document_url,
+        "document_type": document.document_type,
+        "language": document.language,
+        "version": document.version,
+        "content_hash": document.content_hash,
+        "content_type": document.content_type,
+        "content_length": document.content_length,
+        "ingestion_mode": document.ingestion_mode,
+        "processing_status": document.processing_status,
+        "char_length": len(body.raw_text.strip()),
+        "retrieved_at": document.retrieved_at,
     }
 
 
@@ -3474,7 +4017,14 @@ async def _snapshot_page(
                 "content_length": doc.content_length,
                 "retrieved_at": doc.retrieved_at,
                 "processing_status": doc.processing_status,
+                "language": doc.language,
+                "detected_language": doc.detected_language,
+                "translation_status": doc.translation_status,
                 "content_hash": doc.content_hash,
+                "storage_path": doc.storage_path,
+                "source_filename": doc.source_filename,
+                "ingestion_mode": doc.ingestion_mode,
+                "has_file": bool(doc.storage_path),
                 "error_detail": doc.error_detail,
             }
         )
@@ -3571,6 +4121,16 @@ async def admin_snapshot_detail(
             SchemeSourceContent.content_type,
             SchemeSourceContent.language,
             SchemeSourceContent.processing_status,
+            SchemeSourceContent.extraction_version,
+            SchemeSourceContent.ocr_engine,
+            SchemeSourceContent.confidence,
+            SchemeSourceContent.page_map_json,
+            SchemeSourceContent.source_content_id,
+            SchemeSourceContent.source_text_hash,
+            SchemeSourceContent.translation_provider,
+            SchemeSourceContent.translation_model,
+            SchemeSourceContent.translation_warnings,
+            SchemeSourceContent.normalized_at,
             SchemeSourceContent.retrieved_at,
             func.length(SchemeSourceContent.raw_content),
         )
@@ -3587,6 +4147,12 @@ async def admin_snapshot_detail(
         "document_url": document.document_url,
         "document_type": document.document_type,
         "language": document.language,
+        "detected_language": document.detected_language,
+        "language_detection_method": document.language_detection_method,
+        "language_confidence": document.language_confidence,
+        "language_overridden": bool(document.language_overridden),
+        "translation_status": document.translation_status,
+        "translation_error": document.translation_error,
         "version": document.version,
         "retrieved_at": document.retrieved_at,
         "content_hash": document.content_hash,
@@ -3599,6 +4165,10 @@ async def admin_snapshot_detail(
         "final_url": document.final_url,
         "content_type": document.content_type,
         "content_length": document.content_length,
+        "storage_path": document.storage_path,
+        "source_filename": document.source_filename,
+        "ingestion_mode": document.ingestion_mode,
+        "has_file": bool(document.storage_path),
         "error_detail": document.error_detail,
         "contents": [
             {
@@ -3606,6 +4176,16 @@ async def admin_snapshot_detail(
                 "content_type": content_type,
                 "language": language,
                 "processing_status": processing_status,
+                "extraction_version": extraction_version,
+                "ocr_engine": ocr_engine,
+                "confidence": confidence,
+                "page_map_json": page_map_json,
+                "source_content_id": source_content_id,
+                "source_text_hash": source_text_hash,
+                "translation_provider": translation_provider,
+                "translation_model": translation_model,
+                "translation_warnings": translation_warnings,
+                "normalized_at": normalized_at,
                 "retrieved_at": retrieved_at,
                 "char_length": char_length or 0,
             }
@@ -3614,6 +4194,16 @@ async def admin_snapshot_detail(
                 content_type,
                 language,
                 processing_status,
+                extraction_version,
+                ocr_engine,
+                confidence,
+                page_map_json,
+                source_content_id,
+                source_text_hash,
+                translation_provider,
+                translation_model,
+                translation_warnings,
+                normalized_at,
                 retrieved_at,
                 char_length,
             ) in content_rows
@@ -3626,7 +4216,7 @@ async def admin_snapshot_content(
     source_document_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Raw snapshot text, fetched only when an admin asks to view it."""
+    """Raw and extracted snapshot text, fetched only when an admin asks to view it."""
     exists = (
         await db.execute(
             select(SchemeSourceDocument.source_document_id).where(
@@ -3653,12 +4243,328 @@ async def admin_snapshot_content(
                 "language": content.language,
                 "processing_status": content.processing_status,
                 "extraction_version": content.extraction_version,
+                "ocr_engine": content.ocr_engine,
+                "confidence": content.confidence,
+                "page_map_json": content.page_map_json,
+                "source_content_id": content.source_content_id,
+                "source_text_hash": content.source_text_hash,
+                "translation_provider": content.translation_provider,
+                "translation_model": content.translation_model,
+                "translation_warnings": content.translation_warnings,
+                "normalized_at": content.normalized_at,
                 "retrieved_at": content.retrieved_at,
                 "raw_content": content.raw_content,
             }
             for content in rows
         ],
     }
+
+
+@router.post("/snapshots/{source_document_id}/extract")
+async def admin_extract_snapshot(
+    source_document_id: uuid.UUID,
+    force: bool = Query(default=False),
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Trigger or retry structured extraction for a snapshot (HTML, PDF, OCR, or text)."""
+    try:
+        result = await extract_snapshot_document(
+            db,
+            source_document_id,
+            force=force,
+            commit_state_transitions=True,
+        )
+    except DocumentExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    if not result.reused:
+        await AdminAuditService(db).record(
+            actor=admin,
+            action="SNAPSHOT_EXTRACTED",
+            entity_type="SCHEME_SOURCE_DOCUMENT",
+            entity_id=source_document_id,
+            after={
+                **(source_document_state(result.document) or {}),
+                "content_id": str(result.content.content_id),
+                "extraction_version": result.content.extraction_version,
+                "ocr_engine": result.content.ocr_engine,
+                "confidence": result.content.confidence,
+                "page_count": (
+                    len(result.content.page_map_json)
+                    if result.content.page_map_json
+                    else 0
+                ),
+            },
+        )
+
+    return {
+        "source_document_id": result.document.source_document_id,
+        "processing_status": result.document.processing_status,
+        "content_id": result.content.content_id,
+        "extraction_version": result.content.extraction_version,
+        "reused": result.reused,
+        "ocr_engine": result.content.ocr_engine,
+        "confidence": result.content.confidence,
+        "page_map_json": result.content.page_map_json,
+        "char_length": len(result.content.raw_content or ""),
+    }
+
+
+class SnapshotLanguageOverrideRequest(BaseModel):
+    language: str
+    reason: str | None = None
+
+
+@router.post("/snapshots/{source_document_id}/detect-language")
+async def admin_detect_snapshot_language(
+    source_document_id: uuid.UUID,
+    force: bool = Query(default=False),
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Detect the primary/mixed language of an extracted snapshot."""
+    doc_before = await db.get(SchemeSourceDocument, source_document_id)
+    if doc_before is None:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    before = source_document_state(doc_before)
+
+    try:
+        res = await detect_snapshot_language(
+            db,
+            source_document_id,
+            force=force,
+            commit_state_transitions=True,
+        )
+    except DocumentLanguageError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="SNAPSHOT_LANGUAGE_DETECTED",
+        entity_type="SCHEME_SOURCE_DOCUMENT",
+        entity_id=source_document_id,
+        before=before,
+        after=source_document_state(res.document),
+        context={"detection": res.detection.to_dict(), "force": force},
+    )
+    return {
+        "source_document_id": res.document.source_document_id,
+        "language": res.document.language,
+        "detected_language": res.document.detected_language,
+        "language_detection_method": res.document.language_detection_method,
+        "language_confidence": res.document.language_confidence,
+        "language_overridden": bool(res.document.language_overridden),
+        "updated_language": res.updated_language,
+        **res.detection.to_dict(),
+    }
+
+
+@router.patch("/snapshots/{source_document_id}/language")
+async def admin_override_snapshot_language(
+    source_document_id: uuid.UUID,
+    body: SnapshotLanguageOverrideRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Explicitly override a snapshot's language (audited)."""
+    doc_before = await db.get(SchemeSourceDocument, source_document_id)
+    if doc_before is None:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    before = source_document_state(doc_before)
+
+    try:
+        updated = await override_snapshot_language(
+            db,
+            source_document_id,
+            language=body.language,
+        )
+    except DocumentLanguageError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="SNAPSHOT_LANGUAGE_OVERRIDDEN",
+        entity_type="SCHEME_SOURCE_DOCUMENT",
+        entity_id=source_document_id,
+        before=before,
+        after=source_document_state(updated),
+        context={"reason": body.reason},
+    )
+    return {
+        "source_document_id": updated.source_document_id,
+        "language": updated.language,
+        "detected_language": updated.detected_language,
+        "language_detection_method": updated.language_detection_method,
+        "language_confidence": updated.language_confidence,
+        "language_overridden": bool(updated.language_overridden),
+    }
+
+
+@router.post("/snapshots/{source_document_id}/translate")
+async def admin_translate_snapshot(
+    source_document_id: uuid.UUID,
+    force: bool = Query(default=False),
+    provider: str | None = Query(default=None),
+    target_language: str = Query(default="en"),
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Translate/normalize a snapshot to English NORMALIZED text with parity validation."""
+    doc_before = await db.get(SchemeSourceDocument, source_document_id)
+    if doc_before is None:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    before = source_document_state(doc_before)
+
+    try:
+        res = await translate_snapshot_document(
+            db,
+            source_document_id,
+            force=force,
+            target_language=target_language,
+            provider_name=provider,
+            commit_state_transitions=True,
+        )
+    except DocumentLanguageError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    if not res.reused:
+        await AdminAuditService(db).record(
+            actor=admin,
+            action="SNAPSHOT_TRANSLATED",
+            entity_type="SCHEME_SOURCE_DOCUMENT",
+            entity_id=source_document_id,
+            before=before,
+            after={
+                **(source_document_state(res.document) or {}),
+                "normalized_content_id": str(res.content.content_id),
+                "translation_provider": res.content.translation_provider,
+                "translation_model": res.content.translation_model,
+                "warning_count": len(res.warnings),
+            },
+            context={"force": force, "requested_provider": provider},
+        )
+
+    return {
+        "source_document_id": res.document.source_document_id,
+        "language": res.document.language,
+        "detected_language": res.document.detected_language,
+        "language_detection_method": res.document.language_detection_method,
+        "language_confidence": res.document.language_confidence,
+        "translation_status": res.document.translation_status,
+        "content_id": res.content.content_id,
+        "source_content_id": res.content.source_content_id,
+        "translation_provider": res.content.translation_provider,
+        "translation_model": res.content.translation_model,
+        "translation_warnings": res.warnings,
+        "normalized_at": res.content.normalized_at,
+        "reused": res.reused,
+        "char_length": len(res.content.raw_content or ""),
+        "page_map_json": res.content.page_map_json,
+    }
+
+
+@router.post("/snapshots/{source_document_id}/translate/retry")
+async def admin_retry_snapshot_translation(
+    source_document_id: uuid.UUID,
+    provider: str | None = Query(default=None),
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Safely retry translation after failure without destroying prior valid evidence."""
+    doc_before = await db.get(SchemeSourceDocument, source_document_id)
+    if doc_before is None:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    before = source_document_state(doc_before)
+
+    try:
+        res = await translate_snapshot_document(
+            db,
+            source_document_id,
+            force=True,
+            provider_name=provider,
+            commit_state_transitions=True,
+        )
+    except DocumentLanguageError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    await AdminAuditService(db).record(
+        actor=admin,
+        action="SNAPSHOT_TRANSLATION_RETRIED",
+        entity_type="SCHEME_SOURCE_DOCUMENT",
+        entity_id=source_document_id,
+        before=before,
+        after={
+            **(source_document_state(res.document) or {}),
+            "normalized_content_id": str(res.content.content_id),
+            "translation_provider": res.content.translation_provider,
+            "translation_model": res.content.translation_model,
+            "warning_count": len(res.warnings),
+        },
+        context={"requested_provider": provider},
+    )
+    return {
+        "source_document_id": res.document.source_document_id,
+        "language": res.document.language,
+        "detected_language": res.document.detected_language,
+        "language_detection_method": res.document.language_detection_method,
+        "language_confidence": res.document.language_confidence,
+        "translation_status": res.document.translation_status,
+        "content_id": res.content.content_id,
+        "source_content_id": res.content.source_content_id,
+        "translation_provider": res.content.translation_provider,
+        "translation_model": res.content.translation_model,
+        "translation_warnings": res.warnings,
+        "normalized_at": res.content.normalized_at,
+        "reused": res.reused,
+        "char_length": len(res.content.raw_content or ""),
+        "page_map_json": res.content.page_map_json,
+    }
+
+
+@router.get("/snapshots/{source_document_id}/translation")
+async def admin_snapshot_translation_detail(
+    source_document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """View original RAW/EXTRACTED_TEXT alongside English NORMALIZED & parity warnings."""
+    try:
+        return await get_snapshot_translation_view(db, source_document_id)
+    except DocumentLanguageError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@router.get("/snapshots/{source_document_id}/file")
+async def admin_snapshot_file_download(
+    source_document_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Download the persisted binary PDF stored for a snapshot, if present."""
+    document = await db.get(SchemeSourceDocument, source_document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    if not document.storage_path:
+        raise HTTPException(
+            status_code=404, detail="Snapshot has no stored binary file"
+        )
+    try:
+        resolved = resolve_safe_storage_path(
+            get_settings().document_storage_path, document.storage_path
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not resolved.is_file():
+        raise HTTPException(
+            status_code=404, detail="Stored file not found on disk"
+        )
+    download_name = sanitize_filename(
+        document.source_filename or f"{document.document_name}.pdf"
+    )
+    return FileResponse(
+        path=str(resolved),
+        media_type=document.content_type or "application/pdf",
+        filename=download_name,
+    )
 
 
 # ------------------------------------------------------------------
@@ -4159,6 +5065,7 @@ async def admin_cache_clear(
             "forms_keys_removed": forms_removed,
         },
     )
+    defer_all_recommendations_invalidation(db)
     return {
         "cleared": True,
         "schemes_keys_removed": schemes_removed,
@@ -4179,31 +5086,62 @@ _RULE_CANDIDATE_SORT_FIELDS = {
 }
 
 
+async def _ensure_candidate_loaded(candidate: SchemeRuleCandidate, db: AsyncSession) -> None:
+    """Refresh server-computed attributes (e.g. updated_at after flush) inside async IO."""
+    if not isinstance(db, AsyncSession):
+        return
+    try:
+        insp = sa_inspect(candidate)
+        if insp.persistent and insp.expired_attributes:
+            await db.refresh(candidate)
+    except Exception:
+        pass
+
+
 async def _serialize_rule_candidate(
-    candidate: SchemeRuleCandidate, db: AsyncSession
+    candidate: SchemeRuleCandidate,
+    db: AsyncSession,
+    *,
+    docs_by_id: dict[uuid.UUID, SchemeSourceDocument] | None = None,
+    schemes_by_id: dict[uuid.UUID, SchemeMaster] | None = None,
+    resources_by_id: dict[uuid.UUID, SchemeSourceResource] | None = None,
+    extraction_service: RuleExtractionService | None = None,
 ) -> RuleCandidateOut:
     """Enrich candidate with associated document, scheme, and resource names."""
+    await _ensure_candidate_loaded(candidate, db)
     doc_name = None
     doc_url = None
     if candidate.source_document_id:
-        doc = await db.get(SchemeSourceDocument, candidate.source_document_id)
+        doc = (
+            docs_by_id.get(candidate.source_document_id)
+            if docs_by_id is not None
+            else await db.get(SchemeSourceDocument, candidate.source_document_id)
+        )
         if doc:
             doc_name = doc.document_name
             doc_url = doc.document_url
 
     scheme_name = None
     if candidate.scheme_id:
-        scheme = await db.get(SchemeMaster, candidate.scheme_id)
+        scheme = (
+            schemes_by_id.get(candidate.scheme_id)
+            if schemes_by_id is not None
+            else await db.get(SchemeMaster, candidate.scheme_id)
+        )
         if scheme:
             scheme_name = scheme.scheme_name
 
     resource_name = None
     if candidate.resource_id:
-        resource = await db.get(SchemeSourceResource, candidate.resource_id)
+        resource = (
+            resources_by_id.get(candidate.resource_id)
+            if resources_by_id is not None
+            else await db.get(SchemeSourceResource, candidate.resource_id)
+        )
         if resource:
             resource_name = resource.resource_name
 
-    service = RuleExtractionService(db)
+    service = extraction_service or RuleExtractionService(db)
     rule_tree = service.build_candidate_tree(candidate)
     human_explanation = service.generate_tree_explanation(rule_tree)
 
@@ -4248,6 +5186,52 @@ async def _serialize_rule_candidate(
     )
 
 
+async def _serialize_rule_candidates_batch(
+    candidates: list[SchemeRuleCandidate], db: AsyncSession
+) -> list[RuleCandidateOut]:
+    """Batch-load related document, scheme, and resource entities to avoid N+1 round-trips."""
+    if not candidates:
+        return []
+
+    doc_ids = {c.source_document_id for c in candidates if c.source_document_id}
+    scheme_ids = {c.scheme_id for c in candidates if c.scheme_id}
+    resource_ids = {c.resource_id for c in candidates if c.resource_id}
+
+    docs_by_id: dict[uuid.UUID, SchemeSourceDocument] = {}
+    if doc_ids:
+        res = await db.execute(
+            select(SchemeSourceDocument).where(SchemeSourceDocument.source_document_id.in_(doc_ids))
+        )
+        docs_by_id = {d.source_document_id: d for d in res.scalars().all()}
+
+    schemes_by_id: dict[uuid.UUID, SchemeMaster] = {}
+    if scheme_ids:
+        res = await db.execute(
+            select(SchemeMaster).where(SchemeMaster.scheme_id.in_(scheme_ids))
+        )
+        schemes_by_id = {s.scheme_id: s for s in res.scalars().all()}
+
+    resources_by_id: dict[uuid.UUID, SchemeSourceResource] = {}
+    if resource_ids:
+        res = await db.execute(
+            select(SchemeSourceResource).where(SchemeSourceResource.resource_id.in_(resource_ids))
+        )
+        resources_by_id = {r.resource_id: r for r in res.scalars().all()}
+
+    service = RuleExtractionService(db)
+    return [
+        await _serialize_rule_candidate(
+            c,
+            db,
+            docs_by_id=docs_by_id,
+            schemes_by_id=schemes_by_id,
+            resources_by_id=resources_by_id,
+            extraction_service=service,
+        )
+        for c in candidates
+    ]
+
+
 @router.post(
     "/snapshots/{source_document_id}/extract-rules",
     response_model=RuleExtractionSummary,
@@ -4259,23 +5243,48 @@ async def admin_extract_rules_from_snapshot(
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Start structured eligibility rule extraction from snapshot text."""
+    logger = logging.getLogger(__name__)
     service = RuleExtractionService(db)
     try:
+        doc, full_text, sentences = await service.get_snapshot_content(source_document_id)
         candidates = await service.extract_rules_from_snapshot(
             source_document_id,
             scheme_id=body.scheme_id,
             force_strategy=body.force_strategy,
             admin_user=admin,
         )
+        method = candidates[0].extraction_method if candidates else (body.force_strategy or "auto")
+        provider = candidates[0].model_provider if candidates else None
+        version = candidates[0].model_version if candidates else None
+
+        out_candidates = await _serialize_rule_candidates_batch(list(candidates), db)
+        await db.commit()
     except ExtractionError as exc:
+        await db.rollback()
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    except Exception as exc:
+        await db.rollback()
+        logger.exception(
+            "Rule extraction failed for source_document_id=%s", source_document_id
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="Rule extraction failed unexpectedly while processing snapshot content.",
+        ) from exc
 
-    doc = await db.get(SchemeSourceDocument, source_document_id)
-    method = candidates[0].extraction_method if candidates else (body.force_strategy or "auto")
-    provider = candidates[0].model_provider if candidates else None
-    version = candidates[0].model_version if candidates else None
+    diagnostic_message: str | None = None
+    if len(out_candidates) == 0:
+        if is_spa_error_shell(full_text, sentences):
+            diagnostic_message = (
+                "This webpage returned a client-rendered JavaScript/error shell with no readable eligibility text "
+                "(common for portals like MyScheme). Please upload the scheme's official PDF or Government Resolution (GR) instead."
+            )
+        else:
+            diagnostic_message = (
+                f"Segmented {len(sentences)} sentence(s) from this snapshot, but no structured eligibility criteria matched. "
+                "Inspect 'Stored Content Variants' below or upload the official scheme PDF / GR."
+            )
 
-    out_candidates = [await _serialize_rule_candidate(c, db) for c in candidates]
     return RuleExtractionSummary(
         source_document_id=source_document_id,
         scheme_id=doc.scheme_id if doc else body.scheme_id,
@@ -4283,6 +5292,8 @@ async def admin_extract_rules_from_snapshot(
         model_provider=provider,
         model_version=version,
         extracted_count=len(out_candidates),
+        sentence_count=len(sentences),
+        diagnostic_message=diagnostic_message,
         extracted_at=datetime.now(timezone.utc),
         candidates=out_candidates,
     )
@@ -4340,7 +5351,8 @@ async def admin_list_snapshot_candidates(
         .limit(size)
     )
     items = list((await db.execute(query)).scalars().all())
-    enriched_items = [await _serialize_rule_candidate(item, db) for item in items]
+    enriched_items = await _serialize_rule_candidates_batch(items, db)
+    await release_read_only_session(db)
 
     return Paged(
         items=enriched_items,
@@ -4416,7 +5428,8 @@ async def admin_list_rule_candidates(
         .limit(size)
     )
     items = list((await db.execute(query)).scalars().all())
-    enriched_items = [await _serialize_rule_candidate(item, db) for item in items]
+    enriched_items = await _serialize_rule_candidates_batch(items, db)
+    await release_read_only_session(db)
 
     return Paged(
         items=enriched_items,
@@ -4487,23 +5500,34 @@ async def admin_review_rule_candidate(
 async def _serialize_rule_version(
     version: SchemeRuleVersion, db: AsyncSession
 ) -> RuleVersionOut:
+    unloaded = sa_inspect(version).unloaded
+
     publisher_email = None
     if version.published_by_user_id:
-        user = await db.get(UserAccount, version.published_by_user_id)
-        if user:
-            publisher_email = user.email
+        if "published_by" not in unloaded:
+            publisher_email = getattr(version.published_by, "email", None)
+        else:
+            user = await db.get(UserAccount, version.published_by_user_id)
+            if user:
+                publisher_email = user.email
 
     approver_email = None
     if version.approved_by_user_id:
-        approver = await db.get(UserAccount, version.approved_by_user_id)
-        if approver:
-            approver_email = approver.email
+        if "approved_by" not in unloaded:
+            approver_email = getattr(version.approved_by, "email", None)
+        else:
+            approver = await db.get(UserAccount, version.approved_by_user_id)
+            if approver:
+                approver_email = approver.email
 
     scheme_name = None
     if version.scheme_id:
-        scheme = await db.get(SchemeMaster, version.scheme_id)
-        if scheme:
-            scheme_name = scheme.scheme_name
+        if "scheme" not in unloaded:
+            scheme_name = getattr(version.scheme, "scheme_name", None)
+        else:
+            scheme = await db.get(SchemeMaster, version.scheme_id)
+            if scheme:
+                scheme_name = scheme.scheme_name
 
     explanation = RuleExtractionService(db).generate_tree_explanation(version.rule_tree)
 
@@ -4528,19 +5552,34 @@ async def _serialize_rule_version(
 
 
 async def _serialize_rule_version_list_item(
-    version: SchemeRuleVersion, db: AsyncSession
+    version: SchemeRuleVersion,
+    db: AsyncSession,
+    *,
+    users_by_id: dict[uuid.UUID, UserAccount] | None = None,
 ) -> RuleVersionListItem:
-    pub_email = getattr(version.published_by, "email", None)
-    if not pub_email and version.published_by_user_id:
-        u = await db.get(UserAccount, version.published_by_user_id)
-        if u:
-            pub_email = u.email
+    unloaded = sa_inspect(version).unloaded
 
-    app_email = getattr(version.approved_by, "email", None)
-    if not app_email and version.approved_by_user_id:
-        u = await db.get(UserAccount, version.approved_by_user_id)
-        if u:
-            app_email = u.email
+    pub_email = None
+    if version.published_by_user_id:
+        if "published_by" not in unloaded:
+            pub_email = getattr(version.published_by, "email", None)
+        elif users_by_id is not None:
+            u = users_by_id.get(version.published_by_user_id)
+            pub_email = u.email if u else None
+        else:
+            u = await db.get(UserAccount, version.published_by_user_id)
+            pub_email = u.email if u else None
+
+    app_email = None
+    if version.approved_by_user_id:
+        if "approved_by" not in unloaded:
+            app_email = getattr(version.approved_by, "email", None)
+        elif users_by_id is not None:
+            u = users_by_id.get(version.approved_by_user_id)
+            app_email = u.email if u else None
+        else:
+            u = await db.get(UserAccount, version.approved_by_user_id)
+            app_email = u.email if u else None
 
     leaves = _collect_leaf_conditions(version.rule_tree)
 
@@ -4559,6 +5598,34 @@ async def _serialize_rule_version_list_item(
         approver_email=app_email,
         criteria_count=len(leaves),
     )
+
+
+async def _serialize_rule_version_list_items_batch(
+    versions: list[SchemeRuleVersion], db: AsyncSession
+) -> list[RuleVersionListItem]:
+    """Batch-load any unloaded publisher/approver UserAccounts across paged versions."""
+    if not versions:
+        return []
+
+    missing_user_ids: set[uuid.UUID] = set()
+    for v in versions:
+        unloaded = sa_inspect(v).unloaded
+        if v.published_by_user_id and "published_by" in unloaded:
+            missing_user_ids.add(v.published_by_user_id)
+        if v.approved_by_user_id and "approved_by" in unloaded:
+            missing_user_ids.add(v.approved_by_user_id)
+
+    users_by_id: dict[uuid.UUID, UserAccount] = {}
+    if missing_user_ids:
+        res = await db.execute(
+            select(UserAccount).where(UserAccount.user_id.in_(missing_user_ids))
+        )
+        users_by_id = {u.user_id: u for u in res.scalars().all()}
+
+    return [
+        await _serialize_rule_version_list_item(v, db, users_by_id=users_by_id)
+        for v in versions
+    ]
 
 
 @router.get(
@@ -4603,7 +5670,8 @@ async def admin_publish_rule_candidate(
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
     # Invalidate scheme reference cache gracefully
-    await invalidate_schemes()
+    defer_schemes_invalidation(db)
+    defer_all_recommendations_invalidation(db)
 
     return await _serialize_rule_version(version, db)
 
@@ -4622,7 +5690,7 @@ async def admin_list_scheme_rule_versions(
     page, size = _resolve_paging(page, page_size)
     service = RulePublishingService(db)
     items, total = await service.list_scheme_versions(scheme_id, page=page, page_size=size)
-    serialized_items = [await _serialize_rule_version_list_item(item, db) for item in items]
+    serialized_items = await _serialize_rule_version_list_items_batch(list(items), db)
 
     return Paged(
         items=serialized_items,
@@ -4648,3 +5716,1253 @@ async def admin_get_scheme_rule_version(
     if version is None:
         raise HTTPException(status_code=404, detail="Rule version not found")
     return await _serialize_rule_version(version, db)
+
+
+@router.post(
+    "/schemes/{scheme_id}/rule-versions/{version_id}/rollback",
+    response_model=RuleVersionOut,
+)
+async def admin_rollback_scheme_rule_version(
+    scheme_id: uuid.UUID,
+    version_id: uuid.UUID,
+    body: RuleVersionRollbackRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Safely roll back a scheme to a previous immutable SchemeRuleVersion.
+    Marks the current active version as ROLLED_BACK (never deleting history)
+    and appends a new ACTIVE version restoring the target version's canonical AST.
+    """
+    service = RulePublishingService(db)
+    try:
+        version = await service.rollback_to_version(
+            scheme_id=scheme_id,
+            target_version_id=version_id,
+            actor=admin,
+            reason=body.reason,
+            expected_active_version_id=body.expected_active_version_id,
+        )
+    except RulePublishingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    defer_schemes_invalidation(db)
+    defer_all_recommendations_invalidation(db)
+
+    return await _serialize_rule_version(version, db)
+
+
+# ------------------------------------------------------------------
+# Batch 3A: Scheme Metadata & Required-Document Extraction & Review
+# ------------------------------------------------------------------
+
+_METADATA_CANDIDATE_SORT_FIELDS = {
+    "created_at": SchemeMetadataCandidate.created_at,
+    "extracted_at": SchemeMetadataCandidate.extracted_at,
+    "scheme_name": SchemeMetadataCandidate.scheme_name,
+    "status": SchemeMetadataCandidate.status,
+    "confidence": SchemeMetadataCandidate.confidence,
+}
+
+
+async def _serialize_metadata_summary(
+    cand: SchemeMetadataCandidate, db: AsyncSession
+) -> MetadataCandidateSummaryOut:
+    doc = await db.get(SchemeSourceDocument, cand.source_document_id)
+    scheme = await db.get(SchemeMaster, cand.scheme_id) if cand.scheme_id else None
+    doc_count = (
+        await db.execute(
+            select(func.count())
+            .select_from(SchemeDocumentCandidate)
+            .where(SchemeDocumentCandidate.metadata_candidate_id == cand.candidate_id)
+        )
+    ).scalar_one()
+    return MetadataCandidateSummaryOut(
+        candidate_id=cand.candidate_id,
+        source_document_id=cand.source_document_id,
+        normalized_content_id=cand.normalized_content_id,
+        extracted_content_id=cand.extracted_content_id,
+        scheme_id=cand.scheme_id,
+        resource_id=cand.resource_id,
+        scheme_name=cand.scheme_name,
+        official_scheme_identifier=cand.official_scheme_identifier,
+        department_name=cand.department_name,
+        scheme_category=cand.scheme_category,
+        target_persona=cand.target_persona,
+        application_mode=cand.application_mode,
+        application_url=cand.application_url,
+        application_window_type=cand.application_window_type,
+        start_date=cand.start_date,
+        end_date=cand.end_date,
+        extraction_method=cand.extraction_method,
+        model_provider=cand.model_provider,
+        model_version=cand.model_version,
+        confidence=cand.confidence,
+        status=cand.status,
+        reviewed_by_user_id=cand.reviewed_by_user_id,
+        reviewed_at=cand.reviewed_at,
+        review_notes=cand.review_notes,
+        extracted_at=cand.extracted_at,
+        created_at=cand.created_at,
+        updated_at=cand.updated_at,
+        document_count=int(doc_count),
+        conflict_count=len(cand.conflicts_json or []),
+        missing_fields_count=len(cand.missing_fields_json or []),
+        document_name=doc.document_name if doc else None,
+        scheme_name_linked=scheme.scheme_name if scheme else None,
+    )
+
+
+async def _serialize_metadata_detail(
+    cand: SchemeMetadataCandidate, db: AsyncSession
+) -> MetadataCandidateDetailOut:
+    summary = await _serialize_metadata_summary(cand, db)
+    docs_res = await db.execute(
+        select(SchemeDocumentCandidate)
+        .where(SchemeDocumentCandidate.metadata_candidate_id == cand.candidate_id)
+        .order_by(SchemeDocumentCandidate.created_at, SchemeDocumentCandidate.doc_candidate_id)
+    )
+    doc_items = [DocumentCandidateOut.model_validate(d) for d in docs_res.scalars().all()]
+    return MetadataCandidateDetailOut(
+        **summary.model_dump(exclude={"document_count"}),
+        document_count=len(doc_items),
+        description=cand.description,
+        benefit_description=cand.benefit_description,
+        benefits_json=cand.benefits_json,
+        official_source_url=cand.official_source_url,
+        deadlines_json=cand.deadlines_json,
+        contact_details_json=cand.contact_details_json,
+        field_evidence_json=cand.field_evidence_json,
+        conflicts_json=cand.conflicts_json,
+        missing_fields_json=cand.missing_fields_json,
+        documents=doc_items,
+    )
+
+
+@router.post(
+    "/snapshots/{source_document_id}/extract-metadata",
+    response_model=MetadataExtractionResponse,
+)
+async def admin_extract_metadata_from_snapshot(
+    source_document_id: uuid.UUID,
+    body: MetadataExtractionRequest = MetadataExtractionRequest(),
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Extract structured government scheme metadata and required document
+    candidates from NORMALIZED English content into reviewable candidate tables.
+    Never modifies live tbl_scheme_master or tbl_scheme_document_master.
+    """
+    service = SchemeMetadataExtractionService(db)
+    try:
+        cand, reused = await service.extract_metadata_from_snapshot(
+            source_document_id,
+            scheme_id=body.scheme_id,
+            force_strategy=body.force_strategy,
+            preferred_provider=body.preferred_provider,
+            force=body.force,
+            auto_normalize=body.auto_normalize,
+            admin_user=admin,
+        )
+    except SchemeMetadataExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return MetadataExtractionResponse(
+        candidate=await _serialize_metadata_detail(cand, db),
+        reused=reused,
+    )
+
+
+@router.get(
+    "/snapshots/{source_document_id}/metadata-candidates",
+    response_model=Paged,
+)
+async def admin_list_snapshot_metadata_candidates(
+    source_document_id: uuid.UUID,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    status: str | None = None,
+    sort_by: str | None = None,
+    sort_order: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """List reviewable scheme metadata candidates for a snapshot."""
+    page, size = _resolve_paging(page, page_size)
+    clauses = [SchemeMetadataCandidate.source_document_id == source_document_id]
+    if status is not None and status.upper() != "ALL":
+        if status.upper() not in CANDIDATE_STATUSES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"status must be one of: {', '.join(CANDIDATE_STATUSES)}",
+            )
+        clauses.append(SchemeMetadataCandidate.status == status.upper())
+
+    order_col = _resolve_order(
+        sort_by,
+        sort_order,
+        _METADATA_CANDIDATE_SORT_FIELDS,
+        default_key="created_at",
+        default_order="desc",
+    )
+    total = (
+        await db.execute(
+            select(func.count()).select_from(SchemeMetadataCandidate).where(*clauses)
+        )
+    ).scalar_one()
+    items = list(
+        (
+            await db.execute(
+                select(SchemeMetadataCandidate)
+                .where(*clauses)
+                .order_by(order_col, SchemeMetadataCandidate.candidate_id)
+                .offset((page - 1) * size)
+                .limit(size)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    serialized = [await _serialize_metadata_summary(c, db) for c in items]
+    await release_read_only_session(db)
+    return Paged(
+        items=serialized,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get("/metadata-candidates", response_model=Paged)
+async def admin_list_metadata_candidates(
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    status: str | None = None,
+    scheme_id: uuid.UUID | None = None,
+    extraction_method: str | None = None,
+    search: str | None = None,
+    sort_by: str | None = None,
+    sort_order: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Global paged review queue for extracted scheme metadata candidates."""
+    page, size = _resolve_paging(page, page_size)
+    clauses = []
+    if status is not None and status.upper() != "ALL":
+        if status.upper() not in CANDIDATE_STATUSES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"status must be one of: {', '.join(CANDIDATE_STATUSES)}",
+            )
+        clauses.append(SchemeMetadataCandidate.status == status.upper())
+    if scheme_id is not None:
+        clauses.append(SchemeMetadataCandidate.scheme_id == scheme_id)
+    if extraction_method is not None and extraction_method.upper() != "ALL":
+        if extraction_method.upper() not in METADATA_EXTRACTION_METHODS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"extraction_method must be one of: {', '.join(METADATA_EXTRACTION_METHODS)}",
+            )
+        clauses.append(
+            SchemeMetadataCandidate.extraction_method == extraction_method.upper()
+        )
+    if search is not None:
+        pattern = ilike_pattern(str(search))
+        if pattern:
+            clauses.append(
+                or_(
+                    SchemeMetadataCandidate.scheme_name.ilike(pattern, escape="\\"),
+                    SchemeMetadataCandidate.department_name.ilike(pattern, escape="\\"),
+                    SchemeMetadataCandidate.official_scheme_identifier.ilike(
+                        pattern, escape="\\"
+                    ),
+                )
+            )
+
+    order_col = _resolve_order(
+        sort_by,
+        sort_order,
+        _METADATA_CANDIDATE_SORT_FIELDS,
+        default_key="created_at",
+        default_order="desc",
+    )
+    total = (
+        await db.execute(
+            select(func.count()).select_from(SchemeMetadataCandidate).where(*clauses)
+        )
+    ).scalar_one()
+    items = list(
+        (
+            await db.execute(
+                select(SchemeMetadataCandidate)
+                .where(*clauses)
+                .order_by(order_col, SchemeMetadataCandidate.candidate_id)
+                .offset((page - 1) * size)
+                .limit(size)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    serialized = [await _serialize_metadata_summary(c, db) for c in items]
+    await release_read_only_session(db)
+    return Paged(
+        items=serialized,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get(
+    "/metadata-candidates/{candidate_id}",
+    response_model=MetadataCandidateDetailOut,
+)
+async def admin_get_metadata_candidate(
+    candidate_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Inspect a metadata candidate with full evidence, conflicts, and document candidates."""
+    service = SchemeMetadataExtractionService(db)
+    try:
+        cand = await service.get_metadata_candidate(candidate_id)
+    except SchemeMetadataExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    out = await _serialize_metadata_detail(cand, db)
+    await release_read_only_session(db)
+    return out
+
+
+@router.patch(
+    "/metadata-candidates/{candidate_id}",
+    response_model=MetadataCandidateDetailOut,
+)
+async def admin_update_metadata_candidate(
+    candidate_id: uuid.UUID,
+    body: MetadataCandidateUpdate,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Update extracted metadata candidate fields prior to review approval."""
+    service = SchemeMetadataExtractionService(db)
+    try:
+        updated = await service.update_metadata_candidate(
+            candidate_id, body.model_dump(exclude_unset=True), admin
+        )
+    except SchemeMetadataExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return await _serialize_metadata_detail(updated, db)
+
+
+@router.post(
+    "/metadata-candidates/{candidate_id}/review",
+    response_model=MetadataCandidateDetailOut,
+)
+async def admin_review_metadata_candidate(
+    candidate_id: uuid.UUID,
+    body: CandidateReviewDecisionRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Submit a review decision on a metadata candidate (never auto-publishes live scheme)."""
+    service = SchemeMetadataExtractionService(db)
+    try:
+        reviewed = await service.review_metadata_candidate(
+            candidate_id,
+            decision=body.decision,
+            admin_user=admin,
+            review_notes=body.review_notes,
+        )
+    except SchemeMetadataExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return await _serialize_metadata_detail(reviewed, db)
+
+
+@router.patch(
+    "/document-candidates/{doc_candidate_id}",
+    response_model=DocumentCandidateOut,
+)
+async def admin_update_document_candidate(
+    doc_candidate_id: uuid.UUID,
+    body: DocumentCandidateUpdate,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Edit an extracted required-document candidate prior to approval."""
+    service = SchemeMetadataExtractionService(db)
+    try:
+        updated = await service.update_document_candidate(
+            doc_candidate_id, body.model_dump(exclude_unset=True), admin
+        )
+    except SchemeMetadataExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return DocumentCandidateOut.model_validate(updated)
+
+
+@router.post(
+    "/document-candidates/{doc_candidate_id}/review",
+    response_model=DocumentCandidateOut,
+)
+async def admin_review_document_candidate(
+    doc_candidate_id: uuid.UUID,
+    body: CandidateReviewDecisionRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Submit a review decision on an extracted required-document candidate."""
+    service = SchemeMetadataExtractionService(db)
+    try:
+        reviewed = await service.review_document_candidate(
+            doc_candidate_id,
+            decision=body.decision,
+            admin_user=admin,
+            review_notes=body.review_notes,
+        )
+    except SchemeMetadataExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return DocumentCandidateOut.model_validate(reviewed)
+
+
+# ------------------------------------------------------------------
+# Batch 3B: Eligibility Condition & AST Extraction & Review
+# ------------------------------------------------------------------
+
+
+async def _serialize_ast_candidate(
+    cand: SchemeRuleCandidate, db: AsyncSession
+) -> AstCandidateOut:
+    doc = await db.get(SchemeSourceDocument, cand.source_document_id)
+    scheme = await db.get(SchemeMaster, cand.scheme_id) if cand.scheme_id else None
+    rule_tree = (
+        cand.raw_extraction_payload
+        if isinstance(cand.raw_extraction_payload, dict) and cand.raw_extraction_payload.get("type") == "group"
+        else RuleExtractionService(db).build_candidate_tree(cand).model_dump()
+    )
+    explanation = RuleExtractionService(db).generate_tree_explanation(rule_tree)
+    val_status = cand.validation_status or "VALID"
+    readiness = (
+        "BLOCKED_INVALID"
+        if val_status == "INVALID"
+        else ("REQUIRES_HUMAN_REVIEW" if val_status == "NEEDS_REVIEW" else "READY_FOR_REVIEW")
+    )
+    publishable = bool(
+        cand.status == "APPROVED"
+        and val_status != "INVALID"
+        and cand.scheme_id is not None
+    )
+    return AstCandidateOut(
+        candidate_id=cand.candidate_id,
+        source_document_id=cand.source_document_id,
+        normalized_content_id=cand.normalized_content_id,
+        extracted_content_id=cand.extracted_content_id,
+        metadata_candidate_id=cand.metadata_candidate_id,
+        scheme_id=cand.scheme_id,
+        resource_id=cand.resource_id,
+        group_name=cand.group_name,
+        group_operator=cand.group_operator,
+        parameter_name=cand.parameter_name,
+        operator=cand.operator,
+        required_value=cand.required_value,
+        rule_description=cand.rule_description,
+        extraction_method=cand.extraction_method,
+        extraction_version=cand.extraction_version,
+        ast_schema_version=cand.ast_schema_version,
+        model_provider=cand.model_provider,
+        model_version=cand.model_version,
+        confidence=float(cand.confidence) if cand.confidence is not None else None,
+        status=cand.status,
+        validation_status=cand.validation_status,
+        review_readiness=readiness,
+        is_publishable=publishable,
+        validation_warnings=list(cand.validation_warnings or []),
+        condition_provenance_json=dict(cand.condition_provenance_json or {}),
+        rule_tree=rule_tree,
+        human_explanation=explanation,
+        candidate_version=int(cand.candidate_version or 1),
+        ast_history_json=list(cand.ast_history_json or []),
+        source_text=cand.source_text,
+        original_source_text=cand.original_source_text,
+        source_page=cand.source_page,
+        source_section=cand.source_section,
+        reviewed_by_user_id=cand.reviewed_by_user_id,
+        reviewed_at=cand.reviewed_at,
+        review_notes=cand.review_notes,
+        extracted_at=cand.extracted_at,
+        created_at=cand.created_at,
+        updated_at=cand.updated_at,
+        document_name=doc.document_name if doc else None,
+        scheme_name=scheme.scheme_name if scheme else None,
+    )
+
+
+@router.post(
+    "/snapshots/{source_document_id}/extract-eligibility-ast",
+    response_model=AstExtractionResponse,
+)
+async def admin_extract_eligibility_ast_from_snapshot(
+    source_document_id: uuid.UUID,
+    body: AstExtractionRequest = AstExtractionRequest(),
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Extract an evidence-grounded nested eligibility AST bundle from NORMALIZED
+    English snapshot content into a draft SchemeRuleCandidate (never publishes).
+    """
+    service = EligibilityAstExtractionService(db)
+    try:
+        cand, reused = await service.extract_ast_from_snapshot(
+            source_document_id,
+            scheme_id=body.scheme_id,
+            metadata_candidate_id=body.metadata_candidate_id,
+            force_strategy=body.force_strategy,
+            preferred_provider=body.preferred_provider,
+            force=body.force,
+            auto_normalize=body.auto_normalize,
+            admin_user=admin,
+        )
+    except EligibilityAstExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return AstExtractionResponse(
+        candidate=await _serialize_ast_candidate(cand, db),
+        reused=reused,
+    )
+
+
+@router.get(
+    "/snapshots/{source_document_id}/eligibility-candidates",
+    response_model=Paged,
+)
+async def admin_list_snapshot_eligibility_ast_candidates(
+    source_document_id: uuid.UUID,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    status: str | None = None,
+    validation_status: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """List extracted eligibility AST candidates for a snapshot."""
+    page, size = _resolve_paging(page, page_size)
+    clauses = [
+        SchemeRuleCandidate.source_document_id == source_document_id,
+        SchemeRuleCandidate.ast_schema_version.is_not(None),
+    ]
+    if status is not None and status.upper() != "ALL":
+        if status.upper() not in CANDIDATE_STATUSES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"status must be one of: {', '.join(CANDIDATE_STATUSES)}",
+            )
+        clauses.append(SchemeRuleCandidate.status == status.upper())
+    if validation_status is not None:
+        clauses.append(SchemeRuleCandidate.validation_status == validation_status.upper())
+
+    total = (
+        await db.execute(select(func.count()).select_from(SchemeRuleCandidate).where(*clauses))
+    ).scalar_one()
+    items = list(
+        (
+            await db.execute(
+                select(SchemeRuleCandidate)
+                .where(*clauses)
+                .order_by(SchemeRuleCandidate.created_at.desc(), SchemeRuleCandidate.candidate_id)
+                .offset((page - 1) * size)
+                .limit(size)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    serialized = [await _serialize_ast_candidate(c, db) for c in items]
+    await release_read_only_session(db)
+    return Paged(
+        items=serialized,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get("/eligibility-candidates", response_model=Paged)
+async def admin_list_eligibility_ast_candidates(
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    status: str | None = None,
+    scheme_id: uuid.UUID | None = None,
+    validation_status: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Global paged list of extracted Batch 3B eligibility AST candidates."""
+    page, size = _resolve_paging(page, page_size)
+    clauses = [SchemeRuleCandidate.ast_schema_version.is_not(None)]
+    if status is not None and status.upper() != "ALL":
+        if status.upper() not in CANDIDATE_STATUSES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"status must be one of: {', '.join(CANDIDATE_STATUSES)}",
+            )
+        clauses.append(SchemeRuleCandidate.status == status.upper())
+    if scheme_id is not None:
+        clauses.append(SchemeRuleCandidate.scheme_id == scheme_id)
+    if validation_status is not None:
+        clauses.append(SchemeRuleCandidate.validation_status == validation_status.upper())
+
+    total = (
+        await db.execute(select(func.count()).select_from(SchemeRuleCandidate).where(*clauses))
+    ).scalar_one()
+    items = list(
+        (
+            await db.execute(
+                select(SchemeRuleCandidate)
+                .where(*clauses)
+                .order_by(SchemeRuleCandidate.created_at.desc(), SchemeRuleCandidate.candidate_id)
+                .offset((page - 1) * size)
+                .limit(size)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    serialized = [await _serialize_ast_candidate(c, db) for c in items]
+    await release_read_only_session(db)
+    return Paged(
+        items=serialized,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get("/eligibility-candidates/{candidate_id}", response_model=AstCandidateOut)
+async def admin_get_eligibility_ast_candidate(
+    candidate_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Retrieve complete AST, condition-level evidence, warnings, and history."""
+    service = EligibilityAstExtractionService(db)
+    try:
+        cand = await service.get_ast_candidate(candidate_id)
+    except EligibilityAstExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    out = await _serialize_ast_candidate(cand, db)
+    await release_read_only_session(db)
+    return out
+
+
+@router.patch("/eligibility-candidates/{candidate_id}/ast", response_model=AstCandidateOut)
+async def admin_update_eligibility_ast_candidate(
+    candidate_id: uuid.UUID,
+    body: AstCandidateUpdateRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Edit & re-validate a draft eligibility AST candidate, preserving version history."""
+    service = EligibilityAstExtractionService(db)
+    try:
+        updated = await service.update_ast_candidate(
+            candidate_id,
+            rule_tree=body.rule_tree,
+            admin_user=admin,
+            scheme_id=body.scheme_id,
+            review_notes=body.review_notes,
+        )
+    except EligibilityAstExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return await _serialize_ast_candidate(updated, db)
+
+
+@router.post("/eligibility-candidates/{candidate_id}/validate", response_model=AstCandidateOut)
+async def admin_revalidate_eligibility_ast_candidate(
+    candidate_id: uuid.UUID,
+    strict_evidence: bool = True,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Re-run strict Batch 3C evidence, contradiction, and confidence validation cleanly."""
+    service = EligibilityAstExtractionService(db)
+    try:
+        revalidated = await service.revalidate_ast_candidate(
+            candidate_id, admin_user=admin, strict_evidence=strict_evidence
+        )
+    except EligibilityAstExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return await _serialize_ast_candidate(revalidated, db)
+
+
+@router.post("/eligibility-candidates/{candidate_id}/review", response_model=AstCandidateOut)
+async def admin_review_eligibility_ast_candidate(
+    candidate_id: uuid.UUID,
+    body: RuleCandidateReviewDecision,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Review/approve/reject a draft eligibility AST candidate (does not publish live rules)."""
+    service = EligibilityAstExtractionService(db)
+    try:
+        reviewed = await service.review_ast_candidate(
+            candidate_id,
+            decision=body.decision,
+            admin_user=admin,
+            review_notes=body.review_notes,
+        )
+    except EligibilityAstExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return await _serialize_ast_candidate(reviewed, db)
+
+
+# ------------------------------------------------------------------
+# Batch 4A: Scheme Candidate Linking & Unified Review Aggregation
+# ------------------------------------------------------------------
+
+
+@router.post(
+    "/scheme-review-bundles/link",
+    response_model=SchemeCandidateLinkResponse,
+)
+async def admin_link_scheme_candidates(
+    body: SchemeCandidateLinkRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Associate metadata, required-document, and eligibility AST candidates with a
+    common logical scheme workspace (idempotent, cross-scheme safe, never publishes).
+    """
+    service = SchemeCandidateLinkingService(db)
+    try:
+        return await service.link_candidates(body, admin_user=admin)
+    except SchemeCandidateLinkingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@router.get("/scheme-review-bundles", response_model=Paged)
+async def admin_list_scheme_review_bundles(
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    review_status: str | None = None,
+    validation_status: str | None = None,
+    scheme_id: uuid.UUID | None = None,
+    search: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """List unified scheme review bundles filtered by review & validation status."""
+    page, size = _resolve_paging(page, page_size)
+    service = SchemeCandidateLinkingService(db)
+    try:
+        items, total = await service.list_bundles(
+            page=page,
+            page_size=size,
+            review_status=review_status,
+            validation_status=validation_status,
+            scheme_id=scheme_id,
+            search=search,
+        )
+    except SchemeCandidateLinkingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    await release_read_only_session(db)
+    return Paged(
+        items=items,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get(
+    "/scheme-review-bundles/{bundle_id}",
+    response_model=SchemeReviewBundleDetailOut,
+)
+async def admin_get_scheme_review_bundle(
+    bundle_id: uuid.UUID,
+    review_status: str | None = None,
+    validation_status: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Retrieve a unified scheme review record aggregating scheme identity, metadata,
+    required documents, eligibility ASTs, source provenance, conflicts, and audits.
+    """
+    service = SchemeCandidateLinkingService(db)
+    try:
+        detail = await service.get_bundle_detail(
+            bundle_id,
+            review_status=review_status,
+            validation_status=validation_status,
+        )
+    except SchemeCandidateLinkingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    await release_read_only_session(db)
+    return detail
+
+
+@router.post(
+    "/scheme-review-bundles/{bundle_id}/unlink",
+    response_model=SchemeReviewBundleDetailOut,
+)
+async def admin_unlink_scheme_candidates(
+    bundle_id: uuid.UUID,
+    body: SchemeCandidateUnlinkRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Safely detach candidates from a review bundle while preserving history & audit logs."""
+    service = SchemeCandidateLinkingService(db)
+    try:
+        return await service.unlink_candidates(bundle_id, body, admin_user=admin)
+    except SchemeCandidateLinkingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@router.post(
+    "/scheme-review-bundles/{bundle_id}/review",
+    response_model=SchemeReviewBundleDetailOut,
+)
+async def admin_review_scheme_bundle(
+    bundle_id: uuid.UUID,
+    body: BundleReviewDecisionRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Record a parent-bundle review decision (never silently approves child
+    candidates, blocks approving INVALID bundles, and never auto-publishes).
+    """
+    service = SchemeCandidateLinkingService(db)
+    try:
+        return await service.review_bundle(
+            bundle_id,
+            decision=body.decision,
+            admin_user=admin,
+            review_notes=body.review_notes,
+        )
+    except SchemeCandidateLinkingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+# ------------------------------------------------------------------
+# Batch 4B: Controlled Scheme Publishing & Version Management
+# ------------------------------------------------------------------
+
+
+@router.post(
+    "/scheme-review-bundles/{bundle_id}/publish-preview",
+    response_model=SchemePublicationPreviewOut,
+)
+async def admin_preview_scheme_bundle_publication(
+    bundle_id: uuid.UUID,
+    body: BundlePublishPreviewRequest = BundlePublishPreviewRequest(),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Read-only preview of coordinated or selective scheme bundle publication."""
+    service = SchemePublishingService(db)
+    try:
+        preview = await service.preview_publish(bundle_id, body)
+    except SchemePublishingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    await release_read_only_session(db)
+    return preview
+
+
+@router.post(
+    "/scheme-review-bundles/{bundle_id}/publish",
+    response_model=SchemePublicationVersionOut,
+)
+@router.post(
+    "/scheme-review-bundles/{bundle_id}/publish-components",
+    response_model=SchemePublicationVersionOut,
+)
+async def admin_publish_scheme_bundle(
+    bundle_id: uuid.UUID,
+    body: BundlePublishRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Atomically publish approved metadata, required documents, and/or eligibility
+    AST rules from a scheme review bundle into live governed scheme tables.
+    """
+    service = SchemePublishingService(db)
+    try:
+        pub = await service.publish_bundle(bundle_id, body, publisher=admin)
+    except SchemePublishingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    defer_schemes_invalidation(db)
+    defer_all_recommendations_invalidation(db)
+    return await service.serialize_publication(pub)
+
+
+@router.get("/scheme-review-bundles/{bundle_id}/publications", response_model=Paged)
+async def admin_list_bundle_publications(
+    bundle_id: uuid.UUID,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """List immutable publication history and audit events for a review bundle."""
+    page, size = _resolve_paging(page, page_size)
+    service = SchemePublishingService(db)
+    try:
+        items, total = await service.list_bundle_publications(
+            bundle_id, page=page, page_size=size
+        )
+    except SchemePublishingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    await release_read_only_session(db)
+    return Paged(
+        items=items,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get("/schemes/{scheme_id}/publications", response_model=Paged)
+async def admin_list_scheme_publications(
+    scheme_id: uuid.UUID,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """List immutable coordinated publication history and audit events for a scheme."""
+    page, size = _resolve_paging(page, page_size)
+    service = SchemePublishingService(db)
+    try:
+        items, total = await service.list_scheme_publications(
+            scheme_id, page=page, page_size=size
+        )
+    except SchemePublishingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    await release_read_only_session(db)
+    return Paged(
+        items=items,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get(
+    "/schemes/{scheme_id}/publications/{publication_id}",
+    response_model=SchemePublicationVersionOut,
+)
+async def admin_get_scheme_publication(
+    scheme_id: uuid.UUID,
+    publication_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Retrieve a specific immutable coordinated publication version snapshot."""
+    service = SchemePublishingService(db)
+    try:
+        out = await service.get_publication(scheme_id, publication_id)
+    except SchemePublishingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    await release_read_only_session(db)
+    return out
+
+
+@router.post(
+    "/schemes/{scheme_id}/publications/{publication_id}/rollback",
+    response_model=SchemePublicationVersionOut,
+)
+async def admin_rollback_scheme_publication(
+    scheme_id: uuid.UUID,
+    publication_id: uuid.UUID,
+    body: SchemePublicationRollbackRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Safely roll back scheme metadata, required documents, and active eligibility
+    rule version to a previous immutable SchemePublicationVersion snapshot.
+    """
+    service = SchemePublishingService(db)
+    try:
+        pub = await service.rollback_publication(
+            scheme_id, publication_id, body, actor=admin
+        )
+    except SchemePublishingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    defer_schemes_invalidation(db)
+    defer_all_recommendations_invalidation(db)
+    return await service.serialize_publication(pub)
+
+
+# ------------------------------------------------------------------
+# Admin Profile Fact Verification & Conflict Resolution (Phase 5B-2)
+# ------------------------------------------------------------------
+
+
+@router.get("/facts/review-queue", response_model=Paged)
+async def admin_list_fact_review_queue(
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    citizen_id: uuid.UUID | None = None,
+    status: str | None = None,
+    has_conflict: bool | None = None,
+    fact_code: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Paginated admin queue of extracted/conflicting citizen profile facts needing review."""
+    page, size = _resolve_paging(page, page_size)
+    service = DocumentProvenanceService(db)
+    try:
+        items, total = await service.admin_list_fact_review_queue(
+            page=page,
+            page_size=size,
+            citizen_id=citizen_id,
+            status=status,
+            has_conflict=has_conflict,
+            fact_code=fact_code,
+        )
+    except FactReviewError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    await release_read_only_session(db)
+    return Paged(
+        items=items,
+        total=total,
+        page=page,
+        page_size=size,
+        total_pages=_total_pages(total, size),
+    )
+
+
+@router.get("/facts/{fact_id}", response_model=AdminFactReviewItemOut)
+async def admin_get_fact_review_detail(
+    fact_id: uuid.UUID,
+    citizen_id: uuid.UUID | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Inspect a single citizen profile fact with provenance, evidence, and conflict info."""
+    service = DocumentProvenanceService(db)
+    try:
+        detail = await service.admin_get_fact_review_detail(
+            fact_id, expected_citizen_id=citizen_id
+        )
+    except FactReviewError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    await release_read_only_session(db)
+    return detail
+
+
+@router.get("/citizens/{citizen_id}/facts", response_model=list[AdminFactReviewItemOut])
+async def admin_list_citizen_facts(
+    citizen_id: uuid.UUID,
+    conflicts_only: bool = False,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Retrieve open profile facts (or only active conflicts) and provenance for a citizen."""
+    citizen = await db.get(CitizenMaster, citizen_id)
+    if citizen is None:
+        raise HTTPException(status_code=404, detail="Citizen not found")
+    service = DocumentProvenanceService(db)
+    facts = (
+        await service.get_conflicting_facts(citizen_id)
+        if conflicts_only
+        else await service.get_citizen_facts_with_provenance(citizen_id)
+    )
+    await release_read_only_session(db)
+    return facts
+
+
+@router.post("/facts/{fact_id}/verify", response_model=AdminFactActionResponse)
+async def admin_verify_citizen_fact(
+    fact_id: uuid.UUID,
+    body: AdminFactVerifyRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Approve/verify a profile fact, optionally sync canonical singleton fields, and audit atomically."""
+    import logging
+
+    logger = logging.getLogger(__name__)
+    service = DocumentProvenanceService(db)
+    try:
+        fact = await service.admin_verify_fact(
+            fact_id=fact_id,
+            admin_user_id=admin.user_id,
+            approved_value=body.approved_value,
+            reason=body.reason,
+            commit=False,
+            expected_citizen_id=body.expected_citizen_id,
+        )
+        before_state = getattr(fact, "_audit_before", None)
+        canonical_sync: dict[str, Any] | None = None
+        if body.sync_to_profile:
+            canonical_sync = await service.sync_verified_fact_to_profile(fact)
+
+        audit = AdminAuditService(db)
+        await audit.record(
+            actor=admin,
+            action="PROFILE_FACT_VERIFIED",
+            entity_type="PROFILE_FACT",
+            entity_id=fact.fact_id,
+            before=before_state,
+            after=profile_fact_state(fact),
+            context={
+                "citizen_id": str(fact.citizen_id),
+                "reason": body.reason,
+                "sync_to_profile": body.sync_to_profile,
+                "canonical_sync": canonical_sync,
+            },
+        )
+        if canonical_sync and canonical_sync.get("synced"):
+            await audit.record(
+                actor=admin,
+                action="CANONICAL_PROFILE_SYNCED_FROM_FACT",
+                entity_type="CITIZEN",
+                entity_id=fact.citizen_id,
+                before={canonical_sync["domain"]: {canonical_sync["column"]: canonical_sync.get("previous_value")}},
+                after={canonical_sync["domain"]: {canonical_sync["column"]: canonical_sync.get("new_value")}},
+                context={"fact_id": str(fact.fact_id), "fact_code": fact.fact_code},
+            )
+
+        detail = await service.admin_get_fact_review_detail(fact.fact_id)
+        await db.commit()
+    except FactReviewError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except Exception as exc:
+        await db.rollback()
+        logger.exception("Admin fact verification failed for fact_id=%s", fact_id)
+        raise HTTPException(
+            status_code=500, detail="Could not verify profile fact right now."
+        ) from exc
+
+    db.info.pop("_post_commit_admin_stats", None)
+    await service.invalidate_fact_caches(fact.citizen_id)
+    await invalidate_admin_stats()
+    return {"fact": detail, "canonical_sync": canonical_sync}
+
+
+@router.post("/facts/{fact_id}/reject", response_model=AdminFactActionResponse)
+async def admin_reject_citizen_fact(
+    fact_id: uuid.UUID,
+    body: AdminFactRejectRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Reject a candidate profile fact with mandatory reason, preserving provenance & auditing."""
+    import logging
+
+    logger = logging.getLogger(__name__)
+    service = DocumentProvenanceService(db)
+    try:
+        fact = await service.admin_reject_fact(
+            fact_id=fact_id,
+            admin_user_id=admin.user_id,
+            reason=body.reason,
+            commit=False,
+            expected_citizen_id=body.expected_citizen_id,
+            require_reason=True,
+        )
+        before_state = getattr(fact, "_audit_before", None)
+        await AdminAuditService(db).record(
+            actor=admin,
+            action="PROFILE_FACT_REJECTED",
+            entity_type="PROFILE_FACT",
+            entity_id=fact.fact_id,
+            before=before_state,
+            after=profile_fact_state(fact),
+            context={
+                "citizen_id": str(fact.citizen_id),
+                "reason": body.reason,
+            },
+        )
+        detail = await service.admin_get_fact_review_detail(fact.fact_id)
+        await db.commit()
+    except FactReviewError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except Exception as exc:
+        await db.rollback()
+        logger.exception("Admin fact rejection failed for fact_id=%s", fact_id)
+        raise HTTPException(
+            status_code=500, detail="Could not reject profile fact right now."
+        ) from exc
+
+    db.info.pop("_post_commit_admin_stats", None)
+    await service.invalidate_fact_caches(fact.citizen_id)
+    await invalidate_admin_stats()
+    return {"fact": detail, "canonical_sync": None}
+
+
+@router.post("/facts/{fact_id}/resolve-conflict", response_model=AdminFactActionResponse)
+async def admin_resolve_citizen_fact_conflict(
+    fact_id: uuid.UUID,
+    body: AdminFactConflictResolveRequest,
+    admin: UserAccount = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Resolve an active conflict between profile data and extracted document evidence."""
+    import logging
+
+    logger = logging.getLogger(__name__)
+    service = DocumentProvenanceService(db)
+    try:
+        fact = await service.admin_resolve_fact_conflict(
+            fact_id=fact_id,
+            admin_user_id=admin.user_id,
+            decision=body.decision,
+            reason=body.reason,
+            document_id=body.document_id,
+            provenance_id=body.provenance_id,
+            commit=False,
+            expected_citizen_id=body.expected_citizen_id,
+        )
+        before_state = getattr(fact, "_audit_before", None)
+        canonical_sync: dict[str, Any] | None = None
+        if body.sync_to_profile and fact.verification_status == "VERIFIED":
+            canonical_sync = await service.sync_verified_fact_to_profile(fact)
+
+        audit = AdminAuditService(db)
+        await audit.record(
+            actor=admin,
+            action="PROFILE_FACT_CONFLICT_RESOLVED",
+            entity_type="PROFILE_FACT",
+            entity_id=fact.fact_id,
+            before=before_state,
+            after=profile_fact_state(fact),
+            context={
+                "citizen_id": str(fact.citizen_id),
+                "decision": body.decision,
+                "reason": body.reason,
+                "document_id": str(body.document_id) if body.document_id else None,
+                "provenance_id": str(body.provenance_id) if body.provenance_id else None,
+                "canonical_sync": canonical_sync,
+            },
+        )
+        if canonical_sync and canonical_sync.get("synced"):
+            await audit.record(
+                actor=admin,
+                action="CANONICAL_PROFILE_SYNCED_FROM_FACT",
+                entity_type="CITIZEN",
+                entity_id=fact.citizen_id,
+                before={canonical_sync["domain"]: {canonical_sync["column"]: canonical_sync.get("previous_value")}},
+                after={canonical_sync["domain"]: {canonical_sync["column"]: canonical_sync.get("new_value")}},
+                context={"fact_id": str(fact.fact_id), "fact_code": fact.fact_code},
+            )
+
+        detail = await service.admin_get_fact_review_detail(fact.fact_id)
+        await db.commit()
+    except FactReviewError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except Exception as exc:
+        await db.rollback()
+        logger.exception("Admin conflict resolution failed for fact_id=%s", fact_id)
+        raise HTTPException(
+            status_code=500, detail="Could not resolve fact conflict right now."
+        ) from exc
+
+    db.info.pop("_post_commit_admin_stats", None)
+    await service.invalidate_fact_caches(fact.citizen_id)
+    await invalidate_admin_stats()
+    return {"fact": detail, "canonical_sync": canonical_sync}

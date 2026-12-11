@@ -8,7 +8,7 @@ from __future__ import annotations
 import uuid
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 from sqlalchemy.orm.attributes import flag_modified
@@ -94,6 +94,24 @@ class CitizenRepository:
         await self.db.refresh(citizen)
         return citizen
 
+    async def get_identity_by_owning_user(self, user_id: uuid.UUID) -> CitizenMaster | None:
+        """Fetch only the citizen master row owned by a user (no sub-profile joins)."""
+        result = await self.db.execute(
+            select(CitizenMaster)
+            .where(CitizenMaster.owning_user_id == user_id)
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
+    async def get_identity_by_id(self, citizen_id: uuid.UUID) -> Optional[CitizenMaster]:
+        """Fetch only the citizen master row by ID (no sub-profile joins)."""
+        result = await self.db.execute(
+            select(CitizenMaster)
+            .where(CitizenMaster.citizen_id == citizen_id)
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
     async def get_by_owning_user(self, user_id: uuid.UUID) -> CitizenMaster | None:
         """Fetch the citizen profile owned by an authenticated user in a single joined query."""
         result = await self.db.execute(
@@ -170,6 +188,7 @@ class CitizenRepository:
 
         if provided:
             citizen.profile_version = (getattr(citizen, "profile_version", 1) or 1) + 1
+            citizen.updated_at = func.clock_timestamp()
 
         if "profile_types" in provided:
             flag_modified(citizen, "profile_types")

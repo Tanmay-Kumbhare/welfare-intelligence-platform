@@ -1254,7 +1254,7 @@ def test_rule_mutation_invalidates_scheme_cache(
     client, admin_token: str, scheme_id, monkeypatch
 ):
     invalidate_schemes = AsyncMock(return_value=1)
-    monkeypatch.setattr("app.api.v1.admin.invalidate_schemes", invalidate_schemes)
+    monkeypatch.setattr("app.services.cache_service.invalidate_schemes", invalidate_schemes)
     headers = {"Authorization": f"Bearer {admin_token}"}
     base = f"/api/v1/admin/schemes/{scheme_id}"
 
@@ -1297,7 +1297,7 @@ def test_failed_mutation_leaves_cache_and_data_untouched(
 ):
     """A failed mutation neither invalidates the cache nor persists changes."""
     invalidate_schemes = AsyncMock(return_value=1)
-    monkeypatch.setattr("app.api.v1.admin.invalidate_schemes", invalidate_schemes)
+    monkeypatch.setattr("app.services.cache_service.invalidate_schemes", invalidate_schemes)
     headers = {"Authorization": f"Bearer {admin_token}"}
     base = f"/api/v1/admin/schemes/{scheme_id}"
 

@@ -631,6 +631,70 @@ def normalize_number(value: Any) -> float | None:
     return None
 
 
+# ------------------------------------------------------------------
+# Canonical vocabulary aliases (Wizard / UI tokens -> canonical rule tokens)
+# ------------------------------------------------------------------
+
+EDUCATION_LEVEL_ALIASES: dict[str, str] = {
+    "UNDERGRADUATE": "GRADUATE",
+    "UG": "GRADUATE",
+    "BACHELOR": "GRADUATE",
+    "BACHELORS": "GRADUATE",
+    "POSTGRADUATE": "POST_GRADUATE",
+    "PG": "POST_GRADUATE",
+    "MASTER": "POST_GRADUATE",
+    "MASTERS": "POST_GRADUATE",
+    "10TH_SSC": "SECONDARY",
+    "10TH": "SECONDARY",
+    "SSC": "SECONDARY",
+    "MATRIC": "SECONDARY",
+    "12TH_HSC": "HIGHER_SECONDARY",
+    "12TH": "HIGHER_SECONDARY",
+    "HSC": "HIGHER_SECONDARY",
+}
+
+SOCIAL_CATEGORY_ALIASES: dict[str, str] = {
+    "OPEN": "GEN",
+    "GENERAL": "GEN",
+}
+
+# All accepted input social_category tokens (<=10 chars to match VARCHAR(10))
+ALLOWED_SOCIAL_CATEGORIES: frozenset[str] = frozenset({
+    "GEN",
+    "GENERAL",
+    "OPEN",
+    "OBC",
+    "SC",
+    "ST",
+    "EWS",
+    "SEBC",
+    "VJNT",
+    "SBC",
+    "MINORITY",
+    "OTHER",
+})
+
+
+def canonical_education_level(value: str | None) -> str | None:
+    """Normalize UI/form education level aliases to canonical rule vocabulary."""
+    if value is None or not isinstance(value, str):
+        return value
+    norm = value.strip().upper().replace("-", "_").replace(" ", "_")
+    if not norm:
+        return None
+    return EDUCATION_LEVEL_ALIASES.get(norm, norm)
+
+
+def canonical_social_category(value: str | None) -> str | None:
+    """Normalize Open/General aliases to GEN; keep distinct statutory categories intact."""
+    if value is None or not isinstance(value, str):
+        return value
+    norm = value.strip().upper().replace("-", "_").replace(" ", "_")
+    if not norm:
+        return None
+    return SOCIAL_CATEGORY_ALIASES.get(norm, norm)
+
+
 def normalize_choice(value: Any, choices: tuple[str, ...] | None) -> str | None:
     """Map free text to one of the declared choice tokens (case/space
     insensitive, hyphen-normalized). None when no deterministic match."""
@@ -639,6 +703,15 @@ def normalize_choice(value: Any, choices: tuple[str, ...] | None) -> str | None:
     text = value.strip().upper().replace("-", "_").replace(" ", "_")
     if choices and text in choices:
         return text
+    if choices:
+        if "GRADUATE" in choices or "SECONDARY" in choices:
+            aliased_edu = EDUCATION_LEVEL_ALIASES.get(text)
+            if aliased_edu and aliased_edu in choices:
+                return aliased_edu
+        if "GEN" in choices:
+            aliased_cat = SOCIAL_CATEGORY_ALIASES.get(text)
+            if aliased_cat and aliased_cat in choices:
+                return aliased_cat
     if not choices:
         return text
     return None

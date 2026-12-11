@@ -103,3 +103,18 @@ class RuleVersionListItem(BaseModel):
     publisher_email: Optional[str] = None
     approver_email: Optional[str] = None
     criteria_count: int = 0
+
+
+class RuleVersionRollbackRequest(BaseModel):
+    """Request payload to safely roll back a scheme to an immutable historical rule version."""
+
+    reason: str = Field(
+        ...,
+        min_length=3,
+        max_length=1000,
+        description="Human-readable reason for rolling back to the target version",
+    )
+    expected_active_version_id: Optional[uuid.UUID] = Field(
+        default=None,
+        description="Expected currently active version ID for optimistic concurrency protection",
+    )

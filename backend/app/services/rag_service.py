@@ -5,8 +5,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import logging
+import threading
 import uuid
-from functools import lru_cache
+import weakref
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -16,32 +17,71 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import get_settings
+from app.database import release_managed_session
 from app.models.assessment import EligibilityAssessment
 from app.models.citizen import CitizenMaster
 from app.models.rag import RagDocumentChunk
 from app.models.scheme import SchemeMaster, SchemeRuleGroup
+from app.utils.async_offload import (
+    embed_workload_gate,
+    ocr_workload_gate,
+    run_cpu_bound,
+    run_io_bound,
+)
+from app.utils.http_client import get_shared_async_client
 
 logger = logging.getLogger(__name__)
 
+_embedder_init_lock = threading.Lock()
+_embedder_infer_lock = threading.Lock()
+_embedder_instance: Any = None
+_embedder_model_name: Optional[str] = None
+_pg_iterative_scan_supported: weakref.WeakKeyDictionary[Any, bool] = (
+    weakref.WeakKeyDictionary()
+)
 
-@lru_cache(maxsize=1)
+
 def _get_embedder():
-    """Lazy-load BAAI/bge-small-en-v1.5 (384-d) via fastembed."""
-    import os
-
-    os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
-    from fastembed import TextEmbedding
-
+    """Thread-safe lazy-load of BAAI/bge-small-en-v1.5 (384-d) via fastembed."""
+    global _embedder_instance, _embedder_model_name
     settings = get_settings()
-    return TextEmbedding(model_name=settings.RAG_EMBEDDING_MODEL)
+    target_model = settings.RAG_EMBEDDING_MODEL
+    if _embedder_instance is not None and _embedder_model_name == target_model:
+        return _embedder_instance
+
+    with _embedder_init_lock:
+        if _embedder_instance is not None and _embedder_model_name == target_model:
+            return _embedder_instance
+        import os
+
+        os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+        from fastembed import TextEmbedding
+
+        _embedder_instance = TextEmbedding(model_name=target_model)
+        _embedder_model_name = target_model
+        return _embedder_instance
 
 
 def embed_texts(texts: List[str]) -> List[List[float]]:
-    """Generate 384-d normalized embeddings on CPU."""
+    """Generate 384-d normalized embeddings on CPU (serialized for shared ONNX safety)."""
     if not texts:
         return []
     embedder = _get_embedder()
-    return [vec.tolist() for vec in embedder.embed(texts)]
+    with _embedder_infer_lock:
+        return [vec.tolist() for vec in embedder.embed(texts)]
+
+
+async def _embed_texts_async(texts: List[str]) -> List[List[float]]:
+    """Offload FastEmbed inference off the asyncio event loop under bounded concurrency."""
+    if not texts:
+        return []
+    settings = get_settings()
+    async with embed_workload_gate.acquire(
+        limit=settings.EMBED_MAX_CONCURRENCY,
+        max_waiters=settings.EMBED_MAX_QUEUE_WAITERS,
+        timeout_seconds=settings.OCR_QUEUE_WAIT_TIMEOUT_SECONDS,
+    ):
+        return await run_cpu_bound(embed_texts, texts)
 
 
 def _split_words_with_overlap(text_val: str, max_words: int = 280, overlap: int = 40) -> List[str]:
@@ -178,7 +218,7 @@ async def sync_schemes_to_rag(db: AsyncSession, force: bool = False) -> Dict[str
                 texts_to_embed.append(sub)
 
         if texts_to_embed:
-            vectors = embed_texts(texts_to_embed)
+            vectors = await _embed_texts_async(texts_to_embed)
             for rec, vec in zip(chunk_records, vectors):
                 db.add(
                     RagDocumentChunk(
@@ -224,18 +264,19 @@ async def _call_gemini(
             "maxOutputTokens": max_tokens,
         },
     }
-    async with httpx.AsyncClient(timeout=25.0) as client:
-        resp = await client.post(
-            url,
-            headers={
-                "Content-Type": "application/json",
-                "X-goog-api-key": settings.GOOGLE_API_KEY,
-            },
-            json=payload,
-        )
-        if resp.status_code >= 400:
-            raise RuntimeError(f"Gemini {model_name} HTTP {resp.status_code}: {resp.text[:300]}")
-        data = resp.json()
+    client = get_shared_async_client()
+    resp = await client.post(
+        url,
+        headers={
+            "Content-Type": "application/json",
+            "X-goog-api-key": settings.GOOGLE_API_KEY,
+        },
+        json=payload,
+        timeout=25.0,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Gemini {model_name} HTTP {resp.status_code}: {resp.text[:300]}")
+    data = resp.json()
 
     candidates = data.get("candidates") or []
     if not candidates:
@@ -253,26 +294,27 @@ async def _call_groq(
         raise RuntimeError("GROQ_API_KEY is not configured")
 
     model_name = model or settings.GROQ_MODEL
-    async with httpx.AsyncClient(timeout=25.0) as client:
-        resp = await client.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {settings.GROQ_API_KEY}",
-            },
-            json={
-                "model": model_name,
-                "messages": [
-                    {"role": "system", "content": system_instruction},
-                    {"role": "user", "content": prompt},
-                ],
-                "temperature": 0.2,
-                "max_tokens": max_tokens,
-            },
-        )
-        if resp.status_code >= 400:
-            raise RuntimeError(f"Groq {model_name} HTTP {resp.status_code}: {resp.text[:300]}")
-        data = resp.json()
+    client = get_shared_async_client()
+    resp = await client.post(
+        "https://api.groq.com/openai/v1/chat/completions",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {settings.GROQ_API_KEY}",
+        },
+        json={
+            "model": model_name,
+            "messages": [
+                {"role": "system", "content": system_instruction},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.2,
+            "max_tokens": max_tokens,
+        },
+        timeout=25.0,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Groq {model_name} HTTP {resp.status_code}: {resp.text[:300]}")
+    data = resp.json()
 
     return (data["choices"][0]["message"]["content"] or "").strip()
 
@@ -327,75 +369,192 @@ async def _rewrite_query(query: str, history: Sequence[Dict[str, str]]) -> str:
         return query
 
 
+def _get_postgres_bind(db: AsyncSession) -> Any:
+    """Return the bound SQLAlchemy engine/connection if dialect is PostgreSQL, else None."""
+    try:
+        bind = db.get_bind()
+    except Exception:
+        bind = getattr(db, "bind", None)
+    dialect = getattr(bind, "dialect", None)
+    name = getattr(dialect, "name", None)
+    if isinstance(name, str) and name.startswith("postgresql"):
+        return bind
+    return None
+
+
+def _is_unsupported_guc_error(exc: Exception) -> bool:
+    """Return True only when PostgreSQL rejects an unknown/unsupported GUC (e.g. pgvector < 0.8)."""
+    orig = getattr(exc, "orig", exc)
+    sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    if sqlstate in {"42704", "22023"}:
+        return True
+    msg = str(orig).lower()
+    return "unrecognized configuration parameter" in msg and "hnsw.iterative_scan" in msg
+
+
+async def _enable_hnsw_iterative_scan(db: AsyncSession) -> None:
+    """Set pgvector iterative scan transaction-locally on PostgreSQL to avoid post-filter starvation."""
+    bind = _get_postgres_bind(db)
+    if bind is None:
+        return
+
+    try:
+        cached = _pg_iterative_scan_supported.get(bind)
+    except TypeError:
+        cached = None
+
+    if cached is False:
+        return
+
+    if cached is True:
+        await db.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+        return
+
+    # First encounter for this bind: probe inside a SAVEPOINT so an older pgvector
+    # (which raises SQLSTATE 42704 on hnsw.iterative_scan) never aborts the outer tx.
+    try:
+        async with db.begin_nested():
+            await db.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+        try:
+            _pg_iterative_scan_supported[bind] = True
+        except TypeError:
+            pass
+    except Exception as exc:
+        if _is_unsupported_guc_error(exc):
+            logger.warning(
+                "PostgreSQL server does not support pgvector hnsw.iterative_scan; "
+                "falling back to default HNSW scan behavior (%s).",
+                type(exc).__name__,
+            )
+            try:
+                _pg_iterative_scan_supported[bind] = False
+            except TypeError:
+                pass
+            return
+        raise
+
+
+def _build_hybrid_retrieval_sql(*, filter_by_scheme: bool) -> Any:
+    """Build single-round-trip hybrid vector + keyword + RRF SQL statement."""
+    scheme_clause = "AND scheme_id = CAST(:scheme_id AS uuid)" if filter_by_scheme else ""
+    return text(
+        f"""
+        WITH q AS (
+            SELECT CAST(:qvec AS vector) AS qvec,
+                   websearch_to_tsquery('english', :q) AS tsq
+        ),
+        vec AS (
+            SELECT v.chunk_id,
+                   ROW_NUMBER() OVER (ORDER BY v.dist ASC, v.chunk_id ASC) AS v_rank
+            FROM (
+                SELECT chunk_id,
+                       (embedding <=> (SELECT qvec FROM q)) AS dist
+                FROM tbl_rag_document_chunks
+                WHERE COALESCE((chunk_metadata->>'is_active')::boolean, true) = true
+                  {scheme_clause}
+                ORDER BY embedding <=> (SELECT qvec FROM q)
+                LIMIT 15
+            ) v
+        ),
+        kw AS (
+            SELECT k.chunk_id,
+                   ROW_NUMBER() OVER (ORDER BY k.kw_score DESC, k.chunk_id ASC) AS k_rank
+            FROM (
+                SELECT chunk_id,
+                       ts_rank_cd(tsv, (SELECT tsq FROM q)) AS kw_score
+                FROM tbl_rag_document_chunks
+                WHERE COALESCE((chunk_metadata->>'is_active')::boolean, true) = true
+                  {scheme_clause}
+                  AND tsv @@ (SELECT tsq FROM q)
+                ORDER BY kw_score DESC, chunk_id ASC
+                LIMIT 15
+            ) k
+        ),
+        fused AS (
+            SELECT COALESCE(vec.chunk_id, kw.chunk_id) AS chunk_id,
+                   vec.v_rank,
+                   kw.k_rank,
+                   (
+                       COALESCE(1.0 / (60 + vec.v_rank), 0.0)
+                       + COALESCE(1.0 / (60 + kw.k_rank), 0.0)
+                   ) AS rrf_score
+            FROM vec
+            FULL OUTER JOIN kw ON vec.chunk_id = kw.chunk_id
+        )
+        SELECT c.chunk_id,
+               c.scheme_id,
+               c.chunk_type,
+               c.parent_text,
+               c.chunk_metadata,
+               f.rrf_score
+        FROM fused f
+        JOIN tbl_rag_document_chunks c ON c.chunk_id = f.chunk_id
+        ORDER BY f.rrf_score DESC,
+                 COALESCE(f.v_rank, 999999) ASC,
+                 COALESCE(f.k_rank, 999999) ASC,
+                 f.chunk_id ASC
+        """
+    )
+
+
+_HYBRID_RETRIEVE_SQL_GLOBAL = _build_hybrid_retrieval_sql(filter_by_scheme=False)
+_HYBRID_RETRIEVE_SQL_BY_SCHEME = _build_hybrid_retrieval_sql(filter_by_scheme=True)
+
+
 async def retrieve_chunks(
-    db: AsyncSession, query: str, top_k: int = 5
+    db: AsyncSession,
+    query: str,
+    top_k: int = 5,
+    scheme_id: Optional[uuid.UUID] = None,
 ) -> List[Dict[str, Any]]:
-    """Hybrid search: pgvector cosine similarity + PostgreSQL tsvector fused via RRF."""
-    query_vec = embed_texts([query])[0]
+    """Hybrid search: single-round-trip pgvector cosine + tsvector RRF fusion."""
+    if top_k <= 0:
+        return []
+
+    normalized_scheme_id: Optional[uuid.UUID] = None
+    if scheme_id is not None:
+        normalized_scheme_id = (
+            scheme_id if isinstance(scheme_id, uuid.UUID) else uuid.UUID(str(scheme_id))
+        )
+
+    query_vec = (await _embed_texts_async([query]))[0]
     vec_literal = "[" + ",".join(f"{v:.6f}" for v in query_vec) + "]"
 
-    # 1. Vector search (top 15 active chunks)
-    vec_sql = text(
-        """
-        SELECT chunk_id, scheme_id, chunk_type, parent_text, chunk_metadata,
-               1 - (embedding <=> CAST(:qvec AS vector)) AS sim
-        FROM tbl_rag_document_chunks
-        WHERE COALESCE((chunk_metadata->>'is_active')::boolean, true) = true
-        ORDER BY embedding <=> CAST(:qvec AS vector)
-        LIMIT 15
-        """
-    )
-    vec_rows = (await db.execute(vec_sql, {"qvec": vec_literal})).mappings().all()
+    await _enable_hnsw_iterative_scan(db)
 
-    # 2. Keyword / BM25-style tsvector search (top 15)
-    kw_sql = text(
-        """
-        SELECT chunk_id, scheme_id, chunk_type, parent_text, chunk_metadata,
-               ts_rank_cd(tsv, websearch_to_tsquery('english', :q)) AS kw_score
-        FROM tbl_rag_document_chunks
-        WHERE COALESCE((chunk_metadata->>'is_active')::boolean, true) = true
-          AND tsv @@ websearch_to_tsquery('english', :q)
-        ORDER BY kw_score DESC
-        LIMIT 15
-        """
-    )
-    kw_rows = (await db.execute(kw_sql, {"q": query})).mappings().all()
+    params: Dict[str, Any] = {"qvec": vec_literal, "q": query}
+    if normalized_scheme_id is not None:
+        stmt = _HYBRID_RETRIEVE_SQL_BY_SCHEME
+        params["scheme_id"] = str(normalized_scheme_id)
+    else:
+        stmt = _HYBRID_RETRIEVE_SQL_GLOBAL
 
-    # 3. Reciprocal Rank Fusion (RRF)
-    rrf_scores: Dict[str, float] = {}
-    row_map: Dict[str, Dict[str, Any]] = {}
-
-    for rank, row in enumerate(vec_rows, start=1):
-        cid = str(row["chunk_id"])
-        rrf_scores[cid] = rrf_scores.get(cid, 0.0) + 1.0 / (60 + rank)
-        row_map[cid] = dict(row)
-
-    for rank, row in enumerate(kw_rows, start=1):
-        cid = str(row["chunk_id"])
-        rrf_scores[cid] = rrf_scores.get(cid, 0.0) + 1.0 / (60 + rank)
-        row_map.setdefault(cid, dict(row))
-
-    ranked_ids = sorted(rrf_scores.keys(), key=lambda cid: rrf_scores[cid], reverse=True)
+    rows = (await db.execute(stmt, params)).mappings().all()
 
     # Deduplicate by parent_text (Small-to-Big retrieval)
     results: List[Dict[str, Any]] = []
     seen_parents: set[str] = set()
-    for cid in ranked_ids:
-        item = row_map[cid]
+    for rank, item in enumerate(rows, start=1):
         parent = item["parent_text"]
         if parent in seen_parents:
             continue
         seen_parents.add(parent)
         meta = item.get("chunk_metadata") or {}
+        raw_rrf = item.get("rrf_score")
+        rrf_val = (
+            round(float(raw_rrf), 5)
+            if raw_rrf is not None
+            else round(1.0 / (60 + rank), 5)
+        )
         results.append(
             {
-                "chunk_id": cid,
+                "chunk_id": str(item["chunk_id"]),
                 "scheme_id": str(item["scheme_id"]) if item.get("scheme_id") else None,
                 "scheme_name": meta.get("scheme_name", "General"),
                 "official_url": meta.get("official_url", ""),
                 "chunk_type": item.get("chunk_type", "overview"),
                 "parent_text": parent,
-                "rrf_score": round(rrf_scores[cid], 5),
+                "rrf_score": rrf_val,
             }
         )
         if len(results) >= top_k:
@@ -432,8 +591,9 @@ async def _get_citizen_context(
     ]
     if citizen.demographic_profile:
         dp = citizen.demographic_profile
+        gender_val = getattr(citizen, "gender", None) or getattr(dp, "gender", None) or "N/A"
         lines.append(
-            f"Demographics: Gender={dp.gender or 'N/A'}, Category={dp.social_category or 'N/A'}, "
+            f"Demographics: Gender={gender_val}, Category={dp.social_category or 'N/A'}, "
             f"Education={dp.education_level or 'N/A'}, Disability={dp.disability_status or 'None'}"
         )
     if citizen.financial_profile:
@@ -453,7 +613,10 @@ async def _get_citizen_context(
         select(EligibilityAssessment, SchemeMaster.scheme_name)
         .join(SchemeMaster, SchemeMaster.scheme_id == EligibilityAssessment.scheme_id)
         .where(EligibilityAssessment.citizen_id == citizen_id)
-        .order_by(EligibilityAssessment.rule_match_score.desc().nullslast())
+        .order_by(
+            EligibilityAssessment.eligibility_result.desc(),
+            EligibilityAssessment.confidence_score.desc().nullslast(),
+        )
         .limit(12)
     )
     rows = assess_res.all()
@@ -463,9 +626,14 @@ async def _get_citizen_context(
             status = getattr(assess, "eligibility_status", None) or (
                 "ELIGIBLE" if assess.eligibility_result else "INELIGIBLE"
             )
-            score = assess.rule_match_score
-            score_txt = f"{score:.0f}%" if score is not None else "N/A"
-            lines.append(f"- {sname}: {status} (Match: {score_txt})")
+            score = getattr(assess, "confidence_score", None)
+            if score is not None:
+                score_val = float(score)
+                score_pct = score_val * 100.0 if score_val <= 1.0 else score_val
+                score_txt = f"{score_pct:.0f}%"
+            else:
+                score_txt = "N/A"
+            lines.append(f"- {sname}: {status} (Confidence: {score_txt})")
 
     return "\n".join(lines)
 
@@ -527,19 +695,20 @@ async def _extract_image_with_gemini_vision(image_bytes: bytes, mime_type: str) 
         "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1000},
     }
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(
-                url,
-                headers={
-                    "Content-Type": "application/json",
-                    "X-goog-api-key": settings.GOOGLE_API_KEY,
-                },
-                json=payload,
-            )
-            if resp.status_code >= 400:
-                logger.warning("Gemini Vision HTTP %s: %s", resp.status_code, resp.text[:200])
-                return ""
-            data = resp.json()
+        client = get_shared_async_client()
+        resp = await client.post(
+            url,
+            headers={
+                "Content-Type": "application/json",
+                "X-goog-api-key": settings.GOOGLE_API_KEY,
+            },
+            json=payload,
+            timeout=30.0,
+        )
+        if resp.status_code >= 400:
+            logger.warning("Gemini Vision HTTP %s: %s", resp.status_code, resp.text[:200])
+            return ""
+        data = resp.json()
         candidates = data.get("candidates") or []
         if not candidates:
             return ""
@@ -550,19 +719,31 @@ async def _extract_image_with_gemini_vision(image_bytes: bytes, mime_type: str) 
         return ""
 
 
-@lru_cache(maxsize=1)
-def _get_rapidocr():
-    """Lazy-load RapidOCR (ONNX, zero external binary)."""
-    from rapidocr_onnxruntime import RapidOCR
+_rapidocr_init_lock = threading.Lock()
+_rapidocr_infer_lock = threading.Lock()
+_rapidocr_instance: Any = None
 
-    return RapidOCR()
+
+def _get_rapidocr():
+    """Thread-safe lazy-load of RapidOCR (ONNX, zero external binary)."""
+    global _rapidocr_instance
+    if _rapidocr_instance is not None:
+        return _rapidocr_instance
+    with _rapidocr_init_lock:
+        if _rapidocr_instance is not None:
+            return _rapidocr_instance
+        from rapidocr_onnxruntime import RapidOCR
+
+        _rapidocr_instance = RapidOCR()
+        return _rapidocr_instance
 
 
 def _extract_with_rapidocr(image_bytes: bytes) -> tuple[str, float]:
     """Extract 2D row-aligned text and average confidence using local RapidOCR."""
     try:
         ocr = _get_rapidocr()
-        result, _ = ocr(image_bytes)
+        with _rapidocr_infer_lock:
+            result, _ = ocr(image_bytes)
         if not result:
             return "", 0.0
 
@@ -637,23 +818,67 @@ async def _extract_image_with_groq_vision(image_bytes: bytes, mime_type: str) ->
         "max_tokens": 1100,
     }
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {settings.GROQ_API_KEY}",
-                },
-                json=payload,
-            )
-            if resp.status_code >= 400:
-                logger.warning("Groq Vision HTTP %s: %s", resp.status_code, resp.text[:250])
-                return ""
-            data = resp.json()
+        client = get_shared_async_client()
+        resp = await client.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {settings.GROQ_API_KEY}",
+            },
+            json=payload,
+            timeout=30.0,
+        )
+        if resp.status_code >= 400:
+            logger.warning("Groq Vision HTTP %s: %s", resp.status_code, resp.text[:250])
+            return ""
+        data = resp.json()
         return (data["choices"][0]["message"]["content"] or "").strip()
     except Exception as exc:
         logger.warning("Groq Vision failed: %s", exc)
         return ""
+
+
+def _store_upload_bytes(
+    upload_dir: Path, safe_name: str, file_bytes: bytes
+) -> Path:
+    """Write uploaded bytes to local storage directory off the event loop."""
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    stored_path = upload_dir / f"{uuid.uuid4().hex}_{safe_name}"
+    stored_path.write_bytes(file_bytes)
+    return stored_path
+
+
+def _extract_pdf_digital_text(file_bytes: bytes, max_pages: int) -> str:
+    """Extract selectable native text from a PDF using PyMuPDF."""
+    import pymupdf
+
+    extracted_parts: List[str] = []
+    doc = pymupdf.open(stream=file_bytes, filetype="pdf")
+    try:
+        for page in doc[:max_pages]:
+            txt = (page.get_text("text") or "").strip()
+            if txt:
+                extracted_parts.append(txt)
+        return "\n".join(extracted_parts).strip()
+    finally:
+        doc.close()
+
+
+def _render_pdf_pages_png(
+    file_bytes: bytes, max_pages: int = 3, dpi: int = 150
+) -> List[bytes]:
+    """Rasterize leading scanned PDF pages into PNG bytes off the event loop."""
+    import pymupdf
+
+    rendered: List[bytes] = []
+    doc = pymupdf.open(stream=file_bytes, filetype="pdf")
+    try:
+        for page in doc[:max_pages]:
+            pix = page.get_pixmap(dpi=dpi)
+            rendered.append(pix.tobytes("png"))
+        return rendered
+    finally:
+        doc.close()
 
 
 async def extract_text_from_upload(
@@ -664,68 +889,60 @@ async def extract_text_from_upload(
 ) -> tuple[str, str]:
     """Store uploaded PDF/image safely and extract text (PyMuPDF + Vision + 2D RapidOCR)."""
     settings = get_settings()
-    upload_dir = settings.document_storage_path / "chat_uploads"
-    if citizen_id:
-        upload_dir = upload_dir / str(citizen_id)
-    upload_dir.mkdir(parents=True, exist_ok=True)
+    async with ocr_workload_gate.acquire(
+        limit=settings.OCR_MAX_CONCURRENCY,
+        max_waiters=settings.OCR_MAX_QUEUE_WAITERS,
+        timeout_seconds=settings.OCR_QUEUE_WAIT_TIMEOUT_SECONDS,
+    ):
+        upload_dir = Path(settings.DOCUMENT_STORAGE_DIR).resolve() / "chat_uploads"
+        if citizen_id:
+            upload_dir = upload_dir / str(citizen_id)
 
-    safe_name = Path(filename or "upload").name
-    stored_path = upload_dir / f"{uuid.uuid4().hex}_{safe_name}"
-    stored_path.write_bytes(file_bytes)
+        safe_name = Path(filename or "upload").name
+        stored_path = await run_io_bound(_store_upload_bytes, upload_dir, safe_name, file_bytes)
 
-    ext = Path(safe_name).suffix.lower()
-    is_pdf = content_type == "application/pdf" or ext == ".pdf"
-    extracted_parts: List[str] = []
+        ext = Path(safe_name).suffix.lower()
+        is_pdf = content_type == "application/pdf" or ext == ".pdf"
 
-    if is_pdf:
-        import fitz  # PyMuPDF
-
-        doc = fitz.open(stream=file_bytes, filetype="pdf")
-        try:
-            for page in doc[: settings.OCR_MAX_PAGES]:
-                txt = (page.get_text("text") or "").strip()
-                if txt:
-                    extracted_parts.append(txt)
-
-            combined = "\n".join(extracted_parts).strip()
+        if is_pdf:
+            combined = await run_cpu_bound(
+                _extract_pdf_digital_text, file_bytes, settings.OCR_MAX_PAGES
+            )
             # Scanned PDF fallback: render first 3 pages as PNG and run Vision / RapidOCR
             if len(combined) < settings.OCR_MIN_DIGITAL_TEXT_CHARS:
+                page_pngs = await run_cpu_bound(_render_pdf_pages_png, file_bytes, 3, 150)
                 ocr_parts: List[str] = []
-                for page in doc[:3]:
-                    pix = page.get_pixmap(dpi=150)
-                    png_bytes = pix.tobytes("png")
+                for png_bytes in page_pngs:
                     vis_txt = await _extract_image_with_groq_vision(png_bytes, "image/png")
                     if not vis_txt:
                         vis_txt = await _extract_image_with_gemini_vision(png_bytes, "image/png")
                     if not vis_txt:
-                        vis_txt, _ = _extract_with_rapidocr(png_bytes)
+                        vis_txt, _ = await run_cpu_bound(_extract_with_rapidocr, png_bytes)
                     if vis_txt:
                         ocr_parts.append(vis_txt)
                 if ocr_parts:
                     combined = "\n".join(ocr_parts).strip()
             return combined, str(stored_path)
-        finally:
-            doc.close()
 
-    # Image file: try Groq Vision / Gemini Vision first for 2D layout & tables,
-    # and always pair/fallback with 2D row-aligned RapidOCR + confidence score.
-    mime = content_type if content_type.startswith("image/") else "image/jpeg"
-    rapid_text, rapid_conf = _extract_with_rapidocr(file_bytes)
-    vision_text = await _extract_image_with_groq_vision(file_bytes, mime)
-    if not vision_text:
-        vision_text = await _extract_image_with_gemini_vision(file_bytes, mime)
+        # Image file: try Groq Vision / Gemini Vision first for 2D layout & tables,
+        # and always pair/fallback with 2D row-aligned RapidOCR + confidence score.
+        mime = content_type if content_type.startswith("image/") else "image/jpeg"
+        rapid_text, rapid_conf = await run_cpu_bound(_extract_with_rapidocr, file_bytes)
+        vision_text = await _extract_image_with_groq_vision(file_bytes, mime)
+        if not vision_text:
+            vision_text = await _extract_image_with_gemini_vision(file_bytes, mime)
 
-    if vision_text and rapid_text:
-        combined = (
-            f"[Vision Transcription]\n{vision_text}\n\n"
-            f"[OCR Row Check (avg confidence: {rapid_conf:.2f})]\n{rapid_text}"
-        )
-        return combined, str(stored_path)
+        if vision_text and rapid_text:
+            combined = (
+                f"[Vision Transcription]\n{vision_text}\n\n"
+                f"[OCR Row Check (avg confidence: {rapid_conf:.2f})]\n{rapid_text}"
+            )
+            return combined, str(stored_path)
 
-    best = (vision_text or rapid_text).strip()
-    if best and rapid_conf and rapid_conf < 0.70 and not vision_text:
-        best = f"[Low OCR Confidence: {rapid_conf:.2f} - verify numbers carefully]\n{best}"
-    return best, str(stored_path)
+        best = (vision_text or rapid_text).strip()
+        if best and rapid_conf and rapid_conf < 0.70 and not vision_text:
+            best = f"[Low OCR Confidence: {rapid_conf:.2f} - verify numbers carefully]\n{best}"
+        return best, str(stored_path)
 
 
 async def generate_chat_response(
@@ -741,6 +958,7 @@ async def generate_chat_response(
     if not attachment_text:
         fast_reply = _fast_path_reply(message)
         if fast_reply is not None:
+            await release_managed_session(db)
             return {
                 "answer": fast_reply,
                 "provider": "fast-path",
@@ -754,6 +972,9 @@ async def generate_chat_response(
     search_query = await _rewrite_query(retrieval_input, history)
     chunks = await retrieve_chunks(db, search_query, top_k=5)
     citizen_ctx = await _get_citizen_context(db, citizen_id)
+
+    # All required DB reads are complete; release pooled DB connection before final LLM wait.
+    await release_managed_session(db)
 
     context_blocks = []
     sources = []

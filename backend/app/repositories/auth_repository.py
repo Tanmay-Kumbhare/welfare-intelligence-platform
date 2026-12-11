@@ -138,14 +138,16 @@ class AuthRepository:
         )
         return list(result.scalars().all())
 
-    async def find_session_by_token(self, token: str) -> UserSession | None:
+    async def find_session_by_token(
+        self, token: str, *, load_roles: bool = True
+    ) -> UserSession | None:
         """
-        Lookup session by raw token with user and roles eagerly loaded.
+        Lookup session by raw token with user (and optionally roles) eagerly loaded.
         Queries by SHA-256 digest, with fallback to raw token for any
         pre-existing unhashed sessions.
         """
         token_digest = hash_session_token(token)
-        result = await self.db.execute(
+        stmt = (
             select(UserSession)
             .where(
                 or_(
@@ -153,12 +155,18 @@ class AuthRepository:
                     UserSession.token_hash == token,
                 )
             )
-            .options(
-                joinedload(UserSession.user).selectinload(UserAccount.roles)
-            )
-            .limit(1)
+            .order_by(UserSession.created_at.desc())
         )
-        session = result.scalar_one_or_none()
+        if load_roles:
+            stmt = stmt.options(
+                joinedload(UserSession.user).joinedload(UserAccount.roles)
+            )
+            result = await self.db.execute(stmt)
+            session = result.unique().scalars().first()
+        else:
+            stmt = stmt.options(joinedload(UserSession.user)).limit(1)
+            result = await self.db.execute(stmt)
+            session = result.scalar_one_or_none()
         # Transparently upgrade legacy unhashed token row to hashed
         if session is not None and session.token_hash == token and token != token_digest:
             session.token_hash = token_digest

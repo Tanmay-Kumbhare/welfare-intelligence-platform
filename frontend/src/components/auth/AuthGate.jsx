@@ -1,46 +1,70 @@
 import { useEffect, useState } from "react";
 import { Navigate, useLocation } from "react-router-dom";
+import Button from "../ui/Button";
+import { ErrorState, LoadingState } from "../ui/StatusStates";
+import { useAuth } from "../../context/AuthContext";
 import { authService } from "../../services/api";
-import { getUser, saveUser } from "../../services/auth";
+import { clearAuth, getToken, getUser, mergeUserWithMe, saveUser } from "../../services/auth";
 import { useLanguage } from "../../i18n/LanguageContext";
 
 export default function AuthGate({ children, allowPublic = false }) {
   const { t } = useLanguage();
   const location = useLocation();
-  const [status, setStatus] = useState("loading"); // loading | guest | user | error
-  const [me, setMe] = useState(null);
+  const auth = useAuth();
+
+  // Standalone fallback state (only used when rendered without <AuthProvider>)
+  const [fallbackStatus, setFallbackStatus] = useState("checking");
 
   useEffect(() => {
-    const existing = getUser();
-    if (!existing) {
-      setStatus("guest");
+    if (auth) return;
+    let cancelled = false;
+    const token = getToken();
+    if (!token) {
+      if (getUser()) clearAuth();
+      setFallbackStatus("guest");
       return;
     }
+
     authService
       .me()
       .then((response) => {
-        const data = response.data;
-        setMe({ user_id: data.user_id, email: data.email });
-        saveUser({ user_id: data.user_id, email: data.email });
-        setStatus("user");
+        if (cancelled) return;
+        const merged = mergeUserWithMe(response.data, getUser());
+        saveUser(merged);
+        setFallbackStatus("authenticated");
       })
-      .catch(() => {
-        // token is invalid or expired — clear stored auth and treat as guest
-        saveUser(null);
-        setStatus("guest");
+      .catch((err) => {
+        if (cancelled) return;
+        const code = err?.response?.status;
+        if (code === 401 || code === 403) {
+          clearAuth();
+          setFallbackStatus("guest");
+        } else {
+          setFallbackStatus("error");
+        }
       });
-  }, []);
 
-  if (status === "loading") {
-    return (
-      <div className="flex items-center justify-center min-h-[60vh]">
-        <div className="text-sm text-ink-soft">{t("auth.loading_account")}</div>
-      </div>
-    );
+    return () => {
+      cancelled = true;
+    };
+  }, [auth]);
+
+  const status = auth ? auth.status : fallbackStatus;
+
+  if (status === "checking") {
+    return <LoadingState label={t("auth.loading_account")} />;
   }
 
   if (status === "error") {
-    return <Navigate to="/login" replace />;
+    if (allowPublic) return children;
+    return (
+      <ErrorState
+        title="Unable to verify session"
+        message="We could not verify your session right now. Please try again."
+        onRetry={auth ? () => auth.refreshSession({ force: true }) : undefined}
+        action={<Button to="/login" variant="secondary">Sign in</Button>}
+      />
+    );
   }
 
   if (!allowPublic && status === "guest") {

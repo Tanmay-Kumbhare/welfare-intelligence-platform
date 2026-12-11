@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import Button from "../ui/Button";
 import Card from "../ui/Card";
 import ConfirmDialog from "./ConfirmDialog";
-import { adminService } from "../../services/api";
+import { adminService, api } from "../../services/api";
 import { extractApiErrorMessage } from "../../utils/apiError";
 
 const CHANGE_BADGE_STYLES = {
@@ -16,6 +16,11 @@ export default function RuleDiffModal({ candidate, onPublished, onClose }) {
   const [loading, setLoading] = useState(true);
   const [diffError, setDiffError] = useState("");
   const [diff, setDiff] = useState(null);
+
+  const [linkedSchemeId, setLinkedSchemeId] = useState(candidate?.scheme_id || "");
+  const [schemes, setSchemes] = useState([]);
+  const [assignSchemeId, setAssignSchemeId] = useState("");
+  const [assignBusy, setAssignBusy] = useState(false);
 
   const [changeSummary, setChangeSummary] = useState("");
   const [confirming, setConfirming] = useState(false);
@@ -36,10 +41,43 @@ export default function RuleDiffModal({ candidate, onPublished, onClose }) {
   };
 
   useEffect(() => {
-    if (candidate) {
+    if (!candidate) return;
+    setLinkedSchemeId(candidate.scheme_id || "");
+    if (candidate.scheme_id) {
       loadDiff();
+    } else {
+      setLoading(false);
+      if (typeof api?.get === "function") {
+        api
+          .get("/admin/schemes", { params: { page_size: 100 } })
+          .then((res) => {
+            if (Array.isArray(res?.data?.items)) {
+              setSchemes(
+                res.data.items.filter((s) => s && s.scheme_id && s.scheme_name)
+              );
+            }
+          })
+          .catch(() => {});
+      }
     }
   }, [candidate]);
+
+  const handleAssignScheme = async () => {
+    if (!assignSchemeId || !candidate) return;
+    setAssignBusy(true);
+    setDiffError("");
+    try {
+      await adminService.updateRuleCandidate(candidate.candidate_id, {
+        scheme_id: assignSchemeId,
+      });
+      setLinkedSchemeId(assignSchemeId);
+      await loadDiff();
+    } catch (err) {
+      setDiffError(extractApiErrorMessage(err, "Failed to link target scheme."));
+    } finally {
+      setAssignBusy(false);
+    }
+  };
 
   const handlePublish = async () => {
     if (!diff || !changeSummary.trim()) return;
@@ -104,6 +142,39 @@ export default function RuleDiffModal({ candidate, onPublished, onClose }) {
             <div className="py-12 text-center text-ink-soft">
               <p className="font-semibold text-sm">Computing deterministic policy diff…</p>
               <p className="text-xs mt-1">Comparing candidate AST against active scheme rule version.</p>
+            </div>
+          )}
+
+          {!linkedSchemeId && !loading && (
+            <div className="p-4 rounded bg-amber-50 border border-amber-300 text-amber-900 space-y-3">
+              <p className="font-bold">Link Target Scheme Before Publishing</p>
+              <p>
+                This candidate was extracted from an unlinked source snapshot. Select which scheme it should govern to preview the diff and publish.
+              </p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <select
+                  aria-label="Select Target Scheme"
+                  className="text-xs border border-amber-400 rounded px-2.5 py-1.5 bg-white text-ink min-w-[240px]"
+                  value={assignSchemeId}
+                  onChange={(e) => setAssignSchemeId(e.target.value)}
+                  disabled={assignBusy}
+                >
+                  <option value="">Choose a scheme…</option>
+                  {schemes.map((s, idx) => (
+                    <option key={s.scheme_id || `scheme-${idx}`} value={s.scheme_id}>
+                      {s.scheme_name}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={!assignSchemeId || assignBusy}
+                  onClick={handleAssignScheme}
+                >
+                  {assignBusy ? "Linking…" : "Assign Scheme & Load Diff"}
+                </Button>
+              </div>
             </div>
           )}
 

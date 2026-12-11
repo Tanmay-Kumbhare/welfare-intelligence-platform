@@ -107,6 +107,8 @@ def _make_schemes(client, headers: dict, specs: list[dict]) -> list[str]:
 
 
 def _drop_schemes(ids: list[str]) -> None:
+    from app.cache import invalidate_admin_stats
+
     async def cleanup():
         async with _TestSession() as s:
             if ids:
@@ -116,6 +118,7 @@ def _drop_schemes(ids: list[str]) -> None:
                     )
                 )
             await s.commit()
+        await invalidate_admin_stats()
 
     _run(cleanup())
 

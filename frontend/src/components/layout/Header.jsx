@@ -1,6 +1,7 @@
 import { NavLink, useNavigate } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
 import { User, LogOut, HelpCircle, ShieldCheck, Menu, X } from "lucide-react";
+import { useAuth } from "../../context/AuthContext";
 import { getUser, clearAuth } from "../../services/auth";
 import { authService } from "../../services/api";
 import { useLanguage } from "../../i18n/LanguageContext";
@@ -101,7 +102,8 @@ function UserMenu({ user, onLogout, t }) {
 
 export default function Header() {
   const { t } = useLanguage();
-  const [user, setUser] = useState(getUser);
+  const auth = useAuth();
+  const [fallbackUser, setFallbackUser] = useState(getUser);
   const [loggingOut, setLoggingOut] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -127,8 +129,9 @@ export default function Header() {
   }, [loginOpen]);
 
   useEffect(() => {
+    if (auth) return;
     const handleAuthChange = () => {
-      setUser(getUser());
+      setFallbackUser(getUser());
     };
     window.addEventListener("auth-change", handleAuthChange);
     window.addEventListener("storage", handleAuthChange);
@@ -136,19 +139,25 @@ export default function Header() {
       window.removeEventListener("auth-change", handleAuthChange);
       window.removeEventListener("storage", handleAuthChange);
     };
-  }, []);
+  }, [auth]);
 
   const handleLogout = async () => {
     setLoggingOut(true);
     try {
-      await authService.logout().catch(() => {});
+      if (auth) {
+        await auth.logout();
+      } else {
+        await authService.logout().catch(() => {});
+        clearAuth();
+      }
     } finally {
-      clearAuth();
       setLoggingOut(false);
     }
   };
 
-  const isAdmin = Boolean(getUser()?.roles?.includes("ADMIN"));
+  const user = auth ? auth.user : fallbackUser;
+  const isChecking = Boolean(auth?.isChecking);
+  const isAdmin = auth ? auth.isAdmin : Boolean(user?.roles?.includes("ADMIN"));
 
   return (
     <header className="bg-paper-raised border-b-[3px] border-accent sticky top-0 z-30">
@@ -199,7 +208,7 @@ export default function Header() {
 
           {user && <UserMenu user={user} onLogout={handleLogout} t={t} />}
 
-          {!user && (
+          {!user && !isChecking && (
             <div className="hidden sm:flex items-center gap-2">
               <div className="relative" ref={loginRef}>
                 <button
@@ -300,7 +309,7 @@ export default function Header() {
             )}
           </div>
 
-          {!user && (
+          {!user && !isChecking && (
             <div className="sm:hidden flex items-center gap-2 pt-2 mt-2 border-t border-line">
               <NavLink
                 to="/login"

@@ -23,7 +23,13 @@ from typing import Optional, Sequence
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.cache import cache, scheme_detail_key, schemes_all_key, schemes_filter_key
+from app.cache import (
+    KEY_SCHEMES_EPOCH,
+    cache,
+    scheme_detail_key,
+    schemes_all_key,
+    schemes_filter_key,
+)
 from app.models.scheme import SchemeMaster
 from app.repositories.scheme_repository import SchemeRepository
 from app.schemas.scheme import SchemeDetailResponse, SchemeResponse
@@ -74,6 +80,7 @@ class SchemeService:
         if cached is not None:
             return cached
 
+        scheme_epoch = await cache.get_epoch(KEY_SCHEMES_EPOCH)
         schemes = await self.repo.get_all_active()
 
         if has_filters:
@@ -94,7 +101,15 @@ class SchemeService:
                 schemes = schemes[:limit]
 
         serialized = [SchemeResponse.model_validate(s).model_dump(mode="json") for s in schemes]
-        await cache.set(c_key, serialized, ttl=300)
+        if scheme_epoch is not None:
+            await cache.set_if_epoch(
+                c_key,
+                serialized,
+                ttl=300,
+                expected_epochs=[(KEY_SCHEMES_EPOCH, scheme_epoch)],
+            )
+        else:
+            await cache.set(c_key, serialized, ttl=300)
         return serialized
 
     async def get_scheme(
@@ -104,13 +119,19 @@ class SchemeService:
         if cached is not None:
             return cached
 
+        scheme_epoch = await cache.get_epoch(KEY_SCHEMES_EPOCH)
         scheme = await self.repo.get_by_id(scheme_id)
         if scheme is not None:
             serialized = SchemeDetailResponse.model_validate(scheme).model_dump(mode="json")
-            await cache.set(
-                scheme_detail_key(scheme_id),
-                serialized,
-                ttl=300,
-            )
+            detail_key = scheme_detail_key(scheme_id)
+            if scheme_epoch is not None:
+                await cache.set_if_epoch(
+                    detail_key,
+                    serialized,
+                    ttl=300,
+                    expected_epochs=[(KEY_SCHEMES_EPOCH, scheme_epoch)],
+                )
+            else:
+                await cache.set(detail_key, serialized, ttl=300)
             return serialized
         return None

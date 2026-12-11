@@ -7,10 +7,14 @@ import logging
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 
 from app.api.v1.router import api_router
 from app.config import get_settings
+from app.database import get_db_pool_stats
 from app.services.cache_service import cache_service
+from app.utils.async_offload import shutdown_cpu_executor
+from app.utils.http_client import close_shared_async_clients
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -23,7 +27,12 @@ async def lifespan(app: FastAPI):
     try:
         health = await cache_service.health()
         if health.get("status") == "connected":
-            logger.info("Redis cache connected at %s", cache_service.redis_url)
+            logger.info(
+                "Redis cache connected at %s:%s/%s",
+                health.get("host"),
+                health.get("port"),
+                health.get("db"),
+            )
         else:
             logger.warning(
                 "Redis unavailable on startup (%s). App will bypass cache and query PostgreSQL directly.",
@@ -35,6 +44,12 @@ async def lifespan(app: FastAPI):
     yield
 
     # 2. Shutdown: cleanly close Redis connection pool and dispose DB engine
+    try:
+        await close_shared_async_clients()
+        logger.info("Shared HTTP client pool closed cleanly.")
+    except Exception as exc:
+        logger.warning("Error closing shared HTTP client pool: %s", exc)
+
     try:
         await cache_service.close()
         logger.info("Redis connection pool closed cleanly.")
@@ -48,6 +63,11 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.warning("Error disposing database engine: %s", exc)
 
+    try:
+        shutdown_cpu_executor(wait=False)
+    except Exception as exc:
+        logger.warning("Error shutting down CPU offload executor: %s", exc)
+
 
 app = FastAPI(
     title="Welfare Intelligence Platform API",
@@ -57,6 +77,10 @@ app = FastAPI(
     redoc_url="/redoc",
     lifespan=lifespan,
 )
+
+# GZip compression for larger JSON responses (kept inside CORS middleware).
+# compresslevel=4 cuts zlib CPU ~2x vs Starlette's default level 9 with ~9.4x ratio.
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=4)
 
 # CORS middleware for frontend communication
 app.add_middleware(
@@ -77,11 +101,19 @@ async def health_check():
     redis_health = await cache_service.health()
     return {
         "status": "ok",
+        "database": get_db_pool_stats(),
         "cache": {
             "type": "redis",
             "redis_status": redis_health.get("status"),
-            "redis_url": redis_health.get("url"),
+            "redis_host": redis_health.get("host"),
+            "redis_port": redis_health.get("port"),
+            "redis_db": redis_health.get("db"),
+            "circuit_open": redis_health.get("circuit_open", False),
             "hits": redis_health.get("hits", 0),
             "misses": redis_health.get("misses", 0),
+            "sets": redis_health.get("sets", 0),
+            "errors": redis_health.get("errors", 0),
+            "invalidations": redis_health.get("invalidations", 0),
+            "lock_contentions": redis_health.get("lock_contentions", 0),
         },
     }

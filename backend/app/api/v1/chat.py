@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -12,16 +13,18 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user_optional
-from app.api.v1.deps import require_admin
+from app.api.v1.deps import require_admin, require_same_citizen
 from app.config import get_settings
-from app.database import get_db
+from app.database import checkpoint_managed_session, get_db, release_managed_session
 from app.models.auth import UserAccount
 from app.services.rag_service import (
     extract_text_from_upload,
     generate_chat_response,
     sync_schemes_to_rag,
 )
+from app.utils.async_offload import ConcurrencyLimitExceededError
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
@@ -53,16 +56,49 @@ class ChatResponse(BaseModel):
     attachment_name: Optional[str] = None
 
 
+async def _resolve_chat_citizen_id(
+    raw_citizen_id: uuid.UUID | str | None,
+    current_user: Optional[UserAccount],
+    db: AsyncSession,
+) -> Optional[uuid.UUID]:
+    """Resolve optional citizen context safely without trusting unverified citizen_ids."""
+    requested_id: Optional[uuid.UUID] = None
+    if isinstance(raw_citizen_id, uuid.UUID):
+        requested_id = raw_citizen_id
+    elif isinstance(raw_citizen_id, str):
+        cleaned = raw_citizen_id.strip()
+        if cleaned and cleaned not in {"null", "undefined"}:
+            try:
+                requested_id = uuid.UUID(cleaned)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=422, detail="Invalid citizen_id format"
+                ) from exc
+
+    if requested_id is not None:
+        # Anonymous callers -> 401; non-matching/unlinked non-admin -> 403; owner/admin -> allowed
+        await require_same_citizen(current_user, requested_id, db)
+        return requested_id
+
+    if current_user is not None:
+        return getattr(current_user, "citizen_id", None)
+    return None
+
+
 @router.post("", response_model=ChatResponse)
 async def chat_with_assistant(
     payload: ChatRequest,
     db: AsyncSession = Depends(get_db),
     current_user: Optional[UserAccount] = Depends(get_current_user_optional),
 ) -> Dict[str, Any]:
-    """Answer citizen questions using Hybrid RAG + user's eligibility assessment."""
-    resolved_citizen_id = payload.citizen_id
-    if current_user and getattr(current_user, "citizen_id", None):
-        resolved_citizen_id = current_user.citizen_id
+    """Answer citizen questions using Hybrid RAG + authorized citizen eligibility context."""
+    resolved_citizen_id = await _resolve_chat_citizen_id(
+        payload.citizen_id, current_user, db
+    )
+
+    # Checkpoint/release auth DB connection before query-rewrite/LLM waits while keeping
+    # the session usable for RAG retrieval + citizen context.
+    await checkpoint_managed_session(db)
 
     try:
         result = await generate_chat_response(
@@ -72,10 +108,17 @@ async def chat_with_assistant(
             citizen_id=resolved_citizen_id,
         )
         return result
-    except Exception as exc:
+    except ConcurrencyLimitExceededError as exc:
         raise HTTPException(
             status_code=503,
-            detail=f"Assistant temporarily unavailable: {exc}",
+            detail=str(exc),
+            headers={"Retry-After": "2"},
+        ) from exc
+    except Exception as exc:
+        logger.exception("Assistant chat request failed")
+        raise HTTPException(
+            status_code=503,
+            detail="Assistant temporarily unavailable. Please try again later.",
         ) from exc
 
 
@@ -104,14 +147,7 @@ async def chat_with_document(
     if len(file_bytes) > settings.MAX_DOCUMENT_FILE_SIZE_BYTES:
         raise HTTPException(status_code=413, detail="File exceeds 10 MB limit.")
 
-    resolved_citizen_id: Optional[uuid.UUID] = None
-    if current_user and getattr(current_user, "citizen_id", None):
-        resolved_citizen_id = current_user.citizen_id
-    elif citizen_id and citizen_id not in {"null", "undefined", ""}:
-        try:
-            resolved_citizen_id = uuid.UUID(citizen_id)
-        except ValueError:
-            resolved_citizen_id = None
+    resolved_citizen_id = await _resolve_chat_citizen_id(citizen_id, current_user, db)
 
     try:
         parsed_history = json.loads(history) if history else []
@@ -119,6 +155,9 @@ async def chat_with_document(
             parsed_history = []
     except json.JSONDecodeError:
         parsed_history = []
+
+    # Checkpoint/release auth DB connection before slow disk/OCR/Vision/rewrite work.
+    await checkpoint_managed_session(db)
 
     try:
         extracted_text, _saved_path = await extract_text_from_upload(
@@ -128,6 +167,7 @@ async def chat_with_document(
             citizen_id=resolved_citizen_id,
         )
         if not extracted_text:
+            await release_managed_session(db)
             raise HTTPException(
                 status_code=422,
                 detail="Could not extract readable text from the uploaded file. Please upload a clearer image or PDF.",
@@ -146,10 +186,17 @@ async def chat_with_document(
         return result
     except HTTPException:
         raise
-    except Exception as exc:
+    except ConcurrencyLimitExceededError as exc:
         raise HTTPException(
             status_code=503,
-            detail=f"Could not process document right now: {exc}",
+            detail=str(exc),
+            headers={"Retry-After": "2"},
+        ) from exc
+    except Exception as exc:
+        logger.exception("Chat document processing failed")
+        raise HTTPException(
+            status_code=503,
+            detail="Could not process the uploaded document right now. Please try again later.",
         ) from exc
 
 

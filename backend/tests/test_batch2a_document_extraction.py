@@ -310,8 +310,8 @@ async def test_scanned_pdf_missing_confidence_never_fabricated(monkeypatch):
 @pytest.mark.asyncio
 async def test_scanned_pdf_ocr_failure_does_not_mark_success(monkeypatch):
     pdf_bytes = _build_pdf([{"kind": "scanned"}])
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setenv("GOOGLE_API_KEY", "")
     get_settings.cache_clear()
 
     def broken_ocr(png):
@@ -506,8 +506,8 @@ async def test_lifecycle_pending_processing_failed_retry_and_reuse(
 
     try:
         # 1. Fail on first extraction -> PENDING -> PROCESSING -> FAILED.
-        monkeypatch.delenv("GROQ_API_KEY", raising=False)
-        monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+        monkeypatch.setenv("GROQ_API_KEY", "")
+        monkeypatch.setenv("GOOGLE_API_KEY", "")
         get_settings.cache_clear()
         monkeypatch.setattr(des, "_extract_with_rapidocr", lambda png: ("", 0.0))
 

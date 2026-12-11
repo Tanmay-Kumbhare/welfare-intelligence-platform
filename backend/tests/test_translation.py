@@ -438,7 +438,14 @@ def test_frontend_and_backend_ui_catalog_strict_parity():
     assert len(req.keys) <= prod_settings.TRANSLATION_MAX_KEYS_PER_REQUEST
 
 
-def test_indictrans2_default_provider_and_13_language_flores_mappings():
+def test_indictrans2_default_provider_and_13_language_flores_mappings(monkeypatch):
+    for key in (
+        "TRANSLATION_PROVIDER",
+        "INDICTRANS2_MODEL_ID",
+        "GOOGLE_TRANSLATE_API_KEY",
+        "INDICTRANS2_QUANTIZE_INT8",
+    ):
+        monkeypatch.delenv(key, raising=False)
     default_settings = Settings(
         _env_file=None,
         DATABASE_URL="postgresql+asyncpg://postgres:postgres@localhost:5432/postgres",

@@ -405,11 +405,12 @@ def validate_pdf_bytes(
 
 
 def _write_pdf_if_absent(base_dir: Path, relative_path: str, raw_bytes: bytes) -> bool:
-    """Write bytes only when target does not already exist; return True if newly created."""
+    """Write public scheme GR PDF bytes when target does not already exist; return True if newly created."""
     target_path = resolve_safe_storage_path(base_dir, relative_path)
     if target_path.exists():
         return False
-    write_physical_file(base_dir, relative_path, raw_bytes)
+    # Public government scheme PDFs stay plaintext for PyMuPDF page parsing and raw SHA-256 verification.
+    write_physical_file(base_dir, relative_path, raw_bytes, encrypt=False)
     return True
 
 

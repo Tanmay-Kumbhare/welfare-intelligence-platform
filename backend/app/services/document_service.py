@@ -182,9 +182,13 @@ def sanitize_filename(filename: str | None) -> str:
 
 
 def resolve_safe_storage_path(base_dir: Path, relative_path: str) -> Path:
-    """Ensure relative path does not escape storage directory via path traversal."""
+    """Ensure relative path is a safe relative path and stays inside base_dir."""
     if not relative_path or not isinstance(relative_path, str):
         raise ValueError("Invalid storage path: empty path.")
+    if "\x00" in relative_path or "\\" in relative_path or relative_path.startswith("/"):
+        raise ValueError("Invalid storage path: path traversal detected.")
+    if ".." in relative_path.split("/"):
+        raise ValueError("Invalid storage path: path traversal detected.")
     resolved_base = base_dir.resolve()
     resolved_target = (resolved_base / relative_path).resolve()
     try:
